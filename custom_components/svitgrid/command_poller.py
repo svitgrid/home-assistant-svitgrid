@@ -53,6 +53,9 @@ from .envelope_check import (
     envelope_check_report,
     envelope_failures,
     envelope_verdict,
+    value_bounds_failures,
+    value_bounds_refusal,
+    value_bounds_target_id,
 )
 from .file_log import LOG_SUBDIR
 from .harvest.read_now import find_triggers
@@ -1147,8 +1150,17 @@ async def process_command(
             inverter_id if isinstance(inverter_id, str) else "",
             now_s,
         )
+        # svitgrid D-1714: the value check and the signed window. This host's
+        # clock is trusted, so the window always runs.
+        value_failed = value_bounds_failures(
+            signed_event_data,
+            str(cmd_type),
+            value_bounds_target_id(command, str(cmd_type)),
+            payload,
+            datetime.fromtimestamp(now_s, UTC),
+        )
         envelope_report = envelope_check_report(
-            failed, signed_event_data, str(cmd_type), sig_key_id, now_s
+            failed + value_failed, signed_event_data, str(cmd_type), sig_key_id, now_s
         )
         if envelope_report is not None:
             _LOGGER.warning(
@@ -1167,6 +1179,11 @@ async def process_command(
         if action == ACTION_RETRY_LATER:
             # Neither run nor ack: the API delivers it again.
             return
+        # D-1714: a value outside the rule's signed limits, a command the
+        # limits do not name, or a time outside the signed window is refused at
+        # every level. `value_bounds_missing` is only reported.
+        if action != ACTION_REFUSE and value_bounds_refusal(value_failed) is not None:
+            action, refusal = ACTION_REFUSE, value_bounds_refusal(value_failed)
         if action == ACTION_REFUSE:
             _LOGGER.warning("Refusing command %s (%s): %s", cmd_id, cmd_type, refusal)
             await _send_signed_ack(

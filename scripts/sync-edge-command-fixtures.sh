@@ -32,7 +32,8 @@ for SRC_REL in \
   fixtures/maintenance_due_cases.json \
   fixtures/envelope_enforcement_cases.json \
   test/fixtures/authorized-commands-by-mode.json \
-  test/fixtures/envelope-check-vectors.json; do
+  test/fixtures/envelope-check-vectors.json \
+  test/fixtures/value-bounds-vectors.json; do
   SRC="$INVERTER_PROTOCOL_DIR/$SRC_REL"
   DEST="$FIXTURES_DIR/$(basename "$SRC_REL")"
   [ -f "$SRC" ] || { echo "source not found: $SRC" >&2; exit 1; }

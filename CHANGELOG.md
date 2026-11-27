@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.35.2 — 2026-11-28
+
+### Security
+- **Home Assistant refuses a value outside the rule's signed limits.** A rule
+  now signs the limits of the values its commands may carry, and the time
+  window they may run in. A cloud command whose value breaks a limit, that no
+  limit names, or that arrives outside the window is refused, with the
+  envelope switch on or off, as an ED-1 on 2.188.0 and the phone station
+  already do. The reasons are `envelope_value_out_of_bounds`,
+  `envelope_value_bounds_command_missing` and `envelope_outside_window`. An
+  envelope with no limits is only reported as `value_bounds_missing`
+  (svitgrid D-1714).
+
 ## 0.35.1 — 2026-11-22
 
 ### Security

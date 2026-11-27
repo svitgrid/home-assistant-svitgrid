@@ -7,16 +7,21 @@ the cloud's envelopeFailures and envelopeVerdict to the same answers.
 
 from __future__ import annotations
 
+import datetime
 import json
 from pathlib import Path
 
 import pytest
 
 from custom_components.svitgrid.envelope_check import (
+    VALUE_BOUNDS_CHECK_ORDER,
     envelope_check_report,
     envelope_failures,
     envelope_verdict,
     parse_iso8601_utc,
+    value_bounds_failures,
+    value_bounds_refusal,
+    value_bounds_target_id,
 )
 
 _FIXTURE = json.loads(
@@ -209,3 +214,44 @@ def test_a_brand_custom_action_sends_only_what_its_type_authorizes_on_the_box():
     for kind, threshold in ev._THRESHOLDS.items():
         assert {threshold.activate, threshold.restore} <= set(_BY_MODE["custom"][kind]), kind
     assert {pp.APPLY_COMMAND, pp.RESTORE_COMMAND} <= set(_BY_MODE["custom"]["priority_profile"])
+
+
+# svitgrid D-1714: the value check and the signed window, from the vectors
+# the API, the phone and the board hold to the same answers.
+_VB = json.loads((Path(__file__).parent / "fixtures" / "value-bounds-vectors.json").read_text())
+_VB_CASES = _VB["cases"]
+
+
+def test_value_bounds_vectors_are_there():
+    assert len(_VB_CASES) > 100
+    assert tuple(_VB["checkNames"]) == VALUE_BOUNDS_CHECK_ORDER
+
+
+@pytest.mark.parametrize("case", _VB_CASES, ids=[c["name"] for c in _VB_CASES])
+def test_value_bounds_vectors(case):
+    now = datetime.datetime.fromisoformat(case["nowUtc"].replace("Z", "+00:00"))
+    failed = value_bounds_failures(
+        case["signedEventData"],
+        case["command"],
+        case["targetId"],
+        case.get("payload") or {},
+        now,
+    )
+    assert failed == case["failed"]
+
+
+def test_only_the_three_named_checks_refuse():
+    assert value_bounds_refusal(["value_bounds_missing"]) is None
+    assert (
+        value_bounds_refusal(["value_bounds_command_missing"])
+        == "envelope_value_bounds_command_missing"
+    )
+    assert value_bounds_refusal(["value_out_of_bounds"]) == "envelope_value_out_of_bounds"
+    assert value_bounds_refusal(["envelope_outside_window"]) == "envelope_outside_window"
+
+
+def test_the_target_id_comes_from_the_command():
+    assert value_bounds_target_id({"smartDeviceId": "sd"}, "set_state") == "sd"
+    assert value_bounds_target_id({"chargerId": "ch"}, "evse_start") == "ch"
+    assert value_bounds_target_id({"payload": {"inverterId": "inv"}}, "set_work_mode") == "inv"
+    assert value_bounds_target_id({}, "set_work_mode") is None

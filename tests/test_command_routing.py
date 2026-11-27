@@ -153,6 +153,9 @@ _EVENT_ENVELOPE = {
     "schedule": {},
     "config": {"targetSoc": 80},
     "validUntil": "2099-01-01T00:00:00.000Z",
+    # svitgrid D-1714: a rule envelope signs bounds; {} allows the command
+    # with no value check.
+    "valueBounds": {"set_battery_charge": {}, "set_work_mode": {}},
 }
 
 
@@ -303,3 +306,100 @@ async def test_enforcing_runs_an_inverter_mismatch_and_reports_it(hass):
     executor.dispatch.assert_awaited_once()
     body = api_client.ack_command.call_args.kwargs["body"]
     assert body["envelopeCheck"]["failed"] == ["inverter_mismatch"]
+
+
+# --- svitgrid D-1714: the rule's signed limits and window ------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("envelope_enforce", [False, True])
+async def test_a_value_outside_the_limits_is_refused_at_every_level(hass, envelope_enforce):
+    admin_priv, admin_pub_hex = generate_keypair()
+    executor = AsyncMock()
+    envelope = {
+        **_EVENT_ENVELOPE,
+        "authorizedCommands": ["set_work_mode"],
+        "valueBounds": {"set_work_mode": {"workMode": {"eq": 1}}},
+    }
+    api_client, _ = await _process(
+        _enveloped_cmd("set_work_mode", admin_priv, envelope),
+        admin_pub_hex,
+        executor,
+        envelope_enforce=envelope_enforce,
+    )
+
+    executor.dispatch.assert_not_awaited()
+    body = api_client.ack_command.call_args.kwargs["body"]
+    assert body["success"] is False
+    assert body["rejected"] is True
+    assert body["reason"] == "envelope_value_out_of_bounds"
+    assert "value_out_of_bounds" in body["envelopeCheck"]["failed"]
+
+
+@pytest.mark.asyncio
+async def test_a_value_inside_the_limits_runs(hass):
+    admin_priv, admin_pub_hex = generate_keypair()
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"ok": True}
+    envelope = {
+        **_EVENT_ENVELOPE,
+        "authorizedCommands": ["set_work_mode"],
+        "valueBounds": {"set_work_mode": {"workMode": {"eq": 0}}},
+    }
+    api_client, _ = await _process(
+        _enveloped_cmd("set_work_mode", admin_priv, envelope),
+        admin_pub_hex,
+        executor,
+        envelope_enforce=False,
+    )
+
+    executor.dispatch.assert_awaited_once()
+    body = api_client.ack_command.call_args.kwargs["body"]
+    assert body["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_time_outside_the_signed_window_is_refused(hass):
+    admin_priv, admin_pub_hex = generate_keypair()
+    executor = AsyncMock()
+    envelope = {
+        **_EVENT_ENVELOPE,
+        "authorizedCommands": ["set_work_mode"],
+        "signedWindow": {
+            "tz": "UTC0",
+            "startTime": "00:00",
+            "endTime": "00:01",
+            "recurrence": "daily",
+            "startDate": "2020-01-01",
+            "endDate": "2020-01-02",
+        },
+    }
+    api_client, _ = await _process(
+        _enveloped_cmd("set_work_mode", admin_priv, envelope),
+        admin_pub_hex,
+        executor,
+        envelope_enforce=False,
+    )
+
+    executor.dispatch.assert_not_awaited()
+    body = api_client.ack_command.call_args.kwargs["body"]
+    assert body["reason"] == "envelope_outside_window"
+
+
+@pytest.mark.asyncio
+async def test_a_missing_value_bounds_is_only_reported(hass):
+    admin_priv, admin_pub_hex = generate_keypair()
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"ok": True}
+    envelope = {k: v for k, v in _EVENT_ENVELOPE.items() if k != "valueBounds"}
+    api_client, _ = await _process(
+        _enveloped_cmd("set_battery_charge", admin_priv, envelope),
+        admin_pub_hex,
+        executor,
+        envelope_enforce=True,
+    )
+
+    executor.dispatch.assert_awaited_once()
+    body = api_client.ack_command.call_args.kwargs["body"]
+    assert body["success"] is True
+    assert body["envelopeCheck"]["failed"] == ["value_bounds_missing"]
