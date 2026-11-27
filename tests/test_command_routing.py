@@ -403,3 +403,49 @@ async def test_a_missing_value_bounds_is_only_reported(hass):
     body = api_client.ack_command.call_args.kwargs["body"]
     assert body["success"] is True
     assert body["envelopeCheck"]["failed"] == ["value_bounds_missing"]
+
+
+@pytest.mark.asyncio
+async def test_the_window_waits_for_a_clock_that_is_set(hass, monkeypatch):
+    admin_priv, admin_pub_hex = generate_keypair()
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"ok": True}
+    envelope = {
+        **_EVENT_ENVELOPE,
+        "authorizedCommands": ["set_work_mode"],
+        "signedWindow": {
+            "tz": "UTC0",
+            "startTime": "00:00",
+            "endTime": "00:01",
+            "recurrence": "daily",
+            "startDate": "2020-01-01",
+            "endDate": "2020-01-02",
+        },
+    }
+    monkeypatch.setattr("custom_components.svitgrid.command_poller.time.time", lambda: 1000.0)
+    api_client, _ = await _process(
+        _enveloped_cmd("set_work_mode", admin_priv, envelope),
+        admin_pub_hex,
+        executor,
+        envelope_enforce=False,
+    )
+
+    executor.dispatch.assert_awaited_once()
+    assert "envelope_outside_window" not in str(api_client.ack_command.call_args)
+
+
+@pytest.mark.asyncio
+async def test_a_by_target_limit_reads_the_inverter_that_runs_the_command(hass):
+    admin_priv, admin_pub_hex = generate_keypair()
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"ok": True}
+    envelope = {
+        **_EVENT_ENVELOPE,
+        "authorizedCommands": ["set_work_mode"],
+        "valueBounds": {"set_work_mode": {"byTarget": {"ha-bbb": {"workMode": {"eq": 0}}}}},
+    }
+    cmd = _enveloped_cmd("set_work_mode", admin_priv, envelope)
+    cmd["inverterId"] = "ha-other"  # the unsigned top-level field is ignored
+    await _process(cmd, admin_pub_hex, executor, envelope_enforce=False)
+
+    executor.dispatch.assert_awaited_once()

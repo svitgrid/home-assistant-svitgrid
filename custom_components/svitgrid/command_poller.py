@@ -100,6 +100,10 @@ async def apply_cloud_endpoint_change(hass, entry, url):
     return await _real(hass, entry, url)
 
 
+# 2025-01-01 UTC: a host clock before it is not set (the board's and the
+# phone's rule for skipping the signed window).
+_CLOCK_SET_EPOCH_S = 1735689600
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -1141,8 +1145,8 @@ async def process_command(
         # `envelopeCheck`; the poll's `envelopeEnforce` decides whether it
         # refuses (the S3's ENVELOPE_ENFORCE_MASK). A planner delegation is
         # refused with the switch off too (svitgrid D-1714), since the
-        # signature verified against a held trusted key. This host's clock
-        # is trusted, so a no-clock wait cannot arise here.
+        # signature verified against a held trusted key. The validity checks
+        # trust this host's clock; only the signed window waits for one.
         now_s = int(time.time())
         failed = envelope_failures(
             signed_event_data,
@@ -1150,15 +1154,20 @@ async def process_command(
             inverter_id if isinstance(inverter_id, str) else "",
             now_s,
         )
-        # svitgrid D-1714: the value check and the signed window. This host's
-        # clock is trusted, so the window always runs.
-        value_failed = value_bounds_failures(
-            signed_event_data,
-            str(cmd_type),
-            value_bounds_target_id(command, str(cmd_type)),
-            payload,
-            datetime.fromtimestamp(now_s, UTC),
-        )
+        # svitgrid D-1714: the value check and the signed window. The window
+        # waits for a clock known to be set (after 2025-01-01), as on the
+        # board and the phone.
+        value_failed = [
+            f
+            for f in value_bounds_failures(
+                signed_event_data,
+                str(cmd_type),
+                value_bounds_target_id(command, str(cmd_type)),
+                payload,
+                datetime.fromtimestamp(now_s, UTC),
+            )
+            if f != "envelope_outside_window" or now_s >= _CLOCK_SET_EPOCH_S
+        ]
         envelope_report = envelope_check_report(
             failed + value_failed, signed_event_data, str(cmd_type), sig_key_id, now_s
         )

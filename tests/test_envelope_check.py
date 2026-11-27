@@ -255,3 +255,9 @@ def test_the_target_id_comes_from_the_command():
     assert value_bounds_target_id({"chargerId": "ch"}, "evse_start") == "ch"
     assert value_bounds_target_id({"payload": {"inverterId": "inv"}}, "set_work_mode") == "inv"
     assert value_bounds_target_id({}, "set_work_mode") is None
+
+
+def test_the_inverter_target_is_the_payloads_before_the_commands():
+    cmd = {"inverterId": "top", "payload": {"inverterId": "inv"}}
+    assert value_bounds_target_id(cmd, "set_work_mode") == "inv"
+    assert value_bounds_target_id({"inverterId": "top", "payload": {}}, "set_work_mode") == "top"

@@ -266,7 +266,11 @@ def value_bounds_target_id(command: dict[str, Any], cmd_type: str) -> str | None
     else:
         key = "inverterId"
     payload = command.get("payload")
-    for source in (command, payload if isinstance(payload, dict) else {}):
+    payload = payload if isinstance(payload, dict) else {}
+    # The inverter that runs the command is the payload's (the id the poller
+    # looks the executor up by); the other ids are the command's own.
+    sources = (payload, command) if key == "inverterId" else (command, payload)
+    for source in sources:
         v = source.get(key)
         if isinstance(v, str):
             return v
