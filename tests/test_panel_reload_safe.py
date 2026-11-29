@@ -93,3 +93,27 @@ async def test_register_views_survives_already_registered_routes(hass):
     # Second pass — every view is already registered; must be swallowed.
     register_views(hass, store)
     assert hass.http.register_view.call_count == first_count * 2
+
+
+@pytest.mark.asyncio
+async def test_delete_entry_removes_panel_only_for_last_entry(hass):
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.svitgrid import async_remove_entry
+
+    first = MockConfigEntry(domain=DOMAIN)
+    last = MockConfigEntry(domain=DOMAIN)
+    last.add_to_hass(hass)
+
+    with (
+        patch("custom_components.svitgrid.remove_panel") as remove,
+        patch("custom_components.svitgrid._hand_over_history_upload", new_callable=AsyncMock),
+        patch("custom_components.svitgrid._revoke_entry_island_keys", new_callable=AsyncMock),
+        patch("custom_components.svitgrid._untrust_entry_signing_keys", new_callable=AsyncMock),
+        patch("custom_components.svitgrid._clear_telegram_if_last", new_callable=AsyncMock),
+        patch("custom_components.svitgrid._clear_entry_island_state", new_callable=AsyncMock),
+    ):
+        await async_remove_entry(hass, first)
+        remove.assert_not_called()
+        await async_remove_entry(hass, last)
+        remove.assert_called_once_with(hass)
