@@ -1631,6 +1631,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "read_now": read_now_triggers,
         "true_island": true_island,
         "settings_snapshots": settings_snapshots,
+        "telemetry_inverter_ids": {
+            inv["inverter_id"]
+            for inv in inverters
+            if inv.get("harvest_config") and inv["inverter_id"] not in edge_inverter_ids
+        },
+        "telemetry_cadence": cadence if store is not None else None,
         "edge_queue": edge_queue,
         "island_relay": IslandSendRelay(),
         "zigbee_devices": zigbee_devices,

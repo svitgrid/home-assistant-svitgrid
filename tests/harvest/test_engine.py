@@ -663,3 +663,31 @@ async def test_without_read_now_the_second_reading_also_follows_the_learned_cade
         spec_holder=type("SH", (), {"spec": SPEC})(),
     )
     assert poll_times[1] <= 65
+
+
+@pytest.mark.asyncio
+async def test_telemetry_excludes_compatibility_zeros(hass, monkeypatch):
+    spec = RegisterSpec.from_dict(
+        {
+            "modelId": "solar_only",
+            "version": 1,
+            "protocol": "solarman_v5",
+            "port": 8899,
+            "defaultSlaveId": 1,
+            "reads": [
+                {"field": "gridVoltageL1", "address": 1},
+                {"field": "pv1Power", "address": 2},
+            ],
+            "derivations": [
+                {"field": "totalPvPower", "op": "sum", "inputs": ["pv1Power"]},
+            ],
+            "writes": [],
+        }
+    )
+    monkeypatch.setattr(eng, "read_raw", AsyncMock(return_value={1: {1: 0}}))
+    store = type("S", (), {"append": AsyncMock()})()
+    payload = await eng.poll_once(hass=hass, spec=spec, cfg={}, inverter_id="solar", store=store)
+    assert payload["batteryVoltage"] == payload["pvPower"] == 0
+    fields = store.append.await_args.kwargs["measured_fields"]
+    assert "gridVoltageL1" in fields
+    assert not fields & {"batteryVoltage", "batterySoc", "batteryPower", "pvPower"}

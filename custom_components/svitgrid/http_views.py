@@ -80,6 +80,7 @@ from .settings_sync import (
     settings_snapshot_response,
 )
 from .signing import compute_key_id, public_key_from_hex, verify_payload
+from .telemetry_sensors import SvitgridTelemetryEntitiesView
 from .zigbee_lan import ZIGBEE_LAN_VIEWS, rule_socket_switcher
 
 _LOGGER = logging.getLogger(__name__)
@@ -1672,6 +1673,7 @@ class SvitgridIslandDeviceRevokeView(_BaseView):
 def register_views(hass: HomeAssistant, store) -> None:
     for view in (
         SvitgridLiveView(store),
+        SvitgridTelemetryEntitiesView(),
         SvitgridTodayView(store),
         SvitgridHistoryView(store),
         SvitgridSyncStatusView(store),

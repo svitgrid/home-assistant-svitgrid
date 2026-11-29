@@ -198,6 +198,15 @@ class ReadingStore:
         self._data_event: asyncio.Event | None = None
         # Awaited with each reading once it is written (island Telegram alerts).
         self._reading_listeners: list[ReadingListener] = []
+        self._telemetry_listeners: list[Callable[[dict[str, Any]], None]] = []
+        self.latest_telemetry: dict[str, dict[str, Any]] = {}
+
+    def add_telemetry_listener(
+        self, listener: Callable[[dict[str, Any]], None]
+    ) -> Callable[[], None]:
+        """Subscribe to measured values from direct harvesters."""
+        self._telemetry_listeners.append(listener)
+        return lambda: self._telemetry_listeners.remove(listener)
 
     def add_reading_listener(self, listener: ReadingListener) -> Callable[[], None]:
         """Await `listener(reading)` after each append. Returns the remover."""
@@ -1707,10 +1716,27 @@ class ReadingStore:
     async def skip_aged(self, now_iso: str, cap_s: int) -> int:
         return await self._hass.async_add_executor_job(self._skip_aged_sync, now_iso, cap_s)
 
-    async def append(self, reading: dict[str, Any]) -> None:
+    async def append(
+        self, reading: dict[str, Any], *, measured_fields: set[str] | None = None
+    ) -> None:
         await self._hass.async_add_executor_job(self._append_sync, reading)
         # Wake the sender immediately so the fresh reading is pushed within ~ms.
         self._signal_data_available()
+        if measured_fields is not None:
+            telemetry = {
+                key: reading[key]
+                for key in measured_fields | {"inverterId", "timestamp"}
+                if key in reading
+            }
+            inverter_id = reading["inverterId"]
+            previous = self.latest_telemetry.get(inverter_id)
+            if previous is None or telemetry["timestamp"] > previous["timestamp"]:
+                self.latest_telemetry[inverter_id] = telemetry
+                for listener in self._telemetry_listeners.copy():
+                    try:
+                        listener(telemetry)
+                    except Exception:
+                        _LOGGER.exception("An inverter telemetry listener failed")
         for listener in list(self._reading_listeners):
             try:
                 await listener(reading)

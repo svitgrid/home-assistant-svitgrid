@@ -68,11 +68,12 @@ async def poll_once(*, reader, inverter_id: str, store) -> dict | None:
         )
     values: dict[str, Any] = dict(reading.values)
     payload = assemble_payload(inverter_id=inverter_id, fields=values)
+    measured_fields = set(payload)
     payload, missing = gate_payload(payload)
     if missing:
         _LOGGER.debug("%s: gated, missing required fields %s", inverter_id, missing)
         return None
-    await store.append(payload)
+    await store.append(payload, measured_fields=measured_fields)
     return payload
 
 

@@ -79,7 +79,14 @@ async def poll_once(
         if missing_out is not None:
             missing_out.extend(missing)
         return None
-    await store.append(payload)
+    # Keep compatibility defaults in the stored packet and publish only measured fields to HA.
+    measured = {
+        key: value
+        for key, value in decode(spec, raw, require_inputs=True).items()
+        if value is not None
+    }
+    measured_payload = assemble_payload(inverter_id=inverter_id, fields=measured)
+    await store.append(payload, measured_fields=set(measured_payload))
     return payload
 
 

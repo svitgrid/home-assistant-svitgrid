@@ -26,12 +26,14 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .activity import ActivityTracker
 from .const import DOMAIN
 from .edge_entities import async_setup_platform_entities
+from .telemetry_sensors import InverterTelemetry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -57,6 +59,7 @@ async def async_setup_entry(
     from . import _inverters_from_entry  # local import avoids a circular import
 
     entities: list[SensorEntity] = []
+    telemetry = {}
     for inv in _inverters_from_entry(entry):
         inverter_id = inv["inverter_id"]
         label = f"{inv.get('brand') or 'Svitgrid'} {inv.get('model') or ''}".strip()
@@ -70,7 +73,32 @@ async def async_setup_entry(
                 DiagnosticsSensor(activity, entry.entry_id, inverter_id, label),
             ]
         )
+        if inverter_id in state.get("telemetry_inverter_ids", ()):
+            telemetry[inverter_id] = InverterTelemetry(
+                hass,
+                entry.entry_id,
+                inverter_id,
+                label,
+                entities[-1].device_info,
+                async_add_entities,
+                state["telemetry_cadence"],
+            )
     async_add_entities(entities)
+    if telemetry:
+        state["telemetry"] = telemetry
+        store = state["store"]
+
+        def reading_added(payload):
+            if (inverter := telemetry.get(payload.get("inverterId"))) is not None:
+                inverter.update(payload)
+
+        entry.async_on_unload(store.add_telemetry_listener(reading_added))
+        registry = er.async_get(hass)
+        for inverter_id, inverter in telemetry.items():
+            entry.async_on_unload(inverter.close)
+            inverter.register({desc.key for desc, _ in inverter.registry_entities(registry)})
+            if (payload := store.latest_telemetry.get(inverter_id)) is not None:
+                inverter.update(payload)
     # An adopted edge box's Zigbee devices and battery packs.
     async_setup_platform_entities(hass, entry, "sensor", async_add_entities)
 
