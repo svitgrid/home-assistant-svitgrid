@@ -313,6 +313,41 @@ def test_announces_back_off_for_a_collector_that_was_here_and_only_then():
     assert len(udp.sent) == 10
 
 
+def _passes(hub, udp, now, seconds):
+    sent_at = []
+    for _ in range(seconds // 3):
+        before = len(udp.sent)
+        hub._send_announce()
+        if len(udp.sent) > before:
+            sent_at.append(now[0])
+        now[0] += 3
+    return [b - a for a, b in zip(sent_at, sent_at[1:], strict=False)]
+
+
+def test_one_that_was_here_a_moment_ago_is_called_often():
+    now = [100.0]
+    hub, udp = _announcing(now)
+    hub._known_addresses.add("10.0.0.9")
+    hub._seen_serials.add(SERIAL)
+    hub._came_or_went(SERIAL)
+    assert max(_passes(hub, udp, now, 120)) <= 6
+    assert max(_passes(hub, udp, now, 480)) <= 15
+    assert 30 < max(_passes(hub, udp, now, 900)) <= 60
+
+
+def test_a_loss_ends_the_gap_that_grew_for_another():
+    now = [1000.0]
+    hub, udp = _announcing(now)
+    hub._known_addresses.add("10.0.0.9")
+    hub._seen_serials.add(SERIAL)
+    _passes(hub, udp, now, 300)
+    hub._send_announce()
+    before = len(udp.sent)
+    hub._came_or_went("99000000000002")
+    hub._send_announce()
+    assert len(udp.sent) > before
+
+
 def test_one_pass_is_one_copy_to_a_known_collector():
     hub, udp = _announcing(
         [100.0], announce_target="255.255.255.255,10.0.0.255", expected_collectors=2

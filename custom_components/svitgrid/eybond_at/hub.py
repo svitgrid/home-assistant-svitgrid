@@ -112,6 +112,10 @@ class HubConfig:
     identify_hold_s: float = 15.0
     # The longest gap between announces to collectors that were here before.
     announce_backoff_max_s: float = 60.0
+    # A collector that was here this recently is called at twice the interval
+    # at most, and this recently at five times. Most come back within minutes.
+    recent_loss_s: float = 120.0
+    aged_loss_s: float = 600.0
     # How many collectors we expect. A LAN with more than this is a
     # misconfiguration worth reporting rather than silently serving.
     max_sessions: int = 8
@@ -165,6 +169,7 @@ class EybondAtHub:
         self._heartbeats: set[asyncio.Task] = set()
         # Serials that were here on this run. Only these are backed off for.
         self._seen_serials: set[str] = set()
+        self._seen_at: dict[str, float] = {}
         self._hold_since: float | None = None
         self._backoff_passes = 0
         self._next_announce = float("-inf")
@@ -359,6 +364,12 @@ class EybondAtHub:
                     err,
                 )
 
+    def _came_or_went(self, serial: str) -> None:
+        """The next announce waits for nothing: the gap had grown for another."""
+        self._seen_at[serial] = self._clock()
+        self._backoff_passes = 0
+        self._next_announce = float("-inf")
+
     def _one_way(self, targets: list[str]) -> list[str]:
         """One way to reach every collector; passes take turns over them.
 
@@ -415,10 +426,13 @@ class EybondAtHub:
             self._next_announce = float("-inf")
             return
         base = self._config.announce_interval_s
-        gap = min(
-            base * 2 ** min(self._backoff_passes, 16),
-            max(base, self._config.announce_backoff_max_s),
-        )
+        lost_for = min(now - self._seen_at.get(s, float("-inf")) for s in missing)
+        longest = self._config.announce_backoff_max_s
+        if lost_for < self._config.recent_loss_s:
+            longest = min(longest, 2 * base)
+        elif lost_for < self._config.aged_loss_s:
+            longest = min(longest, 5 * base)
+        gap = min(base * 2 ** min(self._backoff_passes, 16), max(base, longest))
         self._backoff_passes += 1
         # Half an interval early, so the loop's jitter cannot skip a pass.
         self._next_announce = now + gap - base / 2
@@ -475,7 +489,11 @@ class EybondAtHub:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await identify_task
             await session.close("collector disconnected")
-            self._sessions.pop(key, None)
+            # A session that a newer one replaced is gone from the table already.
+            if self._sessions.pop(key, None) is not None and session.serial in (
+                self._config.expected_serials or ()
+            ):
+                self._came_or_went(session.serial)
             self._accepted_order.pop(session, None)
             self._accepted_at.pop(session, None)
             if self._identifying.get(address) is session:
@@ -541,8 +559,7 @@ class EybondAtHub:
             )
             await self._drop_stale_duplicates(session)
             self._seen_serials.add(identity.serial)
-            self._backoff_passes = 0
-            self._next_announce = float("-inf")
+            self._came_or_went(identity.serial)
             self._signal_change()
         except asyncio.CancelledError:
             raise
