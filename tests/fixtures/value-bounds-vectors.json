@@ -1,0 +1,6129 @@
+{
+  "_comment": "Shared vectors for the value check and the signed window (D-1714, P-94 phase 2). Read by the TS API (envelope-replay), the Dart phone station, the C board (envelope_check.c) and the Python add-on. Each case gives the verified signedEventData, the top-level command the executor is about to run, the id of the target it would run on (targetId: a smartDeviceId, chargerId or inverterId; null when the executor has none), the command's top-level payload, and the current time (nowUtc, ISO 8601 UTC). `failed` lists the checks that did not hold, from `checkNames`, in that fixed order: value_bounds_missing, value_bounds_command_missing, value_out_of_bounds, envelope_outside_window. An executor refuses on value_bounds_command_missing, value_out_of_bounds and envelope_outside_window when the envelope carries valueBounds; value_bounds_missing is only reported in this phase and the command runs. VALUE CHECK. signedEventData.valueBounds maps a command name to an entry. No valueBounds key: failed is [value_bounds_missing] and no value check runs. valueBounds present but no entry for the command: value_bounds_command_missing. restore_* commands are exempt from both the value check and the window check, with or without valueBounds (they never report value_bounds_missing). An entry is either flat limits {key: limit} or {byTarget: {targetId: {key: limit}}} (never both). A flat entry ignores targetId. A byTarget entry picks the limits named by the command's targetId; a targetId the entry does not name, or a null targetId, is value_bounds_command_missing. An empty limits object {} allows the command with no value check. A payload key the limits do not name is not checked. Each named key must be present in payload and satisfy its limit, otherwise value_out_of_bounds (reported once per command, however many keys fail). A limit with only min, an empty limit object {} for a key, or an unknown limit name (anything besides eq, max, min, oneOf) is invalid and fails value_out_of_bounds. Limits: {eq: v}, {max: n}, {min: n, max: n}, {oneOf: [v, ...]}. Only numbers and booleans are compared; any other payload value (string, null, array, object) fails. true is 1 and false is 0 on both sides, so {eq: 1} accepts true and {eq: true} accepts 1. A whole double equals the integer (50.0 equals 50, canonical-json's rule); max and min compare numerically, inclusive. WINDOW CHECK. signedEventData.signedWindow is {tz, startTime, endTime, recurrence, weekdays?, startDate?, endDate?}. startTime and endTime are 'HH:mm' station-local, and recurrence, weekdays, startDate ('YYYY-MM-DD') and endDate (inclusive; a missing or null startDate or endDate is open, for daily, weekly and custom alike) are copied unchanged from the API's CalendarEventScheduleSchema (services/api/src/models/schemas.ts). Weekdays follow that schema: each number is 0=Sun..6=Sat or 1=Mon..7=Sun, and an executor normalises with d % 7 (so Sunday is 0 or 7, Monday is 1). recurrence 'daily' ignores weekdays; 'weekly' and 'custom' require the start day's weekday in weekdays (an absent or empty list means every day); 'none' is the single day startDate (an absent startDate means any day). tz is a POSIX TZ string (for example EET-2EEST,M3.5.0/3,M10.5.0/4 for Europe/Kyiv), used to turn nowUtc into station-local time, daylight saving included. startTime, endTime and the 5-minute margin are wall-clock values in tz: nowUtc is converted to station-local wall time first, and every comparison is between wall-clock values. During the repeated hour at the end of daylight saving both passes read the same wall time, so a window covering that wall time matches both. In the spring gap the nonexistent wall times never occur; a window whose startTime falls in the gap begins at the first wall time after the gap (03:30 on 2026-03-29 in Kyiv is read as 04:00) and nothing before the gap matches. A window is [start - 5 minutes, end): a command may arrive up to 5 minutes before startTime (inclusive), and the instant equal to endTime is outside. A window whose endTime is not after its startTime crosses midnight and belongs to the day it starts: its weekday, startDate and endDate rules apply to the start day, so at 02:30 local the check looks at yesterday. The 5-minute early arrival counts on the start day too: for an early arrival that crosses midnight, the start day is the next local day (Sunday 23:58 is 4 minutes before a Monday 00:02 window, so weekdays [1] passes and [0] fails). recurrence 'always' has no window and no check. No signedWindow key means no window check (whether or not valueBounds is present). Exempt from the window check: restore_* commands, set_state with a payload on of false or 0, and evse_stop (they switch something off and may run late; a retry is the same command name, so its exemption follows the command; set_state with on absent or null is not a switch-off and is not exempt). The exempt commands still get the value check. A missing valueBounds does not stop the window check when signedWindow is present, so both value_bounds_missing and envelope_outside_window can be reported. A MALFORMED window is skipped like an unparsable tz: an unreadable startTime or endTime (anything but 'HH:mm' with HH 00-23, or endTime '24:00') or an unknown recurrence reports nothing and the command runs. endTime '24:00' is valid and means the end of the day (24 hours after midnight); startTime does not accept it. eq and oneOf also take strings, compared exactly (no case folding); max and min take numbers only. A string payload never equals a number and a number never equals a string; a string payload against a numeric max or min fails value_out_of_bounds. The true is 1 and false is 0 rule joins booleans and numbers only, never strings. A limit key may be a one-level dotted path 'parent.child', read from payload[parent][child]: a missing or non-object parent, or a missing child, fails value_out_of_bounds like a missing key; a key with two dots or more, or an empty segment, is an invalid limit and fails value_out_of_bounds.",
+  "checkNames": [
+    "value_bounds_missing",
+    "value_bounds_command_missing",
+    "value_out_of_bounds",
+    "envelope_outside_window"
+  ],
+  "cases": [
+    {
+      "name": "eq: exact value passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          }
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "eq: other value fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          }
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 2
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "eq: key absent from payload fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          }
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "eq: payload key not named in the entry is not checked",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          }
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1,
+        "revertAtMs": 1790000000000
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "eq: string '1' is not a number and fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          }
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": "1"
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "eq: null value fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          }
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": null
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "eq 1: payload true passes (true is 1)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_solar_sell",
+          "restore_solar_sell"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_solar_sell": {
+            "solarSell": {
+              "eq": 1
+            },
+            "workMode": {
+              "oneOf": [
+                1,
+                2
+              ]
+            }
+          }
+        }
+      },
+      "command": "set_solar_sell",
+      "targetId": null,
+      "payload": {
+        "solarSell": true,
+        "workMode": 2
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "eq 1: payload false fails (false is 0)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_solar_sell",
+          "restore_solar_sell"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_solar_sell": {
+            "solarSell": {
+              "eq": 1
+            },
+            "workMode": {
+              "oneOf": [
+                1,
+                2
+              ]
+            }
+          }
+        }
+      },
+      "command": "set_solar_sell",
+      "targetId": null,
+      "payload": {
+        "solarSell": false,
+        "workMode": 2
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "oneOf: member passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_solar_sell",
+          "restore_solar_sell"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_solar_sell": {
+            "solarSell": {
+              "eq": 1
+            },
+            "workMode": {
+              "oneOf": [
+                1,
+                2
+              ]
+            }
+          }
+        }
+      },
+      "command": "set_solar_sell",
+      "targetId": null,
+      "payload": {
+        "solarSell": 1,
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "oneOf: non-member fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_solar_sell",
+          "restore_solar_sell"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_solar_sell": {
+            "solarSell": {
+              "eq": 1
+            },
+            "workMode": {
+              "oneOf": [
+                1,
+                2
+              ]
+            }
+          }
+        }
+      },
+      "command": "set_solar_sell",
+      "targetId": null,
+      "payload": {
+        "solarSell": 1,
+        "workMode": 3
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "eq true: payload 1 passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_gen_force",
+          "restore_gen_force"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_gen_force": {
+            "on": {
+              "eq": true
+            }
+          }
+        }
+      },
+      "command": "set_gen_force",
+      "targetId": null,
+      "payload": {
+        "on": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "eq true: payload true passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_gen_force",
+          "restore_gen_force"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_gen_force": {
+            "on": {
+              "eq": true
+            }
+          }
+        }
+      },
+      "command": "set_gen_force",
+      "targetId": null,
+      "payload": {
+        "on": true
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "eq true: payload 0 fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_gen_force",
+          "restore_gen_force"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_gen_force": {
+            "on": {
+              "eq": true
+            }
+          }
+        }
+      },
+      "command": "set_gen_force",
+      "targetId": null,
+      "payload": {
+        "on": 0
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "eq 50: payload 50.0 passes (whole double equals integer)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge_current",
+          "restore_battery_charge_current"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge_current": {
+            "batteryChargeCurrentA": {
+              "eq": 50
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge_current",
+      "targetId": null,
+      "payload": {
+        "batteryChargeCurrentA": 50.0
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "eq 50: payload 50.5 fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge_current",
+          "restore_battery_charge_current"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge_current": {
+            "batteryChargeCurrentA": {
+              "eq": 50
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge_current",
+      "targetId": null,
+      "payload": {
+        "batteryChargeCurrentA": 50.5
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "max: below the limit passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge_current",
+          "restore_battery_charge_current"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge_current": {
+            "batteryChargeCurrentA": {
+              "max": 50
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge_current",
+      "targetId": null,
+      "payload": {
+        "batteryChargeCurrentA": 20
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "max: at the limit passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge_current",
+          "restore_battery_charge_current"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge_current": {
+            "batteryChargeCurrentA": {
+              "max": 50
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge_current",
+      "targetId": null,
+      "payload": {
+        "batteryChargeCurrentA": 50
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "max: 50.0 at the limit passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge_current",
+          "restore_battery_charge_current"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge_current": {
+            "batteryChargeCurrentA": {
+              "max": 50
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge_current",
+      "targetId": null,
+      "payload": {
+        "batteryChargeCurrentA": 50.0
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "max: one above fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge_current",
+          "restore_battery_charge_current"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge_current": {
+            "batteryChargeCurrentA": {
+              "max": 50
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge_current",
+      "targetId": null,
+      "payload": {
+        "batteryChargeCurrentA": 51
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "max: 50.5 fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge_current",
+          "restore_battery_charge_current"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge_current": {
+            "batteryChargeCurrentA": {
+              "max": 50
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge_current",
+      "targetId": null,
+      "payload": {
+        "batteryChargeCurrentA": 50.5
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "max: key absent fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge_current",
+          "restore_battery_charge_current"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge_current": {
+            "batteryChargeCurrentA": {
+              "max": 50
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge_current",
+      "targetId": null,
+      "payload": {
+        "currentA": 20
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "max: sellPowerCapW 4000 passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_sell_power_cap",
+          "restore_sell_power_cap"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_sell_power_cap": {
+            "sellPowerCapW": {
+              "max": 4000
+            }
+          }
+        }
+      },
+      "command": "set_sell_power_cap",
+      "targetId": null,
+      "payload": {
+        "sellPowerCapW": 4000,
+        "ratedPowerW": 8000
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "max: sellPowerCapW 4001 fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_sell_power_cap",
+          "restore_sell_power_cap"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_sell_power_cap": {
+            "sellPowerCapW": {
+              "max": 4000
+            }
+          }
+        }
+      },
+      "command": "set_sell_power_cap",
+      "targetId": null,
+      "payload": {
+        "sellPowerCapW": 4001,
+        "ratedPowerW": 8000
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "min/max: inside passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "evse_set_power",
+          "restore_set_power"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "evse_set_power": {
+            "powerLimitW": {
+              "min": 1400,
+              "max": 7400
+            }
+          }
+        }
+      },
+      "command": "evse_set_power",
+      "targetId": null,
+      "payload": {
+        "powerLimitW": 3700
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "min/max: at min passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "evse_set_power",
+          "restore_set_power"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "evse_set_power": {
+            "powerLimitW": {
+              "min": 1400,
+              "max": 7400
+            }
+          }
+        }
+      },
+      "command": "evse_set_power",
+      "targetId": null,
+      "payload": {
+        "powerLimitW": 1400
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "min/max: at max passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "evse_set_power",
+          "restore_set_power"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "evse_set_power": {
+            "powerLimitW": {
+              "min": 1400,
+              "max": 7400
+            }
+          }
+        }
+      },
+      "command": "evse_set_power",
+      "targetId": null,
+      "payload": {
+        "powerLimitW": 7400
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "min/max: below min fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "evse_set_power",
+          "restore_set_power"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "evse_set_power": {
+            "powerLimitW": {
+              "min": 1400,
+              "max": 7400
+            }
+          }
+        }
+      },
+      "command": "evse_set_power",
+      "targetId": null,
+      "payload": {
+        "powerLimitW": 1399
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "min/max: above max fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "evse_set_power",
+          "restore_set_power"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "evse_set_power": {
+            "powerLimitW": {
+              "min": 1400,
+              "max": 7400
+            }
+          }
+        }
+      },
+      "command": "evse_set_power",
+      "targetId": null,
+      "payload": {
+        "powerLimitW": 7401
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "oneOf [true,false]: 1 passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_state",
+          "restore_state"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          }
+        }
+      },
+      "command": "set_state",
+      "targetId": null,
+      "payload": {
+        "on": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "oneOf [true,false]: false passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_state",
+          "restore_state"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          }
+        }
+      },
+      "command": "set_state",
+      "targetId": null,
+      "payload": {
+        "on": false
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "oneOf [true,false]: 2 fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_state",
+          "restore_state"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          }
+        }
+      },
+      "command": "set_state",
+      "targetId": null,
+      "payload": {
+        "on": 2
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "oneOf [0,1]: false passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_p17_hold",
+          "restore_p17_hold"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_p17_hold": {
+            "atFloor": {
+              "oneOf": [
+                0,
+                1
+              ]
+            }
+          }
+        }
+      },
+      "command": "set_p17_hold",
+      "targetId": null,
+      "payload": {
+        "atFloor": false
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "oneOf [1,2]: 2.0 passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "oneOf": [
+                1,
+                2
+              ]
+            }
+          }
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 2.0
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "two keys: both inside passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge",
+          "restore_battery_charge"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge": {
+            "gridChargeSoc": {
+              "eq": 80
+            },
+            "gridChargeEnabled": {
+              "eq": 1
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge",
+      "targetId": null,
+      "payload": {
+        "gridChargeSoc": 80,
+        "gridChargeEnabled": true,
+        "prevSlots": [
+          {
+            "soc": 10
+          }
+        ]
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "two keys: one outside fails once",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge",
+          "restore_battery_charge"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge": {
+            "gridChargeSoc": {
+              "eq": 80
+            },
+            "gridChargeEnabled": {
+              "eq": 1
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge",
+      "targetId": null,
+      "payload": {
+        "gridChargeSoc": 90,
+        "gridChargeEnabled": true
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "two keys: both outside still one value_out_of_bounds",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge",
+          "restore_battery_charge"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge": {
+            "gridChargeSoc": {
+              "eq": 80
+            },
+            "gridChargeEnabled": {
+              "eq": 1
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge",
+      "targetId": null,
+      "payload": {
+        "gridChargeSoc": 90,
+        "gridChargeEnabled": false
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "no entry for the command fails value_bounds_command_missing",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          }
+        }
+      },
+      "command": "set_solar_sell",
+      "targetId": null,
+      "payload": {
+        "solarSell": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_bounds_command_missing"
+      ]
+    },
+    {
+      "name": "empty entry {} allows the command with no value check",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "evse_start": {}
+        }
+      },
+      "command": "evse_start",
+      "targetId": null,
+      "payload": {
+        "anything": 999
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "empty entry {} allows an empty payload",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "evse_start": {}
+        }
+      },
+      "command": "evse_start",
+      "targetId": null,
+      "payload": {},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "authorized command without an entry fails value_bounds_command_missing",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "evse_start": {}
+        }
+      },
+      "command": "evse_stop",
+      "targetId": null,
+      "payload": {},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_bounds_command_missing"
+      ]
+    },
+    {
+      "name": "valueBounds {} (no entries) fails value_bounds_command_missing",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {}
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_bounds_command_missing"
+      ]
+    },
+    {
+      "name": "byTarget: right target, value inside passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_state",
+          "restore_state"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {
+            "byTarget": {
+              "sd-1": {
+                "on": {
+                  "eq": true
+                }
+              },
+              "sd-2": {
+                "on": {
+                  "eq": false
+                }
+              },
+              "sd-3": {}
+            }
+          }
+        }
+      },
+      "command": "set_state",
+      "targetId": "sd-1",
+      "payload": {
+        "on": true
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "byTarget: second target uses its own limit",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_state",
+          "restore_state"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {
+            "byTarget": {
+              "sd-1": {
+                "on": {
+                  "eq": true
+                }
+              },
+              "sd-2": {
+                "on": {
+                  "eq": false
+                }
+              },
+              "sd-3": {}
+            }
+          }
+        }
+      },
+      "command": "set_state",
+      "targetId": "sd-2",
+      "payload": {
+        "on": false
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "byTarget: right target, value outside fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_state",
+          "restore_state"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {
+            "byTarget": {
+              "sd-1": {
+                "on": {
+                  "eq": true
+                }
+              },
+              "sd-2": {
+                "on": {
+                  "eq": false
+                }
+              },
+              "sd-3": {}
+            }
+          }
+        }
+      },
+      "command": "set_state",
+      "targetId": "sd-1",
+      "payload": {
+        "on": false
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "byTarget: the other target's value is not merged in",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_state",
+          "restore_state"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {
+            "byTarget": {
+              "sd-1": {
+                "on": {
+                  "eq": true
+                }
+              },
+              "sd-2": {
+                "on": {
+                  "eq": false
+                }
+              },
+              "sd-3": {}
+            }
+          }
+        }
+      },
+      "command": "set_state",
+      "targetId": "sd-2",
+      "payload": {
+        "on": true
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "byTarget: empty limits for a target pass any value",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_state",
+          "restore_state"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {
+            "byTarget": {
+              "sd-1": {
+                "on": {
+                  "eq": true
+                }
+              },
+              "sd-2": {
+                "on": {
+                  "eq": false
+                }
+              },
+              "sd-3": {}
+            }
+          }
+        }
+      },
+      "command": "set_state",
+      "targetId": "sd-3",
+      "payload": {
+        "on": true,
+        "x": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "byTarget: unknown target fails value_bounds_command_missing",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_state",
+          "restore_state"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {
+            "byTarget": {
+              "sd-1": {
+                "on": {
+                  "eq": true
+                }
+              },
+              "sd-2": {
+                "on": {
+                  "eq": false
+                }
+              },
+              "sd-3": {}
+            }
+          }
+        }
+      },
+      "command": "set_state",
+      "targetId": "sd-9",
+      "payload": {
+        "on": true
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_bounds_command_missing"
+      ]
+    },
+    {
+      "name": "byTarget: null target fails value_bounds_command_missing",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_state",
+          "restore_state"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {
+            "byTarget": {
+              "sd-1": {
+                "on": {
+                  "eq": true
+                }
+              },
+              "sd-2": {
+                "on": {
+                  "eq": false
+                }
+              },
+              "sd-3": {}
+            }
+          }
+        }
+      },
+      "command": "set_state",
+      "targetId": null,
+      "payload": {
+        "on": true
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_bounds_command_missing"
+      ]
+    },
+    {
+      "name": "flat entry ignores the targetId",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_state",
+          "restore_state"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          }
+        }
+      },
+      "command": "set_state",
+      "targetId": "sd-9",
+      "payload": {
+        "on": true
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "no valueBounds: only value_bounds_missing, command runs",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z"
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 99
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_bounds_missing"
+      ]
+    },
+    {
+      "name": "no valueBounds, no signedWindow: no window check",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z"
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {},
+      "nowUtc": "2026-06-10T20:00:00Z",
+      "failed": [
+        "value_bounds_missing"
+      ]
+    },
+    {
+      "name": "no valueBounds, signedWindow present and outside: both fail",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": [
+        "value_bounds_missing",
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "no valueBounds, signedWindow present and inside: only value_bounds_missing",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_bounds_missing"
+      ]
+    },
+    {
+      "name": "restore_work_mode with any value, outside the window: exempt from both checks",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          }
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily"
+        }
+      },
+      "command": "restore_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 7
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "restore_work_mode has no entry: still exempt",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          }
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily"
+        }
+      },
+      "command": "restore_work_mode",
+      "targetId": null,
+      "payload": {},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "restore_work_mode with no valueBounds: exempt, no value_bounds_missing",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z"
+      },
+      "command": "restore_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 7
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "restore_battery_charge with a payload nobody signed: exempt",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge",
+          "restore_battery_charge"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge": {
+            "gridChargeSoc": {
+              "eq": 80
+            }
+          }
+        }
+      },
+      "command": "restore_battery_charge",
+      "targetId": null,
+      "payload": {
+        "gridChargeSoc": 10
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: 11:00 Kyiv (08:00Z) is inside",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: exactly at start 10:00 Kyiv (07:00Z) is inside",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T07:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: 11:59:59 Kyiv (08:59:59Z) is inside",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:59:59Z",
+      "failed": []
+    },
+    {
+      "name": "window: exactly at end 12:00 Kyiv (09:00Z) is outside (end is exclusive)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T09:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: 13:00 Kyiv (10:00Z) is outside",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: 4 min before start, 09:56 Kyiv (06:56Z), passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T06:56:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: exactly 5 min before start, 09:55 Kyiv (06:55Z), passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T06:55:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: 6 min before start, 09:54 Kyiv (06:54Z), fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T06:54:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: wrong offset trap, 10:00Z is 13:00 Kyiv and fails (UTC read as local would pass)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "09:00",
+          "endTime": "11:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: value out of bounds and outside the window report both, in order",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 2
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": [
+        "value_out_of_bounds",
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: set_state on:false outside the window is exempt",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_state",
+      "targetId": null,
+      "payload": {
+        "on": false
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: set_state on:true outside the window fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_state",
+      "targetId": null,
+      "payload": {
+        "on": true
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: set_state on:0 outside the window is exempt (0 is false)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_state",
+      "targetId": null,
+      "payload": {
+        "on": 0
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: evse_stop outside the window is exempt",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "evse_stop",
+      "targetId": null,
+      "payload": {},
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: evse_start outside the window fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "evse_start",
+      "targetId": null,
+      "payload": {},
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: restore_work_mode outside the window is exempt",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "restore_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 2
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: set_state on:false still gets the value check (not in bounds fails)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_state"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {
+            "on": {
+              "eq": true
+            }
+          }
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_state",
+      "targetId": null,
+      "payload": {
+        "on": false
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "recurrence always: no window check, any time passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          }
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "recurrence": "always"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T22:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "no signedWindow with valueBounds: no window check",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          }
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T22:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: startDate in the future fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-11"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: endDate before the day fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01",
+          "endDate": "2026-06-09"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: endDate equal to the day passes (inclusive)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01",
+          "endDate": "2026-06-10"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: endDate null is open-ended",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01",
+          "endDate": null
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: no startDate is open at the start",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: weekly, Wednesday as 3 passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "weekly",
+          "weekdays": [
+            1,
+            3
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: weekly, Wednesday not listed fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "weekly",
+          "weekdays": [
+            1,
+            2,
+            4
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: custom, Sunday written 0 or 7 both mean Sunday (2026-06-14 is Sunday), 0",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "custom",
+          "weekdays": [
+            0
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-14T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: custom, Sunday written 7 passes on Sunday",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "custom",
+          "weekdays": [
+            7
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-14T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: custom, Monday written 1 passes on Monday (2026-06-15)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "custom",
+          "weekdays": [
+            1
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-15T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: custom, Sunday listed only as 7 fails on Monday (2026-06-15)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "custom",
+          "weekdays": [
+            7
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-15T08:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: daily ignores weekdays list",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "weekdays": [
+            1
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: recurrence none uses startDate as the only day, on that day passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "none",
+          "startDate": "2026-06-10",
+          "endDate": "2026-06-10"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: recurrence none on another day fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "none",
+          "startDate": "2026-06-09",
+          "endDate": "2026-06-09"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "midnight window: 23:30 Kyiv Saturday (20:30Z) is inside",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "weekly",
+          "weekdays": [
+            6
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-13T20:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "midnight window: 02:30 Kyiv Sunday (23:30Z Sat) belongs to Saturday, passes for [6]",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "weekly",
+          "weekdays": [
+            6
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-13T23:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "midnight window: 02:30 Kyiv Sunday fails for [0] (the window starts on Saturday)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "weekly",
+          "weekdays": [
+            0
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-13T23:30:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "midnight window: 02:30 Kyiv Sunday fails for [7] (Sunday)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "weekly",
+          "weekdays": [
+            7
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-13T23:30:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "midnight window: 23:30 Kyiv Sunday passes for [7] (starts Sunday, 20:30Z)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "weekly",
+          "weekdays": [
+            7
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-14T20:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "midnight window: 12:00 Kyiv (09:00Z) is outside",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "daily"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-13T09:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "midnight window: 07:00 Kyiv exactly (04:00Z) is outside",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "daily"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-14T04:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "midnight window: endDate is the start day, 02:30 Kyiv the next day still passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01",
+          "endDate": "2026-06-13"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-13T23:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "midnight window: 4 min before 23:00 Kyiv (19:56Z) passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "daily"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-13T19:56:00Z",
+      "failed": []
+    },
+    {
+      "name": "DST end: window 23:00-07:00 from 2026-10-24, 02:30 Kyiv 2026-10-25 (still EEST, +3): 02:30-3h = 23:30Z on 10-24, passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "daily",
+          "startDate": "2026-10-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-10-24T23:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "DST end: 03:30 Kyiv first time (EEST, +3): 03:30-3h = 00:30Z on 10-25, passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "daily",
+          "startDate": "2026-10-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-10-25T00:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "DST end: 03:30 Kyiv second time (EET, +2): 03:30-2h = 01:30Z on 10-25, passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "daily",
+          "startDate": "2026-10-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-10-25T01:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "DST end: 06:30 Kyiv (EET, +2): 06:30-2h = 04:30Z on 10-25, passes (a +3 reading would be 07:30 and fail)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "daily",
+          "startDate": "2026-10-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-10-25T04:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "DST end: 07:30 Kyiv (EET, +2): 07:30-2h = 05:30Z on 10-25, fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "daily",
+          "startDate": "2026-10-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-10-25T05:30:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "DST end: window ends 07:00 EET exactly = 05:00Z, fails (end exclusive)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "daily",
+          "startDate": "2026-10-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-10-25T05:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "DST end: 22:55 Kyiv 2026-10-25 (EET, +2): 22:55-2h = 20:55Z, 5 min before the next start, passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "daily",
+          "startDate": "2026-10-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-10-25T20:55:00Z",
+      "failed": []
+    },
+    {
+      "name": "DST end: 22:50 Kyiv 2026-10-25 (EET, +2) = 20:50Z, 10 min before start, fails (a +3 reading would be 23:50 and pass)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "23:00",
+          "endTime": "07:00",
+          "recurrence": "daily",
+          "startDate": "2026-10-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-10-25T20:50:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "DST start: 05:30 Kyiv 2026-03-29 (EEST, +3): 05:30-3h = 02:30Z, passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "02:00",
+          "endTime": "06:00",
+          "recurrence": "daily",
+          "startDate": "2026-03-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-03-29T02:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "DST start: 06:30 Kyiv 2026-03-29 (EEST, +3): 06:30-3h = 03:30Z, fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "02:00",
+          "endTime": "06:00",
+          "recurrence": "daily",
+          "startDate": "2026-03-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-03-29T03:30:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: a fixed-offset TZ string, UTC0, reads 10:00Z as 10:00",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "UTC0",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: Europe/London style POSIX GMT0BST,M3.5.0/1,M10.5.0/2 at 10:30Z in June is 11:30 BST, fails for 10:00-11:00",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "GMT0BST,M3.5.0/1,M10.5.0/2",
+          "startTime": "10:00",
+          "endTime": "11:00",
+          "recurrence": "daily",
+          "startDate": "2026-06-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T10:30:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "DST end: window 03:30-04:30 on 2026-10-25, the second 03:45 (EET, +2): 03:45-2h = 01:45Z, passes (both passes read wall time 03:45)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "03:30",
+          "endTime": "04:30",
+          "recurrence": "daily",
+          "startDate": "2026-10-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-10-25T01:45:00Z",
+      "failed": []
+    },
+    {
+      "name": "DST end: window 03:30-04:30 on 2026-10-25, the first 03:45 (EEST, +3): 03:45-3h = 00:45Z, passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "03:30",
+          "endTime": "04:30",
+          "recurrence": "daily",
+          "startDate": "2026-10-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-10-25T00:45:00Z",
+      "failed": []
+    },
+    {
+      "name": "DST start gap: window 03:30-04:30 on 2026-03-29, 03:30 does not exist; wall time 04:00 (EEST, +3) = 01:00Z is the first wall time in the window, passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "03:30",
+          "endTime": "04:30",
+          "recurrence": "daily",
+          "startDate": "2026-03-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-03-29T01:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "DST start gap: same window, wall time 04:29 (EEST) = 01:29Z, passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "03:30",
+          "endTime": "04:30",
+          "recurrence": "daily",
+          "startDate": "2026-03-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-03-29T01:29:00Z",
+      "failed": []
+    },
+    {
+      "name": "DST start gap: same window, wall time 04:30 (EEST) = 01:30Z, fails (end exclusive)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "03:30",
+          "endTime": "04:30",
+          "recurrence": "daily",
+          "startDate": "2026-03-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-03-29T01:30:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "DST start gap: same window, wall time 02:59 (EET, +2) = 00:59Z, fails (before 03:25, wall-clock compare)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "03:30",
+          "endTime": "04:30",
+          "recurrence": "daily",
+          "startDate": "2026-03-01"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-03-29T00:59:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "early arrival: window 00:02-01:00 weekly [1] (Monday), Sunday 23:58 Kyiv (20:58Z): start day is Monday, passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "00:02",
+          "endTime": "01:00",
+          "recurrence": "weekly",
+          "weekdays": [
+            1
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-14T20:58:00Z",
+      "failed": []
+    },
+    {
+      "name": "early arrival: window 00:02-01:00 weekly [0] (Sunday), Sunday 23:58 Kyiv (20:58Z): start day is Monday, fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "00:02",
+          "endTime": "01:00",
+          "recurrence": "weekly",
+          "weekdays": [
+            0
+          ]
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-14T20:58:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "array payload value [1] fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          }
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": [
+          1
+        ]
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "object payload value {} fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          }
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": {}
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "window: set_state with on absent outside the window fails (not a switch-off)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily"
+        }
+      },
+      "command": "set_state",
+      "targetId": null,
+      "payload": {},
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: set_state with on null outside the window fails (not a switch-off)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_state": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "daily"
+        }
+      },
+      "command": "set_state",
+      "targetId": null,
+      "payload": {
+        "on": null
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "max 1: payload true passes (true is 1)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "max": 1
+            }
+          }
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": true
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "invalid limit: only min fails value_out_of_bounds",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge_current",
+          "restore_battery_charge_current"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge_current": {
+            "batteryChargeCurrentA": {
+              "min": 5
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge_current",
+      "targetId": null,
+      "payload": {
+        "batteryChargeCurrentA": 10
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "invalid limit: empty limit object fails value_out_of_bounds",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge_current",
+          "restore_battery_charge_current"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge_current": {
+            "batteryChargeCurrentA": {}
+          }
+        }
+      },
+      "command": "set_battery_charge_current",
+      "targetId": null,
+      "payload": {
+        "batteryChargeCurrentA": 10
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "invalid limit: unknown limit name fails value_out_of_bounds",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge_current",
+          "restore_battery_charge_current"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge_current": {
+            "batteryChargeCurrentA": {
+              "lt": 50
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge_current",
+      "targetId": null,
+      "payload": {
+        "batteryChargeCurrentA": 10
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "window: endTime 24:00 is end of day, 23:30 Kyiv (20:30Z) is inside",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "22:00",
+          "endTime": "24:00",
+          "recurrence": "daily"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T20:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: endTime 24:00, 00:30 Kyiv the next day (21:30Z) is outside",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "22:00",
+          "endTime": "24:00",
+          "recurrence": "daily"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T21:30:00Z",
+      "failed": [
+        "envelope_outside_window"
+      ]
+    },
+    {
+      "name": "window: unreadable startTime skips the window check",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "ab:cd",
+          "endTime": "12:00",
+          "recurrence": "daily"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "window: unknown recurrence skips the window check",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_work_mode",
+          "set_state",
+          "evse_start",
+          "evse_stop",
+          "restore_work_mode"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_work_mode": {
+            "workMode": {
+              "eq": 1
+            }
+          },
+          "set_state": {
+            "on": {
+              "oneOf": [
+                true,
+                false
+              ]
+            }
+          },
+          "evse_stop": {},
+          "evse_start": {}
+        },
+        "signedWindow": {
+          "tz": "EET-2EEST,M3.5.0/3,M10.5.0/4",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "recurrence": "fortnightly"
+        }
+      },
+      "command": "set_work_mode",
+      "targetId": null,
+      "payload": {
+        "workMode": 1
+      },
+      "nowUtc": "2026-06-10T10:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "string eq: exact string passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "apply_priority_profile",
+          "restore_y_priority_profile"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "apply_priority_profile": {
+            "profile": {
+              "eq": "battery_first"
+            }
+          }
+        }
+      },
+      "command": "apply_priority_profile",
+      "targetId": null,
+      "payload": {
+        "profile": "battery_first"
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "string eq: other string fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "apply_priority_profile",
+          "restore_y_priority_profile"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "apply_priority_profile": {
+            "profile": {
+              "eq": "battery_first"
+            }
+          }
+        }
+      },
+      "command": "apply_priority_profile",
+      "targetId": null,
+      "payload": {
+        "profile": "load_first"
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "string eq: different case fails (no case folding)",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "apply_priority_profile",
+          "restore_y_priority_profile"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "apply_priority_profile": {
+            "profile": {
+              "eq": "battery_first"
+            }
+          }
+        }
+      },
+      "command": "apply_priority_profile",
+      "targetId": null,
+      "payload": {
+        "profile": "Battery_First"
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "string oneOf: member passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "apply_priority_profile",
+          "restore_y_priority_profile"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "apply_priority_profile": {
+            "profile": {
+              "oneOf": [
+                "battery_first",
+                "load_first"
+              ]
+            }
+          }
+        }
+      },
+      "command": "apply_priority_profile",
+      "targetId": null,
+      "payload": {
+        "profile": "load_first"
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "string oneOf: non-member fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "apply_priority_profile",
+          "restore_y_priority_profile"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "apply_priority_profile": {
+            "profile": {
+              "oneOf": [
+                "battery_first",
+                "load_first"
+              ]
+            }
+          }
+        }
+      },
+      "command": "apply_priority_profile",
+      "targetId": null,
+      "payload": {
+        "profile": "grid_first"
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "string payload against a numeric max fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_battery_charge_current",
+          "restore_battery_charge_current"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_battery_charge_current": {
+            "batteryChargeCurrentA": {
+              "max": 50
+            }
+          }
+        }
+      },
+      "command": "set_battery_charge_current",
+      "targetId": null,
+      "payload": {
+        "batteryChargeCurrentA": "20"
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "number payload against a string eq fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "apply_priority_profile",
+          "restore_y_priority_profile"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "apply_priority_profile": {
+            "profile": {
+              "eq": "battery_first"
+            }
+          }
+        }
+      },
+      "command": "apply_priority_profile",
+      "targetId": null,
+      "payload": {
+        "profile": 1
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "boolean payload against a string eq fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "apply_priority_profile",
+          "restore_y_priority_profile"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "apply_priority_profile": {
+            "profile": {
+              "eq": "true"
+            }
+          }
+        }
+      },
+      "command": "apply_priority_profile",
+      "targetId": null,
+      "payload": {
+        "profile": true
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "dotted key: value inside passes",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_p17_hold",
+          "restore_p17_hold"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_p17_hold": {
+            "values.maxChargeA": {
+              "max": 50
+            }
+          }
+        }
+      },
+      "command": "set_p17_hold",
+      "targetId": null,
+      "payload": {
+        "values": {
+          "maxChargeA": 30,
+          "other": 99
+        }
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "dotted key: value above max fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_p17_hold",
+          "restore_p17_hold"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_p17_hold": {
+            "values.maxChargeA": {
+              "max": 50
+            }
+          }
+        }
+      },
+      "command": "set_p17_hold",
+      "targetId": null,
+      "payload": {
+        "values": {
+          "maxChargeA": 60
+        }
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "dotted key: missing child fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_p17_hold",
+          "restore_p17_hold"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_p17_hold": {
+            "values.maxChargeA": {
+              "max": 50
+            }
+          }
+        }
+      },
+      "command": "set_p17_hold",
+      "targetId": null,
+      "payload": {
+        "values": {
+          "other": 1
+        }
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "dotted key: missing parent fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_p17_hold",
+          "restore_p17_hold"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_p17_hold": {
+            "values.maxChargeA": {
+              "max": 50
+            }
+          }
+        }
+      },
+      "command": "set_p17_hold",
+      "targetId": null,
+      "payload": {
+        "maxChargeA": 30
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "dotted key: parent not an object fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_p17_hold",
+          "restore_p17_hold"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_p17_hold": {
+            "values.maxChargeA": {
+              "max": 50
+            }
+          }
+        }
+      },
+      "command": "set_p17_hold",
+      "targetId": null,
+      "payload": {
+        "values": 5
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    },
+    {
+      "name": "dotted key with three segments is an invalid limit and fails",
+      "signedEventData": {
+        "scenarioId": "sc-1",
+        "type": "scenario",
+        "inverterId": "inv-A",
+        "mode": "custom",
+        "authorizedCommands": [
+          "set_p17_hold",
+          "restore_p17_hold"
+        ],
+        "schedule": {},
+        "config": {
+          "targetSoc": 80
+        },
+        "validUntil": "2027-01-01T00:00:00.000Z",
+        "valueBounds": {
+          "set_p17_hold": {
+            "values.a.b": {
+              "max": 50
+            }
+          }
+        }
+      },
+      "command": "set_p17_hold",
+      "targetId": null,
+      "payload": {
+        "values": {
+          "a": {
+            "b": 1
+          }
+        }
+      },
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": [
+        "value_out_of_bounds"
+      ]
+    }
+  ]
+}
