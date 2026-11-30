@@ -43,9 +43,14 @@ from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
-from .demux import Frame
+from .demux import Frame, FrameKind
+from .modbus_rtu import EXCEPTION_MASK
 
+# The shortest time a caller waits for an answer, and the longest an answer is
+# waited for before the connection is given up. Past the second one an answer
+# could still come, and would be taken for the answer to the next request.
 DEFAULT_TXN_TIMEOUT_MS = 3000
+MAX_TXN_TIMEOUT_MS = 20000
 DEFAULT_MAX_QUEUED = 16
 
 
@@ -90,6 +95,9 @@ class TxnScheduler:
     _deadline_ms: int | None = field(default=None, init=False)
     _queue: deque[_Queued] = field(default_factory=deque, init=False)
     _own_outstanding: bool = field(default=False, init=False)
+    _own_request: bytes = field(default=b"", init=False)
+    # Frames that did not answer the outstanding own request, and were dropped.
+    mismatches: int = field(default=0, init=False)
 
     @property
     def state(self) -> State:
@@ -122,6 +130,11 @@ class TxnScheduler:
         if self._state is State.DESYNCED:
             return []
         if self._state is State.OURS_PENDING:
+            # Nothing goes out while a request is unanswered, so this frame can
+            # only be ours or a stray. A stray is dropped, never handed over.
+            if not answers_request(self._own_request, frame):
+                self.mismatches += 1
+                return []
             actions = [Action(kind=ActionKind.RESOLVE_OURS, payload=frame.raw)]
         elif self._state is State.CLOUD_PENDING:
             actions = [Action(kind=ActionKind.SEND_TO_CLOUD, payload=frame.raw)]
@@ -142,6 +155,19 @@ class TxnScheduler:
             # nothing will ever resolve.
             actions.append(Action(kind=ActionKind.FAIL_OURS, reason="transaction timeout"))
         return actions + self._desync("transaction timeout")
+
+    def abandon_ours(self, reason: str, now_ms: int) -> list[Action]:
+        """Give up on the outstanding own request and free the line.
+
+        Only for an answer that arrived in part: its rest no longer frames as
+        an answer.
+        """
+        if self._state is not State.OURS_PENDING:
+            return []
+        self._own_outstanding = False
+        self._state = State.IDLE
+        self._deadline_ms = None
+        return [Action(kind=ActionKind.FAIL_OURS, reason=reason), *self._pump(now_ms)]
 
     def reset(self) -> list[Action]:
         """Clear state for a fresh collector connection."""
@@ -168,5 +194,34 @@ class TxnScheduler:
         item = self._queue.popleft()
         self._state = State.OURS_PENDING if item.ours else State.CLOUD_PENDING
         self._own_outstanding = item.ours
+        self._own_request = item.payload if item.ours else b""
         self._deadline_ms = now_ms + self.txn_timeout_ms
         return [Action(kind=ActionKind.SEND_TO_COLLECTOR, payload=item.payload)]
+
+
+def answers_request(request: bytes, frame: Frame) -> bool:
+    """Whether `frame` has the shape of an answer to `request`.
+
+    An AT line of the same command, or a Modbus answer of the same function
+    and, for a read, the byte count asked for. A Modbus exception of that
+    function answers it too.
+    """
+    at = request.startswith(b"AT+")
+    if at != (frame.kind is FrameKind.AT):
+        return False
+    if at:
+        return _at_command(request) == _at_command(frame.raw)
+    if len(request) < 6 or len(frame.raw) < 5 or frame.raw[0] != request[0]:
+        return False
+    function = request[1]
+    if frame.raw[1] == function | EXCEPTION_MASK:
+        return True
+    if frame.raw[1] != function:
+        return False
+    return function not in (3, 4) or frame.raw[2] == int.from_bytes(request[4:6], "big") * 2
+
+
+def _at_command(line: bytes) -> bytes:
+    for stop in (b"?", b"=", b":", b"\r"):
+        line = line.split(stop)[0]
+    return line

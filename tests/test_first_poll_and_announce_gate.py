@@ -50,6 +50,9 @@ class _Session:
     def __init__(self, serial, address="192.168.1.116"):
         self.serial = serial
         self.address = address
+        self.identity = object() if serial else None
+        self.connected = True
+        self.last_answer_ms = None
 
 
 class TestAnnounceGateCountsTheRightCollectors:
@@ -73,7 +76,9 @@ class TestAnnounceGateCountsTheRightCollectors:
     def test_a_session_with_no_serial_yet_does_not_count(self):
         # Mid-identification. It may turn out to be someone else's.
         hub, udp = _hub(expected_collectors=1, expected_serials=("PAIRED-1",))
-        hub._sessions["k"] = _Session(None)
+        # It holds the announce while it identifies, and no longer.
+        hub._sessions["k"] = session = _Session(None)
+        hub._accepted_at[session] = hub._clock() - 60
         hub._send_announce()
         assert udp.sent
 

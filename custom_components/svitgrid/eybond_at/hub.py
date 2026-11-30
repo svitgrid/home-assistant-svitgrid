@@ -45,6 +45,7 @@ from dataclasses import dataclass
 
 from .at_codec import PREFIX
 from .identity import identify
+from .line_gate import LineGate
 from .session import CollectorSession, TransactionFailed
 
 _LOGGER = logging.getLogger(__name__)
@@ -104,6 +105,13 @@ class HubConfig:
     tick_interval_s: float = 0.25
     slave_id: int = 1
     txn_timeout_ms: int = 3000
+    # The least time between two requests to one collector.
+    request_pause_s: float = 0.1
+    # How long a collector that identifies holds the announce, counted from
+    # its connection and from each answer.
+    identify_hold_s: float = 15.0
+    # The longest gap between announces to collectors that were here before.
+    announce_backoff_max_s: float = 60.0
     # How many collectors we expect. A LAN with more than this is a
     # misconfiguration worth reporting rather than silently serving.
     max_sessions: int = 8
@@ -146,6 +154,21 @@ class EybondAtHub:
         self._changed = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
         self._actual_port: int | None = None
+        self._lines: dict[str, LineGate] = {}
+        # Connections waiting to be identified, by address, oldest first.
+        self._to_identify: dict[str, list[CollectorSession]] = {}
+        self._identifying: dict[str, CollectorSession] = {}
+        self._identify_tasks: dict[CollectorSession, asyncio.Task] = {}
+        self._accepted_order: dict[CollectorSession, int] = {}
+        self._accepted_at: dict[CollectorSession, float] = {}
+        self._accepts = 0
+        self._heartbeats: set[asyncio.Task] = set()
+        # Serials that were here on this run. Only these are backed off for.
+        self._seen_serials: set[str] = set()
+        self._hold_since: float | None = None
+        self._backoff_passes = 0
+        self._next_announce = float("-inf")
+        self._way = 0
 
     # ── properties ────────────────────────────────────────────────────────
     @property
@@ -227,6 +250,9 @@ class EybondAtHub:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         self._tasks.clear()
+        for task in (*self._heartbeats, *self._identify_tasks.values()):
+            task.cancel()
+        self._to_identify.clear()
         for session in list(self._sessions.values()):
             await session.close("hub stopped")
         self._sessions.clear()
@@ -283,6 +309,12 @@ class EybondAtHub:
             here = len(self._sessions)
         if expected and here >= expected:
             return  # everyone is here; announcing would only cause redials
+        if self._hold_for_identification():
+            return
+        now = self._clock()
+        if now < self._next_announce:
+            return
+        self._back_off(now)
 
         our_ip = self._config.advertised_ip or self._ip_provider()
         command = f"set>server={our_ip}:{self._actual_port};".encode()
@@ -313,7 +345,7 @@ class EybondAtHub:
                 if a.strip() and a.strip() not in targets
             )
 
-        for target in targets:
+        for target in self._one_way(targets):
             try:
                 self._udp.sendto(command, (target, self._config.announce_port))
             except OSError as err:
@@ -326,6 +358,70 @@ class EybondAtHub:
                     self._config.announce_port,
                     err,
                 )
+
+    def _one_way(self, targets: list[str]) -> list[str]:
+        """One way to reach every collector; passes take turns over them.
+
+        Each host on its own, or one broadcast. A collector redials on every
+        copy it hears, and one pass over every way reaches it more than once.
+        """
+        hosts = [t for t in targets if not t.endswith(".255")]
+        ways = ([hosts] if hosts else []) + [[t] for t in targets if t.endswith(".255")]
+        if not ways:
+            return []
+        self._way += 1
+        return ways[(self._way - 1) % len(ways)]
+
+    def _hold_for_identification(self) -> bool:
+        """Stay quiet while a connected collector identifies.
+
+        An announce makes it redial, which cuts the identification and starts
+        it again: a collector slower than the announce interval never finished.
+        Bounded, so one that never identifies cannot silence the announce.
+        """
+        now, hold = self._clock(), self._config.identify_hold_s
+        progress = [
+            self._progress(s) for s in self._sessions.values() if s.identity is None and s.connected
+        ]
+        if not progress or now - max(progress) >= hold:
+            self._hold_since = None
+            return False
+        if self._hold_since is None:
+            self._hold_since = now
+        answered = [
+            s.last_answer_ms / 1000
+            for s in self._sessions.values()
+            if s.identity is None and s.last_answer_ms is not None
+        ]
+        if now - max([self._hold_since, *answered]) < hold:
+            return True
+        self._hold_since = None
+        return False
+
+    def _progress(self, session: CollectorSession) -> float:
+        if session.last_answer_ms is not None:
+            return session.last_answer_ms / 1000
+        return self._accepted_at.get(session, self._clock())
+
+    def _back_off(self, now: float) -> None:
+        """After a loss each further announce waits twice as long: 3, 6 ... 60 s.
+
+        Only while every missing collector was here before. One never seen is
+        still being found, and pairing looks for nothing else.
+        """
+        missing = [s for s in self._config.expected_serials if self.session_for(s) is None]
+        if not missing or any(s not in self._seen_serials for s in missing):
+            self._backoff_passes = 0
+            self._next_announce = float("-inf")
+            return
+        base = self._config.announce_interval_s
+        gap = min(
+            base * 2 ** min(self._backoff_passes, 16),
+            max(base, self._config.announce_backoff_max_s),
+        )
+        self._backoff_passes += 1
+        # Half an interval early, so the loop's jitter cannot skip a pass.
+        self._next_announce = now + gap - base / 2
 
     # ── connections ───────────────────────────────────────────────────────
     async def _on_connection(
@@ -359,23 +455,73 @@ class EybondAtHub:
             txn_timeout_ms=self._config.txn_timeout_ms,
             clock=self._clock,
             on_diag=self._on_diag,
+            line=self._lines.setdefault(address, LineGate(self._config.request_pause_s)),
         )
         self._sessions[key] = session
+        self._accepted(session)
         self._known_addresses.add(address)
         self._diag(f"collector connected from {address}")
 
         if self._config.upstream_host and self._config.upstream_port:
             session._upstream_task = asyncio.create_task(self._upstream_loop(session))
-        identify_task = asyncio.create_task(self._identify(session))
+        self._to_identify.setdefault(address, []).append(session)
+        self._identify_next(address)
         try:
             await self._pump(reader, session)
         finally:
-            identify_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await identify_task
+            identify_task = self._identify_tasks.pop(session, None)
+            if identify_task is not None:
+                identify_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await identify_task
             await session.close("collector disconnected")
             self._sessions.pop(key, None)
+            self._accepted_order.pop(session, None)
+            self._accepted_at.pop(session, None)
+            if self._identifying.get(address) is session:
+                del self._identifying[address]
+            self._identify_next(address)
             self._signal_change()
+
+    def _accepted(self, session: CollectorSession) -> None:
+        self._accepts += 1
+        self._accepted_order[session] = self._accepts
+        self._accepted_at[session] = self._clock()
+
+    def _identify_next(self, address: str) -> None:
+        """Identify the connections of `address` one at a time, newest first.
+
+        A collector that redialled is on the newest connection, and the older
+        one is dead or about to be. One that says nothing at all stops holding
+        the others after its grace: its peer may be gone, or be another
+        collector behind the same address.
+        """
+        queue = self._to_identify.get(address)
+        if not queue:
+            return
+        queue[:] = [s for s in queue if s.connected]
+        if not queue or self._server is None:
+            return
+        active = self._identifying.get(address)
+        if active is not None and active.connected:
+            quiet = self._clock() - self._progress(active)
+            left = active.line_grace_ms / 1000 - quiet
+            if left > 0:
+                asyncio.get_running_loop().call_later(left + 0.01, self._identify_next, address)
+                return
+        session = queue.pop()
+        self._identifying[address] = session
+        self._accepted_at[session] = self._clock()
+
+        def done(_task) -> None:
+            self._identify_tasks.pop(session, None)
+            if self._identifying.get(address) is session:
+                del self._identifying[address]
+                self._identify_next(address)
+
+        task = asyncio.create_task(self._identify(session))
+        self._identify_tasks[session] = task
+        task.add_done_callback(done)
 
     async def _identify(self, session: CollectorSession) -> None:
         """Read the identity block so the hub can route this connection.
@@ -394,6 +540,9 @@ class EybondAtHub:
                 identity.firmware or "unknown",
             )
             await self._drop_stale_duplicates(session)
+            self._seen_serials.add(identity.serial)
+            self._backoff_passes = 0
+            self._next_announce = float("-inf")
             self._signal_change()
         except asyncio.CancelledError:
             raise
@@ -420,6 +569,11 @@ class EybondAtHub:
         for key, other in list(self._sessions.items()):
             if other is session or other.serial != session.serial:
                 continue
+            # The newest connection is identified first, so the one that just
+            # finished can be the older of the two.
+            if self._accepted_order.get(other, 0) > self._accepted_order.get(session, 0):
+                await session.close("a newer connection serves this inverter")
+                return
             _LOGGER.info(
                 "inverter %s redialled from %s; dropping the older session",
                 session.serial,
@@ -482,7 +636,11 @@ class EybondAtHub:
             for session in list(self._sessions.values()):
                 await session.tick()
                 # Keeps an idle session alive; see HEARTBEAT_IDLE_MS.
-                await session.heartbeat_if_idle()
+                # On its own: the tick is what ends a wait, so it cannot wait.
+                if not any(t.get_name() == str(id(session)) for t in self._heartbeats):
+                    task = asyncio.create_task(session.heartbeat_if_idle(), name=str(id(session)))
+                    self._heartbeats.add(task)
+                    task.add_done_callback(self._heartbeats.discard)
 
 
 __all__ = [

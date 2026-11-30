@@ -19,6 +19,7 @@ import logging
 
 from .at_codec import AtProtocolError, build_query, parse_response
 from .demux import Direction, split_frames
+from .line_gate import LineGate
 from .modbus_rtu import (
     ModbusError,
     ModbusExceptionError,
@@ -28,7 +29,13 @@ from .modbus_rtu import (
     parse_read_response,
     parse_write_multiple_response,
 )
-from .scheduler import ActionKind, SchedulerBusy, TxnScheduler
+from .scheduler import (
+    DEFAULT_TXN_TIMEOUT_MS,
+    MAX_TXN_TIMEOUT_MS,
+    ActionKind,
+    SchedulerBusy,
+    TxnScheduler,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -70,6 +77,10 @@ class WriteRefused(TransactionFailed):
         self.reason = reason
 
 
+# Nothing is sent this soon after a late or a cut answer.
+QUIET_MS = 500
+
+
 class CollectorSession:
     """One accepted collector connection."""
 
@@ -82,6 +93,8 @@ class CollectorSession:
         txn_timeout_ms: int,
         clock,
         on_diag=None,
+        max_timeout_ms: int | None = None,
+        line: LineGate | None = None,
     ) -> None:
         self.address = address
         self.slave_id = slave_id
@@ -92,7 +105,21 @@ class CollectorSession:
         self._writer = writer
         self._clock = clock
         self._on_diag = on_diag
-        self._scheduler = TxnScheduler(txn_timeout_ms=txn_timeout_ms)
+        self._min_timeout_ms = txn_timeout_ms
+        self._max_timeout_ms = max_timeout_ms or (
+            txn_timeout_ms * MAX_TXN_TIMEOUT_MS // DEFAULT_TXN_TIMEOUT_MS
+        )
+        # The one line to this collector, shared by its connections.
+        self._line = line or LineGate()
+        # Set while a request is on the wire: until it is answered, given up,
+        # or lost with the connection.
+        self._wire: asyncio.Future | None = None
+        self._sent_ms = 0
+        # How long answers take: the slowest seen, forgotten slowly.
+        self._answer_ms: int | None = None
+        self.last_answer_ms: int | None = None
+        self._quiet_until_ms = 0
+        self._scheduler = TxnScheduler(txn_timeout_ms=self._max_timeout_ms)
         self._buf = b""
         self._pending: asyncio.Future | None = None
         self._lock = asyncio.Lock()
@@ -115,6 +142,18 @@ class CollectorSession:
     @property
     def serial(self) -> str | None:
         return self.identity.serial if self.identity else None
+
+    @property
+    def answer_timeout_ms(self) -> int:
+        """How long a caller waits: three times the slowest answer, 3 s to 20 s."""
+        return max(self._min_timeout_ms, min(self._max_timeout_ms, (self._answer_ms or 0) * 3))
+
+    @property
+    def line_grace_ms(self) -> int:
+        """How long another connection of this address waits for this one."""
+        if self.last_answer_ms is None:
+            return 2 * self._min_timeout_ms
+        return self.answer_timeout_ms
 
     def _diag(self, reason: str) -> None:
         _LOGGER.debug("eybond_at[%s]: %s", self.address, reason)
@@ -157,7 +196,15 @@ class CollectorSession:
         return True
 
     async def tick(self) -> None:
-        actions = self._scheduler.on_tick(self._now_ms())
+        now = self._now_ms()
+        if self._buf and self._wire and now - self._last_activity_ms > self._min_timeout_ms:
+            # Half an answer and then nothing. The bytes go; if the rest comes
+            # after all it does not frame, and that closes the connection.
+            self._diag(f"gave up on an answer cut after {len(self._buf)} bytes")
+            self._buf = b""
+            self._quiet_until_ms = now + QUIET_MS
+            await self._apply(self._scheduler.abandon_ours("the answer was cut short", now))
+        actions = self._scheduler.on_tick(now)
         if actions:
             await self._apply(actions)
 
@@ -169,12 +216,13 @@ class CollectorSession:
         because a reconnect re-identifies and reads, but every reading costs a
         fresh handshake and the log fills with disconnects.
         """
-        if self._closed or self._lock.locked():
+        # The line is in use, or somebody is about to use it: not idle.
+        if self._closed or self._wire or self._lock.locked():
             return
         if self._now_ms() - self._last_activity_ms < idle_ms:
             return
         try:
-            await self.at_query("HTBT", timeout_s=3.0)
+            await self.at_query("HTBT")
         except TransactionFailed as err:
             self._diag(f"heartbeat failed: {err}")
 
@@ -221,41 +269,107 @@ class CollectorSession:
         self._upstream_buf = b""
 
     def _resolve(self, payload: bytes) -> None:
+        now = self._now_ms()
+        took, known = now - self._sent_ms, self._answer_ms
+        self._answer_ms = took if known is None or took > known else known - (known - took) // 8
+        self.last_answer_ms = now
         if self._pending is not None and not self._pending.done():
             self._pending.set_result(payload)
+        else:
+            # Its caller gave up. It answers nothing else, so it ends here.
+            self._diag(f"dropped an answer that came after {took} ms")
+            self._quiet_until_ms = now + QUIET_MS
+        self._free_wire()
 
     def _fail(self, reason: str) -> None:
         if self._pending is not None and not self._pending.done():
             self._pending.set_exception(TransactionFailed(reason))
+        self._free_wire()
+
+    def _free_wire(self) -> None:
+        wire, self._wire = self._wire, None
+        if wire is not None and not wire.done():
+            wire.set_result(None)
 
     # ── transactions ──────────────────────────────────────────────────────
-    async def _transact(self, payload: bytes, timeout_s: float) -> bytes:
-        async with self._lock:
+    async def _transact(self, payload: bytes, timeout_s: float | None) -> bytes:
+        """One request and its answer. Callers take turns, here and over every
+        connection of this collector (`LineGate`).
+
+        `timeout_s` is how long THIS caller waits, its turn included. The line
+        stays closed after it, until the answer comes or the connection is
+        given up: a request sent before that could be given the earlier one's
+        answer.
+        """
+        if timeout_s is None:
+            return await self._in_turn(payload)
+        try:
+            return await asyncio.wait_for(self._in_turn(payload), timeout_s)
+        except TimeoutError as err:
+            raise TransactionFailed("timed out waiting for the collector") from err
+
+    async def _in_turn(self, payload: bytes) -> bytes:
+        await self._lock.acquire()
+        try:
+            end_turn = await self._line.acquire(lambda: self.line_grace_ms / 1000)
+        except BaseException:
+            self._lock.release()
+            raise
+
+        def free(_=None) -> None:
+            end_turn()
+            self._lock.release()
+
+        sent = False
+        try:
+            quiet_ms = self._quiet_until_ms - self._now_ms()
+            if quiet_ms > 0 and not self._closed:
+                await asyncio.sleep(quiet_ms / 1000)
             if self._closed:
                 raise TransactionFailed("collector disconnected")
             loop = asyncio.get_running_loop()
-            self._pending = loop.create_future()
+            pending = self._pending = loop.create_future()
+            # Nobody waits for it once the caller has given up.
+            pending.add_done_callback(lambda f: f.cancelled() or f.exception())
+            self._sent_ms = self._now_ms()
             try:
                 actions = self._scheduler.request(payload, self._now_ms())
             except SchedulerBusy as err:
                 self._pending = None
                 raise TransactionFailed(str(err)) from err
+            self._wire = loop.create_future()
+            self._wire.add_done_callback(free)
+            sent = True
+        finally:
+            if not sent:
+                free()
+        try:
             await self._apply(actions)
-            try:
-                return await asyncio.wait_for(self._pending, timeout_s)
-            except TimeoutError as err:
-                raise TransactionFailed("timed out waiting for the collector") from err
-            finally:
+            # Until it has identified, nothing is known about how slow it is,
+            # so its first answers are waited for to the end. The scheduler
+            # ends that wait.
+            wait_ms = (
+                self._max_timeout_ms + 1000 if self.identity is None else self.answer_timeout_ms
+            )
+            return await asyncio.wait_for(pending, wait_ms / 1000)
+        except TimeoutError as err:
+            raise TransactionFailed("timed out waiting for the collector") from err
+        finally:
+            if self._pending is pending:
                 self._pending = None
 
-    async def read_registers(self, address: int, count: int, timeout_s: float = 5.0) -> list[int]:
+    async def read_registers(
+        self, address: int, count: int, timeout_s: float | None = None
+    ) -> list[int]:
         raw = await self._transact(build_read(self.slave_id, address, count), timeout_s)
         try:
             return parse_read_response(raw)
         except ModbusError as err:
             raise TransactionFailed(str(err)) from err
 
-    async def write_register(self, address: int, value: int, timeout_s: float = 5.0) -> None:
+    async def write_register(
+        self, address: int, value: int, timeout_s: float | None = None
+    ) -> None:
         """Write one register with FC16, the only write this protocol defines.
 
         Returns nothing, deliberately. An FC16 acknowledgement carries the
@@ -292,7 +406,7 @@ class CollectorSession:
         if acked_quantity != 1:
             raise TransactionFailed(f"write ack covers {acked_quantity} registers, expected 1")
 
-    async def at_query(self, command: str, timeout_s: float = 3.0) -> str:
+    async def at_query(self, command: str, timeout_s: float | None = None) -> str:
         raw = await self._transact(build_query(command), timeout_s)
         try:
             response = parse_response(raw)
@@ -312,6 +426,7 @@ class CollectorSession:
             if action.kind is ActionKind.FAIL_OURS:
                 self._fail(action.reason or reason)
         self._fail(reason)
+        self._buf = b""
         if self._upstream_task:
             self._upstream_task.cancel()
         for writer in (self._writer, self._upstream_writer):

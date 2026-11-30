@@ -75,6 +75,10 @@ class FakeCollector:
                 await self.writer.wait_closed()
 
 
+async def _no_identify(session) -> None:
+    pass
+
+
 def make_hub(**overrides) -> EybondAtHub:
     defaults = {
         "listen_host": "127.0.0.1",
@@ -161,6 +165,9 @@ class TestTransactions:
 
     async def test_an_at_query_round_trips(self):
         hub = make_hub()
+        # This collector answers one thing only, so it cannot identify, and
+        # the line would stay with the identification.
+        hub._identify = _no_identify
         await hub.start()
         collector = FakeCollector()
         collector.auto_reply = AT_REPLY_DTUPN
@@ -320,6 +327,9 @@ class TestUpstreamIsolation:
             upstream_backoff_initial_s=0.05,
             upstream_backoff_max_s=0.1,
         )
+        # This collector answers one thing only, so it cannot identify, and
+        # the line would stay with the identification.
+        hub._identify = _no_identify
         await hub.start()
         collector = FakeCollector()
         collector.auto_reply = RESP_TYPE
