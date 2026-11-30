@@ -64,6 +64,23 @@ async def test_poll_once_appends_payload(hass, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_dead_register_zero_stays_in_upload_but_not_telemetry(hass, monkeypatch):
+    raw = {1: {588: 0xFFFF, 590: 0x7FFF, 587: 5230, 625: 0, 653: 0, 672: 0, 673: 0}}
+    monkeypatch.setattr(eng, "read_raw", AsyncMock(return_value=raw))
+    store = type("S", (), {"append": AsyncMock()})()
+
+    payload = await eng.poll_once(hass=hass, spec=SPEC, cfg={}, inverter_id="inv-1", store=store)
+
+    assert payload["batterySoc"] == 0.0
+    assert payload["batteryPower"] == 0.0
+    assert payload["gridPower"] == 0.0
+    measured_fields = store.append.await_args.kwargs["measured_fields"]
+    assert "batterySoc" not in measured_fields
+    assert "batteryPower" not in measured_fields
+    assert "gridPower" in measured_fields
+
+
+@pytest.mark.asyncio
 async def test_poll_once_gated_when_required_missing(hass, monkeypatch):
     # only batterySoc present → CORE_PAYLOAD_FIELDS missing → gated, not appended
     monkeypatch.setattr(eng, "read_raw", AsyncMock(return_value={1: {588: 50}}))

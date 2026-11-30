@@ -41,6 +41,20 @@ def test_signed_sentinel_0x7fff_is_zero():
     assert decode(spec, {1: {1: 0x7FFF}})["x"] == 0.0
 
 
+def test_strict_decode_distinguishes_dead_registers_from_measured_zero():
+    spec = _spec(
+        reads=[
+            {"field": "batterySoc", "address": 1},
+            {"field": "batteryPower", "address": 2, "signed": True},
+            {"field": "gridPower", "address": 3},
+        ]
+    )
+    values = decode(spec, {1: {1: 0xFFFF, 2: 0x7FFF, 3: 0}}, require_inputs=True)
+    assert values["batterySoc"] is None
+    assert values["batteryPower"] is None
+    assert values["gridPower"] == 0.0
+
+
 def test_offset_after_scale():
     spec = _spec(reads=[{"field": "t", "address": 586, "scale": 0.1, "offset": -100.0}])
     assert math.isclose(decode(spec, {1: {586: 1290}})["t"], 29.0)

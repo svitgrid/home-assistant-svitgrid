@@ -30,7 +30,9 @@ def _convert(read: ReadDef, raw_value: int) -> float:
     return value * read.scale + read.offset
 
 
-def _decode_reads(spec: RegisterSpec, raw: RawRegisters) -> dict[str, float | None]:
+def _decode_reads(
+    spec: RegisterSpec, raw: RawRegisters, *, require_inputs: bool = False
+) -> dict[str, float | None]:
     out: dict[str, float | None] = {}
     for d in spec.reads:
         if d.words == 2:
@@ -53,7 +55,14 @@ def _decode_reads(spec: RegisterSpec, raw: RawRegisters) -> dict[str, float | No
             out[d.field] = v * d.scale + d.offset
         else:
             v = _raw_of(raw, d.unit_id, d.address)
-            out[d.field] = None if v is None else _convert(d, v)
+            if require_inputs and v is not None and (
+                (not d.signed and v == 0xFFFF)
+                or (d.signed and v == 0x7FFF)
+                or (d.sentinel is not None and v == d.sentinel)
+            ):
+                out[d.field] = None
+            else:
+                out[d.field] = None if v is None else _convert(d, v)
     return out
 
 
@@ -61,7 +70,7 @@ def decode(
     spec: RegisterSpec, raw: RawRegisters, *, require_inputs: bool = False
 ) -> dict[str, float | None]:
     # 1. raw reads
-    out = _decode_reads(spec, raw)
+    out = _decode_reads(spec, raw, require_inputs=require_inputs)
 
     # 2. derivations (declared order)
     for x in spec.derivations:
