@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.2 — 2026-11-28
+## 0.35.2 — 2026-11-30
 
 ### Security
 - **Home Assistant refuses a value outside the rule's signed limits.** A rule
@@ -12,6 +12,18 @@
   `envelope_value_bounds_command_missing` and `envelope_outside_window`. An
   envelope with no limits is only reported as `value_bounds_missing`
   (svitgrid D-1714).
+
+### Added
+- **Directly read inverters can expose measurements as Home Assistant sensors.**
+  Select an inverter in the Svitgrid panel and enable the measurements you
+  want to use in dashboards or automations. Every new sensor starts disabled.
+  The sensors use existing readings and make no extra inverter requests.
+
+### Fixed
+- **A dead register does not appear as a measured zero in a Home Assistant
+  sensor.** The existing upload format stays the same, while the sensor shows
+  unavailable for that register. The Svitgrid panel also stays open when
+  enabling a sensor reloads the integration.
 
 ## 0.35.1 — 2026-11-22
 
