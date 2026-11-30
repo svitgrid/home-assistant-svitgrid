@@ -6,11 +6,15 @@ battery as 'discharging' (bilinskij.yaroslav, ha-2ab2f102335d, 2026-07-04)."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 
+from custom_components.svitgrid.battery_sign import BATTERY_CURRENT_FLIPPED
+from custom_components.svitgrid.history_upload import fold_buckets
 from custom_components.svitgrid.reading_sender import Cadence, drain_once
 from custom_components.svitgrid.reading_store import ReadingStore
-from custom_components.svitgrid.readings_publisher import build_reading_payload
+from custom_components.svitgrid.readings_publisher import _aggregate_samples, build_reading_payload
 
 # --- capture side -----------------------------------------------------------
 
@@ -120,3 +124,84 @@ async def test_sender_leaves_battery_when_no_solarman_ids(tmp_path):
     await drain_once(store=store, api_client=client, api_key="k", now_iso=now, cadence=cadence)
 
     assert client.calls[0][0]["batteryPower"] == 500.0
+
+
+# --- battery current moves with battery power (svitgrid D-2663) ----------------
+
+_MAP = {"batteryPower": "sensor.batt_power", "batteryCurrent": "sensor.batt_current"}
+
+
+def _relay_row(hass, power="-600", current="-11.54"):
+    hass.states.async_set("sensor.batt_power", power, {})
+    hass.states.async_set("sensor.batt_current", current, {})
+    return build_reading_payload(
+        hass=hass, inverter_id="ha-solar", entity_map=_MAP, discharge_positive=True
+    )
+
+
+async def _send(tmp_path, row, flip_ids=frozenset({"ha-solar"})):
+    store = _SyncStore(None, str(tmp_path / "readings.db"))
+    store._append_sync({**row, "inverterId": "ha-solar", "timestamp": "2026-07-04T10:00:00Z"})
+    client = _FakeClient({"results": [{"ok": True, "inverterId": "ha-solar"}]})
+    await drain_once(
+        store=store,
+        api_client=client,
+        api_key="k",
+        now_iso="2026-07-04T12:00:00Z",
+        cadence=Cadence(interval_s=10),
+        discharge_positive_ids=set(flip_ids),
+    )
+    return client.calls[0][0]
+
+
+def test_capture_stores_current_charge_positive(hass):
+    row = _relay_row(hass)
+    assert (row["batteryPower"], row["batteryCurrent"]) == (600.0, 11.54)
+
+
+async def test_relay_row_reaches_the_cloud_with_the_sources_signs(hass, tmp_path):
+    sent = await _send(tmp_path, _relay_row(hass))
+    # The cloud's home_assistant_solarman hook negates both.
+    assert (sent["batteryPower"], sent["batteryCurrent"]) == (-600.0, -11.54)
+    assert BATTERY_CURRENT_FLIPPED not in sent
+
+
+async def test_aggregated_relay_row_reaches_the_cloud_with_the_sources_signs(hass, tmp_path):
+    agg = _aggregate_samples([_relay_row(hass), _relay_row(hass, "-800", "unavailable")], 120)
+    assert (agg["batteryPower"], agg["batteryCurrent"]) == (700.0, 11.54)
+    sent = await _send(tmp_path, agg)
+    assert (sent["batteryPower"], sent["batteryCurrent"]) == (-700.0, -11.54)
+    assert BATTERY_CURRENT_FLIPPED not in sent
+
+
+async def test_unflipped_current_is_sent_as_stored(tmp_path):
+    # A native-harvest row (power charge-positive, current raw; svitgrid
+    # D-2316), and a relay row stored before this fix, have the same shape.
+    sent = await _send(tmp_path, {"batteryPower": -600.0, "batteryCurrent": 11.54})
+    assert (sent["batteryPower"], sent["batteryCurrent"]) == (600.0, 11.54)
+
+
+async def test_row_outside_the_flip_set_keeps_its_signs_and_loses_the_marker(hass, tmp_path):
+    sent = await _send(tmp_path, _relay_row(hass), flip_ids=())
+    assert (sent["batteryPower"], sent["batteryCurrent"]) == (600.0, 11.54)
+    assert BATTERY_CURRENT_FLIPPED not in sent
+
+
+def test_history_upload_sends_current_raw_as_the_import_expects(hass):
+    # The cloud's import keeps battery power and flips battery current of an
+    # add-on's Solarman bucket (history-import.ts, svitgrid D-2316). One bucket
+    # can hold rows from both sides of the upgrade.
+    relay = {**_relay_row(hass), "timestamp": "2026-07-04T10:00:00Z"}
+    legacy = {
+        "timestamp": "2026-07-04T10:01:00Z",
+        "batteryPower": 600.0,
+        "batteryCurrent": -11.54,
+    }
+    [bucket] = fold_buckets(
+        [relay, legacy],
+        datetime(2026, 7, 4, 10, tzinfo=UTC),
+        datetime(2026, 7, 4, 10, 5, tzinfo=UTC),
+    )
+    assert (bucket["batteryPower"], bucket["batteryCurrent"]) == (600.0, -11.54)
+    assert BATTERY_CURRENT_FLIPPED not in bucket
+    assert relay["batteryCurrent"] == 11.54  # never mutates the stored payload

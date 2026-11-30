@@ -49,6 +49,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from .battery_sign import restore_battery_current
 from .edge_reading_pipeline import _debounce_grid_present, derive_grid_present
 from .local_time import local_day_of
 from .reading_store import HISTORY_GIVE_UP_AFTER, history_box_inverters
@@ -337,7 +338,7 @@ def fold_buckets(
         except (KeyError, TypeError, ValueError):
             continue
         if t < hi:
-            timed.append((t, normalize_inbound(p)))
+            timed.append((t, normalize_inbound(restore_battery_current(p))))
     timed.sort(key=lambda x: x[0])
     samples = [s for _, s in timed]
     derived = derive_grid_presence(samples) if derive_grid else samples
