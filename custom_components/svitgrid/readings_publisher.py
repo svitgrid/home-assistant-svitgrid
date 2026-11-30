@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
 
-from .battery_sign import flip_battery_sign
+from .battery_sign import BATTERY_CURRENT_FLIPPED, capture_battery_sign
 from .const import CORE_PAYLOAD_FIELDS, READING_SOURCE
 
 if TYPE_CHECKING:
@@ -50,7 +50,7 @@ _FIRST_READING_RETRY_S = _INTERVAL_FLOOR_S
 
 # Fields that are identity / metadata rather than numeric measurements.
 # Aggregator takes the LAST sample's value for these instead of averaging.
-_NON_NUMERIC_FIELDS = frozenset({"inverterId", "timestamp", "source"})
+_NON_NUMERIC_FIELDS = frozenset({"inverterId", "timestamp", "source", BATTERY_CURRENT_FLIPPED})
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -152,8 +152,8 @@ def build_reading_payload(
     missing / unavailable / non-numeric are omitted (not sent as null or 0).
 
     ``discharge_positive`` marks an inverter whose source sensor reports battery
-    power as discharge-positive (HA Solarman). When set, `batteryPower` is
-    negated so the stored payload — and the panel that reads it — uses
+    power as discharge-positive (HA Solarman). When set, `batteryPower` and
+    `batteryCurrent` are negated so the stored payload — and the panel that reads it — uses
     Svitgrid's charge-positive convention. The sender re-inverts before upload
     (see battery_sign.py).
     """
@@ -171,7 +171,7 @@ def build_reading_payload(
             continue
     payload = assemble_payload(inverter_id=inverter_id, fields=fields)
     if discharge_positive:
-        payload = flip_battery_sign(payload)
+        payload = capture_battery_sign(payload)
     return payload
 
 

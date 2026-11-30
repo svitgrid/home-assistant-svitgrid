@@ -51,3 +51,21 @@ def test_flip_no_battery_power_is_noop():
 def test_flip_non_numeric_battery_power_is_noop():
     src = {"batteryPower": None}
     assert flip_battery_sign(src) == src
+
+
+def test_flip_negates_power_and_current_together():
+    out = flip_battery_sign({"batteryPower": -600.0, "batteryCurrent": -11.54})
+    assert (out["batteryPower"], out["batteryCurrent"]) == (600.0, 11.54)
+    # Both ways: flipping again gives the source's own signs back.
+    back = flip_battery_sign(out)
+    assert (back["batteryPower"], back["batteryCurrent"]) == (-600.0, -11.54)
+
+
+def test_flip_negates_current_without_power_and_leaves_pack_2():
+    src = {"batteryCurrent": 5.0, "batteryPower2": 7.0, "batteryCurrent2": 3.0}
+    assert flip_battery_sign(src) == {**src, "batteryCurrent": -5.0}
+
+
+def test_flip_never_yields_negative_zero():
+    out = flip_battery_sign({"batteryPower": 0.0, "batteryCurrent": 0.0})
+    assert str(out["batteryPower"]) == str(out["batteryCurrent"]) == "0.0"

@@ -12,7 +12,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from .api_client import DeviceEvicted, ReadingRejected
-from .battery_sign import flip_battery_sign
+from .battery_sign import restore_battery_sign, without_marker
 from .const import BACKFILL_CAP_S, CADENCE_DEFAULT_INTERVAL_S, INGEST_BATCH_MAX, SENDER_TICK_S
 from .live_gate import LiveGate
 from .mqtt_control import MqttControlState, apply_cadence, effective_interval_s
@@ -382,7 +382,7 @@ async def drain_once(
     the rows that moved or the heartbeat, and the local store keeps every row for the panel
     and the rollups. Leaving Live clears the gates.
 
-    ``discharge_positive_ids`` names inverters whose battery power we normalized
+    ``discharge_positive_ids`` names inverters whose battery sign we normalized
     to Svitgrid's charge-positive convention at capture (HA Solarman). We
     re-invert those before upload so the cloud keeps receiving the raw
     discharge-positive value its `home_assistant_solarman` handler negates —
@@ -466,7 +466,9 @@ async def drain_once(
     flip_ids = discharge_positive_ids or set()
     keys = [(r["inverter_id"], r["ts"]) for r in rows]
     readings = [
-        flip_battery_sign(r["payload"]) if r["inverter_id"] in flip_ids else r["payload"]
+        restore_battery_sign(r["payload"])
+        if r["inverter_id"] in flip_ids
+        else without_marker(r["payload"])
         for r in rows
     ]
 
