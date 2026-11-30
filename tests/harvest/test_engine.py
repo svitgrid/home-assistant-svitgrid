@@ -64,6 +64,23 @@ async def test_poll_once_appends_payload(hass, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_dead_register_zero_stays_in_upload_but_not_telemetry(hass, monkeypatch):
+    raw = {1: {588: 0xFFFF, 590: 0x7FFF, 587: 5230, 625: 0, 653: 0, 672: 0, 673: 0}}
+    monkeypatch.setattr(eng, "read_raw", AsyncMock(return_value=raw))
+    store = type("S", (), {"append": AsyncMock()})()
+
+    payload = await eng.poll_once(hass=hass, spec=SPEC, cfg={}, inverter_id="inv-1", store=store)
+
+    assert payload["batterySoc"] == 0.0
+    assert payload["batteryPower"] == 0.0
+    assert payload["gridPower"] == 0.0
+    measured_fields = store.append.await_args.kwargs["measured_fields"]
+    assert "batterySoc" not in measured_fields
+    assert "batteryPower" not in measured_fields
+    assert "gridPower" in measured_fields
+
+
+@pytest.mark.asyncio
 async def test_poll_once_gated_when_required_missing(hass, monkeypatch):
     # only batterySoc present → CORE_PAYLOAD_FIELDS missing → gated, not appended
     monkeypatch.setattr(eng, "read_raw", AsyncMock(return_value={1: {588: 50}}))
@@ -663,3 +680,31 @@ async def test_without_read_now_the_second_reading_also_follows_the_learned_cade
         spec_holder=type("SH", (), {"spec": SPEC})(),
     )
     assert poll_times[1] <= 65
+
+
+@pytest.mark.asyncio
+async def test_telemetry_excludes_compatibility_zeros(hass, monkeypatch):
+    spec = RegisterSpec.from_dict(
+        {
+            "modelId": "solar_only",
+            "version": 1,
+            "protocol": "solarman_v5",
+            "port": 8899,
+            "defaultSlaveId": 1,
+            "reads": [
+                {"field": "gridVoltageL1", "address": 1},
+                {"field": "pv1Power", "address": 2},
+            ],
+            "derivations": [
+                {"field": "totalPvPower", "op": "sum", "inputs": ["pv1Power"]},
+            ],
+            "writes": [],
+        }
+    )
+    monkeypatch.setattr(eng, "read_raw", AsyncMock(return_value={1: {1: 0}}))
+    store = type("S", (), {"append": AsyncMock()})()
+    payload = await eng.poll_once(hass=hass, spec=spec, cfg={}, inverter_id="solar", store=store)
+    assert payload["batteryVoltage"] == payload["pvPower"] == 0
+    fields = store.append.await_args.kwargs["measured_fields"]
+    assert "gridVoltageL1" in fields
+    assert not fields & {"batteryVoltage", "batterySoc", "batteryPower", "pvPower"}

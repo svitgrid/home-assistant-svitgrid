@@ -61,6 +61,14 @@ import {
   const STR = {
     title: "Svitgrid",
     live: "Live",
+    telemetryTitle: "Home Assistant sensors",
+    telemetryInverter: "Inverter",
+    telemetryLoading: "Loading sensors…",
+    telemetryNoInverters: "No directly read inverters.",
+    telemetryNoReadings: "Sensor choices appear after the first reading.",
+    telemetryLoadError: "Could not load sensors. Retrying…",
+    telemetrySaveError: "Could not update the sensor.",
+    telemetrySaved: "Saved. Home Assistant may take a moment to apply the change.",
     today: "Today",
     history: "Energy — last 30 days",
     historyEmpty: "No data recorded in this period.",
@@ -369,6 +377,30 @@ import {
       color: var(--sg-text-2);
       margin-left: 5px;
       font-weight: 500;
+    }
+
+    .telemetry-settings {
+      margin-block: 1rem;
+    }
+    .telemetry-settings summary {
+      cursor: pointer;
+    }
+    .telemetry-settings select {
+      margin-inline-start: .5rem;
+      max-width: 100%;
+      color: var(--primary-text-color);
+      background: var(--card-background-color);
+    }
+    .telemetry-settings fieldset {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+      gap: .5rem;
+      border: 0;
+      padding: 0;
+      margin-block: .75rem;
+    }
+    .telemetry-settings input {
+      margin-inline-end: .5rem;
     }
 
     /* Today tiles (lighter than live) */
@@ -967,6 +999,7 @@ import {
     set hass(hass) {
       this._hass = hass;
       if (!this._built) this._buildShell();
+      if (this._telemetrySettings) this._telemetrySettings.hidden = !hass.user?.is_admin;
       if (!this._timer) this._startPolling();
     }
 
@@ -1064,6 +1097,8 @@ import {
 
       this._liveSec = this._addSection(root, STR.live, "live-region");
       this._fillSkeleton(this._liveSec, "live");
+      this._telemetrySettings = this._buildTelemetrySettings();
+      root.appendChild(this._telemetrySettings);
 
       this._todaySec = this._addSection(root, STR.today, "today-region");
       this._fillSkeleton(this._todaySec, "today");
@@ -1210,6 +1245,7 @@ import {
         this._loadLive(),
         this._loadToday(),
         this._loadSync(),
+        this._refreshTelemetrySettings?.(),
       ]);
 
       // History on a slower cadence.
@@ -1235,6 +1271,114 @@ import {
 
     _call(path) {
       return this._hass.callApi("GET", path);
+    }
+
+    _buildTelemetrySettings() {
+      const details = document.createElement("details");
+      details.className = "telemetry-settings";
+      details.hidden = !this._hass?.user?.is_admin;
+      const summary = document.createElement("summary");
+      summary.textContent = STR.telemetryTitle;
+      const body = document.createElement("div");
+      details.append(summary, body);
+      let loading = false;
+      let saving = false;
+      let signature;
+      let editVersion = 0;
+      this._refreshTelemetrySettings = async () => {
+        if (!details.open || !details.isConnected || loading || saving) return;
+        loading = true;
+        const version = editVersion;
+        if (signature === undefined) body.textContent = STR.telemetryLoading;
+        try {
+          const { inverters } = await this._call("svitgrid/telemetry-entities");
+          const nextSignature = JSON.stringify(inverters);
+          if (details.open && version === editVersion && nextSignature !== signature) {
+            this._renderTelemetrySettings(body, inverters, (value) => {
+              saving = value;
+              if (value) editVersion++;
+              signature = JSON.stringify(inverters);
+            });
+            signature = nextSignature;
+          }
+        } catch (_) {
+          if (signature === undefined) body.textContent = STR.telemetryLoadError;
+        } finally {
+          loading = false;
+        }
+      };
+      details.addEventListener("toggle", this._refreshTelemetrySettings);
+      return details;
+    }
+
+    _renderTelemetrySettings(body, inverters, setSaving) {
+      body.replaceChildren();
+      if (!inverters.length) {
+        body.textContent = STR.telemetryNoInverters;
+        return;
+      }
+
+      const select = document.createElement("select");
+      for (const inverter of inverters) {
+        const option = document.createElement("option");
+        option.value = inverter.id;
+        const duplicate = inverters.some((other) =>
+          other.id !== inverter.id && other.name === inverter.name
+        );
+        option.textContent = duplicate
+          ? `${inverter.name} (${inverter.inverterId})`
+          : inverter.name;
+        select.appendChild(option);
+      }
+      if (inverters.some((inverter) => inverter.id === this._telemetryInverter)) {
+        select.value = this._telemetryInverter;
+      }
+      const label = document.createElement("label");
+      label.append(STR.telemetryInverter, select);
+      const fields = document.createElement("fieldset");
+      fields.setAttribute("aria-label", STR.telemetryTitle);
+      const status = document.createElement("div");
+      status.setAttribute("role", "status");
+      body.append(label, fields, status);
+
+      const render = () => {
+        this._telemetryInverter = select.value;
+        const inverter = inverters.find((item) => item.id === select.value);
+        fields.replaceChildren();
+        status.textContent = inverter.entities.length ? "" : STR.telemetryNoReadings;
+        for (const entity of inverter.entities) {
+          const checkbox = document.createElement("input");
+          checkbox.type = "checkbox";
+          checkbox.checked = entity.enabled;
+          checkbox.disabled = !entity.editable;
+          checkbox.addEventListener("change", async () => {
+            setSaving(true);
+            fields.disabled = true;
+            select.disabled = true;
+            try {
+              await this._hass.callWS({
+                type: "config/entity_registry/update",
+                entity_id: entity.entityId,
+                disabled_by: checkbox.checked ? null : "user",
+              });
+              entity.enabled = checkbox.checked;
+              status.textContent = STR.telemetrySaved;
+            } catch (_) {
+              checkbox.checked = entity.enabled;
+              status.textContent = STR.telemetrySaveError;
+            } finally {
+              setSaving(false);
+              fields.disabled = false;
+              select.disabled = false;
+            }
+          });
+          const fieldLabel = document.createElement("label");
+          fieldLabel.append(checkbox, entity.name);
+          fields.appendChild(fieldLabel);
+        }
+      };
+      select.addEventListener("change", render);
+      render();
     }
 
     // One immediate poll of every direct-harvest inverter, then refresh.

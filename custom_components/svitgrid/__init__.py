@@ -1631,6 +1631,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "read_now": read_now_triggers,
         "true_island": true_island,
         "settings_snapshots": settings_snapshots,
+        "telemetry_inverter_ids": {
+            inv["inverter_id"]
+            for inv in inverters
+            if inv.get("harvest_config") and inv["inverter_id"] not in edge_inverter_ids
+        },
+        "telemetry_cadence": cadence if store is not None else None,
         "edge_queue": edge_queue,
         "island_relay": IslandSendRelay(),
         "zigbee_devices": zigbee_devices,
@@ -1654,7 +1660,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Cancel background tasks when the user removes the integration."""
     await hass.config_entries.async_unload_platforms(entry, ["sensor", "binary_sensor", "button"])
-    remove_panel(hass)
+    if entry.disabled_by:
+        _remove_panel_if_last(hass, entry)
     state = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     await _stop_telegram_if_last(hass)
     if state is None:
@@ -2031,12 +2038,25 @@ async def _hand_over_history_upload(hass: HomeAssistant, entry: ConfigEntry) -> 
         _LOGGER.exception("Could not hand over the island history upload of %s", entry.entry_id)
 
 
+def _remove_panel_if_last(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Keep the shared panel while another Svitgrid configuration uses it."""
+    if hass.data.get(DOMAIN, {}).get("store") is not None:  # legacy YAML
+        return
+    if any(
+        other.entry_id != entry.entry_id and not other.disabled_by
+        for other in hass.config_entries.async_entries(DOMAIN)
+    ):
+        return
+    remove_panel(hass)
+
+
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """The entry is being deleted: revoke the island keys it adopted, and for
     a LAN pairing, untrust the app's signing key. Deleting the last entry
     also clears the island Telegram state, and the station's island rules
     and household state go with it (svitgrid D-2328). An island history
     upload it left unfinished goes on, on its own key (svitgrid D-2341)."""
+    _remove_panel_if_last(hass, entry)
     await _hand_over_history_upload(hass, entry)
     await _revoke_entry_island_keys(hass, entry)
     await _untrust_entry_signing_keys(hass, entry)

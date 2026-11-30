@@ -87,7 +87,7 @@ class MemoryStore:
     def __init__(self):
         self.appended: list[dict] = []
 
-    async def append(self, payload):
+    async def append(self, payload, *, measured_fields=None):
         self.appended.append(payload)
 
 

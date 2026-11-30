@@ -71,7 +71,7 @@ class FakeStore:
     def __init__(self):
         self.appended = []
 
-    async def append(self, payload):
+    async def append(self, payload, *, measured_fields=None):
         self.appended.append(payload)
 
 

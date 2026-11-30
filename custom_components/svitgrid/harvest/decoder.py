@@ -30,7 +30,9 @@ def _convert(read: ReadDef, raw_value: int) -> float:
     return value * read.scale + read.offset
 
 
-def _decode_reads(spec: RegisterSpec, raw: RawRegisters) -> dict[str, float | None]:
+def _decode_reads(
+    spec: RegisterSpec, raw: RawRegisters, *, require_inputs: bool = False
+) -> dict[str, float | None]:
     out: dict[str, float | None] = {}
     for d in spec.reads:
         if d.words == 2:
@@ -53,17 +55,33 @@ def _decode_reads(spec: RegisterSpec, raw: RawRegisters) -> dict[str, float | No
             out[d.field] = v * d.scale + d.offset
         else:
             v = _raw_of(raw, d.unit_id, d.address)
-            out[d.field] = None if v is None else _convert(d, v)
+            if require_inputs and v is not None and (
+                (not d.signed and v == 0xFFFF)
+                or (d.signed and v == 0x7FFF)
+                or (d.sentinel is not None and v == d.sentinel)
+            ):
+                out[d.field] = None
+            else:
+                out[d.field] = None if v is None else _convert(d, v)
     return out
 
 
-def decode(spec: RegisterSpec, raw: RawRegisters) -> dict[str, float | None]:
+def decode(
+    spec: RegisterSpec, raw: RawRegisters, *, require_inputs: bool = False
+) -> dict[str, float | None]:
     # 1. raw reads
-    out = _decode_reads(spec, raw)
+    out = _decode_reads(spec, raw, require_inputs=require_inputs)
 
     # 2. derivations (declared order)
     for x in spec.derivations:
-        if x.op == "sum":
+        if require_inputs and (
+            (x.op == "sum" or x.builtin == "grid_sign_normalize")
+            and all(out.get(field) is None for field in x.inputs)
+            or (x.op == "product" or x.builtin in {"battery_power_from_vi", "pv_power_from_vi"})
+            and any(out.get(field) is None for field in x.inputs)
+        ):
+            out[x.field] = None
+        elif x.op == "sum":
             out[x.field] = sum((out.get(f) or 0.0) for f in x.inputs)
         elif x.op == "product":
             p = 1.0
@@ -79,7 +97,7 @@ def decode(spec: RegisterSpec, raw: RawRegisters) -> dict[str, float | None]:
         elif x.op == "passthrough":
             out[x.field] = out.get(x.inputs[0])
         elif x.op == "builtin":
-            _apply_builtin(x, out, spec)
+            _apply_builtin(x, out, spec, require_inputs=require_inputs)
         else:
             raise ValueError(f"unknown op: {x.op}")
     return out
@@ -170,7 +188,9 @@ def sanitize(fields: dict[str, float | None], spec: RegisterSpec) -> dict[str, f
     return out
 
 
-def _apply_builtin(d: Derivation, out: dict[str, float | None], spec: RegisterSpec) -> None:
+def _apply_builtin(
+    d: Derivation, out: dict[str, float | None], spec: RegisterSpec, *, require_inputs: bool
+) -> None:
     b = d.builtin
     if b == "battery_temp_clamp":
         t = out.get(d.inputs[0])
@@ -223,9 +243,9 @@ def _apply_builtin(d: Derivation, out: dict[str, float | None], spec: RegisterSp
         i = out.get(d.inputs[1]) or 0.0
         out[d.field] = v * i
     elif b == "phase_voltage_grid_or_load":
-        _phase_select(d, out, threshold=100, sum_gate=False)
+        _phase_select(d, out, threshold=100, sum_gate=False, require_inputs=require_inputs)
     elif b == "phase_load_ct_or_inverter":
-        _phase_select(d, out, threshold=50, sum_gate=True)
+        _phase_select(d, out, threshold=50, sum_gate=True, require_inputs=require_inputs)
     elif b == "grid_relay_bit":
         addr = spec.flags.grid_relay_address
         mask = spec.flags.grid_relay_mask
@@ -293,16 +313,25 @@ def _apply_builtin(d: Derivation, out: dict[str, float | None], spec: RegisterSp
 
 
 def _phase_select(
-    d: Derivation, out: dict[str, float | None], *, threshold: float, sum_gate: bool
+    d: Derivation,
+    out: dict[str, float | None],
+    *,
+    threshold: float,
+    sum_gate: bool,
+    require_inputs: bool,
 ) -> None:
     inputs = list(d.inputs)
     marker = inputs.index("|") if "|" in inputs else -1
     group_a = inputs if marker < 0 else inputs[:marker]
     group_b = [] if marker < 0 else inputs[marker + 1 :]
     a = [(out.get(f) or 0.0) for f in group_a]
-    b = [(out.get(f) or 0.0) for f in group_b]
     a_gate = (sum(a) > threshold) if sum_gate else (len(a) > 0 and a[0] > threshold)
-    chosen = a if a_gate else (b if b else a)
-    for k, val in enumerate(chosen):
-        out[f"{d.field}_{k + 1}"] = val
-    out[d.field] = sum(chosen)
+    chosen = group_a if a_gate or not group_b else group_b
+    values = [out.get(field) for field in chosen]
+    for k, val in enumerate(values):
+        out[f"{d.field}_{k + 1}"] = val if require_inputs else (val or 0.0)
+    out[d.field] = (
+        None
+        if require_inputs and all(val is None for val in values)
+        else sum(val or 0.0 for val in values)
+    )

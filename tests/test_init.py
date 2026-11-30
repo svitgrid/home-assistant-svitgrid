@@ -781,8 +781,8 @@ async def test_async_setup_entry_calls_register_panel(hass, enable_custom_integr
 
 
 @pytest.mark.asyncio
-async def test_async_unload_entry_calls_remove_panel(hass, enable_custom_integrations):
-    """remove_panel must be called once during async_unload_entry."""
+async def test_async_unload_entry_keeps_panel_during_reload(hass, enable_custom_integrations):
+    """An entry reload leaves the open sidebar panel registered."""
     import asyncio
     from unittest.mock import AsyncMock, patch
 
@@ -844,7 +844,7 @@ async def test_async_unload_entry_calls_remove_panel(hass, enable_custom_integra
         await hass.async_block_till_done()
 
     assert ok is True
-    mock_remove_panel.assert_called_once()
+    mock_remove_panel.assert_not_called()
 
 
 @pytest.mark.asyncio
