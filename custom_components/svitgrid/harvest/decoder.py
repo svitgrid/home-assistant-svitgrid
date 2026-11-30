@@ -55,10 +55,14 @@ def _decode_reads(
             out[d.field] = v * d.scale + d.offset
         else:
             v = _raw_of(raw, d.unit_id, d.address)
-            if require_inputs and v is not None and (
-                (not d.signed and v == 0xFFFF)
-                or (d.signed and v == 0x7FFF)
-                or (d.sentinel is not None and v == d.sentinel)
+            if (
+                require_inputs
+                and v is not None
+                and (
+                    (not d.signed and v == 0xFFFF)
+                    or (d.signed and v == 0x7FFF)
+                    or (d.sentinel is not None and v == d.sentinel)
+                )
             ):
                 out[d.field] = None
             else:
