@@ -113,6 +113,7 @@ async def test_harvest_config_spawns_direct_harvest_loop_not_entity_loop(
     assert hk["inverter_id"] == "ha-xyz"
     assert hk["cfg"]["model_id"] == "deye_sg04lp3"
     assert hk["spec_holder"] is not None
+    assert hk["has_battery"] is True
     # The spec was loaded + parsed into a RegisterSpec on the holder.
     from custom_components.svitgrid.harvest.register_spec import RegisterSpec
 

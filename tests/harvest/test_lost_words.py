@@ -38,7 +38,7 @@ def _frame(spec: RegisterSpec, *lost: str | int, **values: int) -> dict:
     return raw
 
 
-async def _run(monkeypatch, spec, frames, activity=None):
+async def _run(monkeypatch, spec, frames, activity=None, **loop):
     """Run the real loop over `frames`; return (kept poll numbers, payloads)."""
     hass = SimpleNamespace(is_stopping=False)
     kept: list[int] = []
@@ -66,6 +66,7 @@ async def _run(monkeypatch, spec, frames, activity=None):
         cfg={},
         spec_holder=SimpleNamespace(spec=spec),
         activity=activity,
+        **loop,
     )
     return kept, payloads
 
@@ -283,3 +284,72 @@ async def test_every_bundled_spec_requires_each_of_its_pv_powers(monkeypatch):
             frames = [_frame(spec), _frame(spec, field), _frame(spec)]
             kept, _ = await _run(monkeypatch, spec, frames)
             assert kept == [0, 2], (path.stem, field)
+
+
+# A Victron GX answers 0 for a value it does not have, in every type
+# (dbus_modbustcp, mappings.cpp, getValue()): D-2979, the add-on half of D-2971.
+VICTRON = _spec("victron_multiplus_ii_3k")
+VICTRON_MODELS = sorted(p.stem for p in SPEC_DIR.glob("victron_*.json"))
+NO_BATTERY_DATA = [("batteryVoltage", 0), ("batteryVoltage", 0xFFFF), ("batterySoc", 0xFFFF)]
+
+
+@pytest.mark.parametrize("model", VICTRON_MODELS)
+@pytest.mark.parametrize(("field", "word"), NO_BATTERY_DATA)
+async def test_a_victron_battery_word_with_no_value_discards_three_polls(
+    monkeypatch, model, field, word
+):
+    spec = _spec(model)
+    good, bad = _frame(spec), _frame(spec, **{field: word})
+    activity = ActivityTracker()
+    frames = [good, bad, bad, bad, bad, good, bad, good]
+    kept, _ = await _run(monkeypatch, spec, frames, activity)
+    assert kept == [0, 4, 5, 7]
+    skipped = [e for e in activity.recent_ingests() if e["status"] == "skipped"]
+    assert [e["missing_fields"] for e in skipped] == [[field]] * 4
+
+
+@pytest.mark.parametrize(("field", "word"), NO_BATTERY_DATA)
+async def test_a_victron_battery_that_never_answered_never_discards(monkeypatch, field, word):
+    bad = _frame(VICTRON, **{field: word})
+    assert (await _run(monkeypatch, VICTRON, [bad] * 5))[0] == [0, 1, 2, 3, 4]
+
+
+async def test_victron_battery_words_lost_together_spend_one_limit(monkeypatch):
+    good = _frame(VICTRON)
+    bad = _frame(VICTRON, batteryVoltage=0, batterySoc=0, batteryPower=0, batteryCurrent=0)
+    assert (await _run(monkeypatch, VICTRON, [good, *[bad] * 4]))[0] == [0, 4]
+
+
+@pytest.mark.parametrize("word", [0, 0xFFFF])
+async def test_victron_signed_words_and_measured_zeros_are_kept(monkeypatch, word):
+    signed = _frame(VICTRON, batteryPower=word, gridPower=word)
+    zeros = _frame(VICTRON, batterySoc=0, loadPower=0)
+    kept, payloads = await _run(monkeypatch, VICTRON, [_frame(VICTRON), signed, zeros])
+    assert kept == [0, 1, 2]
+    expected = -1 if word else 0
+    assert payloads[1]["batteryPower"] == payloads[1]["gridPower"] == expected
+
+
+@pytest.mark.parametrize(
+    ("has_battery", "kept"), [(True, [0, 2]), (None, [0, 2]), (False, [0, 1, 2])]
+)
+async def test_a_victron_without_a_battery_is_not_judged_by_its_words(
+    monkeypatch, has_battery, kept
+):
+    bad = _frame(VICTRON, batteryVoltage=0, batterySoc=0xFFFF)
+    frames = [_frame(VICTRON), bad, _frame(VICTRON)]
+    assert (await _run(monkeypatch, VICTRON, frames, has_battery=has_battery))[0] == kept
+
+
+async def test_an_unread_victron_battery_word_spends_no_limit(monkeypatch):
+    """The poll is gated for the missing field already."""
+    missing = _frame(VICTRON, "batteryVoltage")
+    frames = [_frame(VICTRON), *[missing] * 4, _frame(VICTRON, batteryVoltage=0)]
+    assert (await _run(monkeypatch, VICTRON, frames))[0] == [0]
+
+
+@pytest.mark.parametrize("field", ["batteryVoltage", "batterySoc"])
+@pytest.mark.parametrize("word", [0, 0xFFFF])
+async def test_battery_words_of_other_brands_are_not_judged(monkeypatch, field, word):
+    frames = [_frame(DEYE), _frame(DEYE, **{field: word})]
+    assert (await _run(monkeypatch, DEYE, frames))[0] == [0, 1]
