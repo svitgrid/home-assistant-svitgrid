@@ -72,8 +72,8 @@ async def poll_once(
     ``missing_out`` if given.
 
     ``lost_words`` is the caller's memory across polls. With it, a poll that
-    lost a PV, grid or load word which answered before is gated as well, and
-    ``missing_out`` names the figure.
+    lost a PV, grid or load word (on a Victron, a battery word too) which
+    answered before is gated as well, and ``missing_out`` names the figure.
     """
     raw = await read_raw(hass, spec, cfg)
     lost = lost_words.observe(spec, raw) if lost_words is not None else []
@@ -119,6 +119,7 @@ async def run_direct_harvest_loop(
     lifecycle=None,
     activity=None,
     read_now: ReadNowTrigger | None = None,
+    has_battery: bool | None = None,
     clock=time.monotonic,
 ) -> None:
     """Single-snapshot-per-tick harvest loop mirroring readings_publisher.run_loop.
@@ -151,7 +152,7 @@ async def run_direct_harvest_loop(
     # the SAME user-visible symptom as a broken one (nothing at all, for ever),
     # so it gets the same escalation instead of an eternal debug line.
     specless_ticks = 0
-    lost_words = LostWords()
+    lost_words = LostWords(has_battery=has_battery)
 
     def alive() -> bool:
         return not hass.is_stopping and (lifecycle is None or lifecycle.active)

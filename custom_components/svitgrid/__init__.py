@@ -1221,6 +1221,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         lifecycle=lifecycle,
                         activity=activity,
                         read_now=read_now_triggers.setdefault(inverter_id, ReadNowTrigger()),
+                        has_battery=inv.get("has_battery"),
                     ),
                     name=f"svitgrid_harvest_{inverter_id}",
                 )
