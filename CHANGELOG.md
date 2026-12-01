@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.35.3 — 2026-12-01
+
+### Fixed
+- **An Anenji collector is read one request at a time, and a slow one keeps
+  its connection.** The integration waits up to 20 seconds for an answer, where
+  it dropped the connection after 3, and pauses between requests. A late answer
+  is never taken for the answer to another request. Calls to a collector that
+  is gone are spaced out (svitgrid D-2826).
+- **A poll that lost a grid, load, PV or Victron battery word is discarded**
+  instead of being stored with a false zero. A word that never answered
+  discards nothing, and after three losses in a row polls are kept again
+  (svitgrid D-2958, D-2960, D-2979).
+- **A three-phase Deye shows its load off grid.** When the CT side is idle, the
+  load is the inverter's output legs (svitgrid D-2989). No such unit was read
+  off grid by the integration yet.
+- **Battery current has the same sign as battery power** on an island station
+  and in the panel (svitgrid D-2663).
+
 ## 0.35.2 — 2026-11-30
 
 ### Security
