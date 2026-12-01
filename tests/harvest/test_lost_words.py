@@ -1,5 +1,6 @@
-"""A poll that lost a grid or load word which answered before is discarded
-(svitgrid D-2958, the board's rule of D-2673 and the phone's of D-2952)."""
+"""A poll that lost a PV, grid or load word which answered before is discarded
+(svitgrid D-2958 and D-2960, the board's rule of #621 and D-2673 and the
+phone's of D-2952 and D-2957)."""
 
 from __future__ import annotations
 
@@ -156,10 +157,10 @@ async def test_an_import_export_pair_is_lost_with_either_half(monkeypatch, half)
     assert kept == [0, 2]
 
 
-async def test_a_load_from_the_energy_balance_requires_the_grid_only(monkeypatch):
+async def test_a_load_from_the_energy_balance_is_not_stored_without_its_pv(monkeypatch):
     spec = _spec("solax_x3_hybrid_g4_15k")
     frames = [_frame(spec), _frame(spec, "pv1Power"), _frame(spec, "gridPower"), _frame(spec)]
-    assert (await _run(monkeypatch, spec, frames))[0] == [0, 1, 3]
+    assert (await _run(monkeypatch, spec, frames))[0] == [0, 3]
 
 
 async def test_a_load_that_can_fall_back_to_the_inverter_output_is_not_replaced(monkeypatch):
@@ -185,3 +186,100 @@ async def test_a_load_that_can_fall_back_to_the_inverter_output_is_not_replaced(
     good = _frame(spec)
     frames = [good, _frame(spec, *phases[:3]), _frame(spec, *phases[3:]), good]
     assert (await _run(monkeypatch, spec, frames))[0] == [0, 3]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param(_frame(DEYE, "pv1Power"), id="missing"),
+        pytest.param(_frame(DEYE, pv1Power=0xFFFF), id="sentinel"),
+        pytest.param(_frame(DEYE, "pv1Power", "pv2Power", "pv3Power", "pv4Power"), id="all"),
+    ],
+)
+async def test_a_lost_pv_word_that_answered_before_discards_the_poll(monkeypatch, bad):
+    activity = ActivityTracker()
+    kept, _ = await _run(monkeypatch, DEYE, [_frame(DEYE), bad, _frame(DEYE)], activity)
+    assert kept == [0, 2]
+    skipped = [e for e in activity.recent_ingests() if e["status"] == "skipped"]
+    assert [e["missing_fields"] for e in skipped] == [["pvPower"]]
+
+
+async def test_after_three_pv_losses_polls_are_kept_until_the_word_answers(monkeypatch):
+    good, bad = _frame(DEYE), _frame(DEYE, "pv1Power")
+    frames = [good, bad, bad, bad, bad, good, bad, good]
+    assert (await _run(monkeypatch, DEYE, frames))[0] == [0, 4, 5, 7]
+
+
+async def test_an_unused_string_never_discards_and_hides_no_other(monkeypatch):
+    unused = _frame(DEYE, "pv2Power")
+    dead = _frame(DEYE, pv2Power=0xFFFF)
+    lost = _frame(DEYE, "pv1Power", "pv2Power")
+    assert (await _run(monkeypatch, DEYE, [unused, dead, lost, unused]))[0] == [0, 1, 3]
+
+
+async def test_a_measured_zero_of_pv_is_kept(monkeypatch):
+    night = _frame(DEYE, pv1Power=0, pv2Power=0, pv3Power=0, pv4Power=0)
+    assert (await _run(monkeypatch, DEYE, [_frame(DEYE), night]))[0] == [0, 1]
+
+
+async def test_a_pv_word_that_feeds_no_power_never_discards(monkeypatch):
+    frames = [_frame(DEYE), _frame(DEYE, "pv1Voltage", "pv1Current")]
+    assert (await _run(monkeypatch, DEYE, frames))[0] == [0, 1]
+
+
+@pytest.mark.parametrize("word", ["pv1Voltage", "pv1Current"])
+@pytest.mark.parametrize("sentinel", [False, True])
+async def test_a_pv_power_from_voltage_and_current_is_lost_with_either(monkeypatch, word, sentinel):
+    spec = _spec("deye_sg01hp3")
+    bad = _frame(spec, **{word: 0xFFFF}) if sentinel else _frame(spec, word)
+    kept, _ = await _run(monkeypatch, spec, [_frame(spec), bad, _frame(spec)])
+    assert kept == [0, 2]
+
+
+@pytest.mark.parametrize(
+    ("model", "field"),
+    [
+        ("goodwe_es_g2", "pv1Power"),
+        ("huawei_sun2000", "totalPvPower"),
+        ("swatten_sih_th_10k", "totalPvPower"),
+    ],
+)
+@pytest.mark.parametrize("half", [0, 1])
+async def test_a_32_bit_pv_power_is_lost_with_either_half(monkeypatch, model, field, half):
+    spec = _spec(model)
+    read = next(r for r in spec.reads if r.field == field)
+    assert read.words == 2
+    bad = _frame(spec)
+    del bad[read.unit_id][read.address + half]
+    kept, _ = await _run(monkeypatch, spec, [_frame(spec), bad, _frame(spec)])
+    assert kept == [0, 2]
+
+
+async def test_strings_that_a_spec_does_not_total_are_required_too(monkeypatch):
+    """`assemble_payload` sums the strings itself; a served spec may not."""
+    spec = RegisterSpec.from_dict(
+        {
+            "modelId": "no-total",
+            "version": 1,
+            "protocol": "solarman_v5",
+            "port": 8899,
+            "reads": [
+                {"field": f, "address": 10 + i}
+                for i, f in enumerate(("pv1Power", "pv2Power", "gridPower", "loadPower"))
+            ],
+            "derivations": [],
+        }
+    )
+    frames = [_frame(spec), _frame(spec, "pv2Power"), _frame(spec)]
+    assert (await _run(monkeypatch, spec, frames))[0] == [0, 2]
+
+
+async def test_every_bundled_spec_requires_each_of_its_pv_powers(monkeypatch):
+    for path in sorted(SPEC_DIR.glob("*.json")):
+        spec = _spec(path.stem)
+        powers = {r.field for r in spec.reads if r.field.endswith("Power")}
+        powers |= {f for d in spec.derivations if d.builtin == "pv_power_from_vi" for f in d.inputs}
+        for field in (f for f in powers if f.startswith(("pv", "totalPv"))):
+            frames = [_frame(spec), _frame(spec, field), _frame(spec)]
+            kept, _ = await _run(monkeypatch, spec, frames)
+            assert kept == [0, 2], (path.stem, field)

@@ -72,7 +72,7 @@ async def poll_once(
     ``missing_out`` if given.
 
     ``lost_words`` is the caller's memory across polls. With it, a poll that
-    lost a grid or load word which answered before is gated as well, and
+    lost a PV, grid or load word which answered before is gated as well, and
     ``missing_out`` names the figure.
     """
     raw = await read_raw(hass, spec, cfg)
