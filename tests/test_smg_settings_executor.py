@@ -359,6 +359,30 @@ async def test_a_truncated_read_refuses_a_protective_write_at_24v():
     assert "324" in result["message"], "name the register that did not arrive"
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("floatChargeVoltage", 27.0), ("lowVoltageCutoffOffGrid", 21.0), ("maxChargeVoltage", 28.2)],
+)
+async def test_a_48v_unit_under_a_24v_model_refuses_every_setpoint(key, value):
+    # The pack voltage is the picked model's, and it can be wrong (svitgrid
+    # D-2829). The first two are inside the 24 V table and every constraint.
+    ex = make_executor(registers=bench_48v(), protocol_number=11, pack_voltage=24)
+    read = await ex.dispatch("read_inverter_settings", {})
+    assert len(read["unconfirmed"]) == 6
+    write = await ex.dispatch("set_inverter_setting", {"setting": key, "value": value})
+    assert write["ok"] is False
+    assert "unconfirmed" in write["message"]
+    assert ex.link.writes == []
+
+
+@pytest.mark.parametrize(("raw", "locked"), [(640, 6), (350, 0)])
+async def test_one_setpoint_of_the_other_pack_locks_and_an_odd_one_does_not(raw, locked):
+    regs = {**bench_registers(), 323: raw}
+    ex = make_executor(registers=regs, protocol_number=11, pack_voltage=24)
+    result = await ex.dispatch("read_inverter_settings", {})
+    assert len(result["unconfirmed"]) == locked
+
+
 async def test_measured_24v_bounds_are_never_treated_as_unconfirmed():
     ex = make_executor(registers=bench_registers(), protocol_number=11, pack_voltage=24)
     result = await ex.dispatch("read_inverter_settings", {})

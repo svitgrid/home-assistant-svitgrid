@@ -65,6 +65,19 @@ class SmgSetting:
     # SmgSettingsExecutor).
     bounds_derived: bool = False
 
+    @property
+    def is_measured_pack_setpoint(self) -> bool:
+        """A DC setpoint whose bounds were measured on the pack itself."""
+        return self.unit == "V" and self.risk is SmgRisk.PROTECTIVE and not self.bounds_derived
+
+    def fits_double_pack(self, raw: int | None) -> bool:
+        """Whether `raw` is a setpoint of a pack with twice this one's voltage."""
+        return (
+            raw is not None
+            and not self.contains(raw)
+            and self.raw_min * 2 <= raw <= self.raw_max * 2
+        )
+
     def to_display(self, raw: int) -> float:
         return raw * self.scale
 

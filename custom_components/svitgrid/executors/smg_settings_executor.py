@@ -227,6 +227,12 @@ class SmgSettingsExecutor(BaseExecutor):
         group -- trusting the other five after one has been proven wrong is
         exactly the reasoning this guard exists to prevent.
         """
+        # The 24 V table is measured, so a value outside it contradicts nothing.
+        # A value that fits the 48 V table instead says the pack is not 24 V:
+        # the pack voltage is the picked model's, and it can be wrong (D-2829).
+        measured = [s for s in self.settings if s.is_measured_pack_setpoint]
+        if any(s.fits_double_pack(raw.get(s.address)) for s in measured):
+            return {s.key for s in measured}
         derived = [s for s in self.settings if s.bounds_derived]
         any_contradicted = False
         for s in derived:
@@ -334,7 +340,11 @@ class SmgSettingsExecutor(BaseExecutor):
             # in the group falsified the shared derivation.
             offender: SmgSetting | None = None
             for s in self.settings:
-                if s.bounds_derived and s.address in current and not s.contains(current[s.address]):
+                if (
+                    s.key in unconfirmed
+                    and s.address in current
+                    and not s.contains(current[s.address])
+                ):
                     offender = s
                     break
             if offender is None:
@@ -354,7 +364,7 @@ class SmgSettingsExecutor(BaseExecutor):
                 message = (
                     f"{key} has unconfirmed bounds for this pack: {offender.key} "
                     f"holds {offender.to_display(current[offender.address])}"
-                    f"{offender.unit}, outside the range derived for it -- that "
+                    f"{offender.unit}, outside the range of this pack -- that "
                     "falsifies the derivation shared by the whole group. Refusing "
                     "to write."
                 )
