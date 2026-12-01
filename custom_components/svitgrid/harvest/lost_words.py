@@ -1,5 +1,5 @@
 """Which polls are discarded for losing a PV, grid or load word, or on a
-Victron a battery word (svitgrid D-2958, D-2960, D-2979).
+Victron a battery word (svitgrid D-2958, D-2960, D-2979, D-2989).
 
 The board's rule (`discarding_losses` in `solarman_read_orchestrator.c`) and
 the phone's (`_RequiredWord` in `inverter_service.dart`): only a word that has
@@ -11,6 +11,7 @@ not silence it.
 from __future__ import annotations
 
 from .decoder import RawRegisters, measured_reads
+from .load_source import CT_LEGS, OUTPUT_LEGS, load_source, output_filled
 from .register_spec import RegisterSpec
 
 GIVE_UP_AFTER = 3  # SOLARMAN_DISCARD_GIVE_UP_AFTER on the board
@@ -80,6 +81,17 @@ class LostWords:
             for figure in _FIGURES
             for field in _words_behind(spec, figure) & reads.keys()
         ]
+        source = load_source(spec, raw)
+        if source is not None:
+            # The legs of both load sides: their answers are always recorded, and
+            # a loss counts only while the choice between the sides rests on them.
+            filled = output_filled(spec, raw)
+            for field in (*CT_LEGS, *OUTPUT_LEGS):
+                if field not in reads:
+                    continue
+                answered = reads[field] is not None and not (filled and field in OUTPUT_LEGS)
+                if answered or source.in_doubt:
+                    words.append(("loadPower", field, answered))
         if self._has_battery and spec.model_id.startswith("victron_"):
             battery = _victron_battery_words(spec, raw)
             words += [(field, field, answered) for field, answered in battery.items()]
