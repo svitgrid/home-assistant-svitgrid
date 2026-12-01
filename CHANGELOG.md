@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.35.5 — 2026-12-01
+
+### Fixed
+- **A 48 V Anenji set up as a 24 V model takes no battery voltage setting.**
+  The pack voltage comes from the chosen model. Under the wrong one, an
+  off-grid cutoff and a float voltage of a 24 V pack were accepted. All six
+  voltage settings are now refused when the inverter holds voltages of a 48 V
+  pack (svitgrid D-2829).
+
 ## 0.35.4 — 2026-12-01
 
 ### Added
