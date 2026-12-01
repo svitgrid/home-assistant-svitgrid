@@ -70,6 +70,11 @@ def _decode_reads(
     return out
 
 
+def measured_reads(spec: RegisterSpec, raw: RawRegisters) -> dict[str, float | None]:
+    """Every read of the spec, None where its word is missing or a sentinel."""
+    return _decode_reads(spec, raw, require_inputs=True)
+
+
 def decode(
     spec: RegisterSpec, raw: RawRegisters, *, require_inputs: bool = False
 ) -> dict[str, float | None]:
