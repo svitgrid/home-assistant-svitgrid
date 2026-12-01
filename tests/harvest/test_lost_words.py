@@ -131,8 +131,8 @@ async def test_a_measured_zero_and_a_signed_minus_one_are_kept(monkeypatch):
     assert (await _run(monkeypatch, DEYE, frames))[0] == [0, 1, 2]
 
 
-async def test_a_lost_inverter_output_feeds_no_load_figure(monkeypatch):
-    frames = [_frame(DEYE), _frame(DEYE, 633, 634, 635)]
+async def test_a_lost_inverter_output_feeds_no_load_figure_while_the_ct_side_is_busy(monkeypatch):
+    frames = [_frame(DEYE), _frame(DEYE, 633, 634, 635, loadPowerL1=900)]
     assert (await _run(monkeypatch, DEYE, frames))[0] == [0, 1]
 
 

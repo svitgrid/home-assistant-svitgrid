@@ -20,6 +20,7 @@ from ..readings_publisher import (
     gate_payload,
 )
 from .decoder import decode, grid_answered, sanitize
+from .load_source import CT_LEGS, load_source
 from .lost_words import LostWords
 from .read_now import ReadNowTrigger
 from .spec_health import report_spec_unavailable
@@ -89,6 +90,9 @@ async def poll_once(
         # frame where no grid leg answered. Uploaded, that 0 reads as a
         # measured zero; omitted, the day reads as unmeasured.
         fields.pop("gridPower", None)
+    source = load_source(spec, raw)
+    if source is not None:
+        fields.update(source.stored)
     non_none: dict[str, Any] = {k: v for k, v in fields.items() if v is not None}
     payload = assemble_payload(inverter_id=inverter_id, fields=non_none)
     payload, missing = gate_payload(payload)
@@ -103,6 +107,10 @@ async def poll_once(
         for key, value in decode(spec, raw, require_inputs=True).items()
         if value is not None
     }
+    if source is not None and source.stored:
+        for field in ("loadPower", *CT_LEGS):
+            measured.pop(field, None)
+        measured.update(source.measured)
     measured_payload = assemble_payload(inverter_id=inverter_id, fields=measured)
     await store.append(payload, measured_fields=set(measured_payload))
     return payload
