@@ -20,6 +20,7 @@ from ..readings_publisher import (
     gate_payload,
 )
 from .decoder import decode, grid_answered, sanitize
+from .lost_words import LostWords
 from .read_now import ReadNowTrigger
 from .spec_health import report_spec_unavailable
 from .transport import read_raw
@@ -53,7 +54,14 @@ def _is_unreachable(exc: Exception) -> bool:
 
 
 async def poll_once(
-    *, hass, spec, cfg, inverter_id: str, store, missing_out: list[str] | None = None
+    *,
+    hass,
+    spec,
+    cfg,
+    inverter_id: str,
+    store,
+    missing_out: list[str] | None = None,
+    lost_words: LostWords | None = None,
 ) -> dict | None:
     """Read the inverter once, decode + sanitize, gate, and append to store.
 
@@ -62,8 +70,18 @@ async def poll_once(
     need not treat None as an error (transient gaps are normal at startup /
     cloudy days). When gated, the missing field names are appended to
     ``missing_out`` if given.
+
+    ``lost_words`` is the caller's memory across polls. With it, a poll that
+    lost a grid or load word which answered before is gated as well, and
+    ``missing_out`` names the figure.
     """
     raw = await read_raw(hass, spec, cfg)
+    lost = lost_words.observe(spec, raw) if lost_words is not None else []
+    if lost:
+        _LOGGER.debug("harvest %s discarded: lost a word behind %s", inverter_id, lost)
+        if missing_out is not None:
+            missing_out.extend(lost)
+        return None
     fields = sanitize(decode(spec, raw), spec)
     if not grid_answered(spec, raw):
         # decode() and sanitize() produce gridPower = 0 for Dart parity even
@@ -133,6 +151,7 @@ async def run_direct_harvest_loop(
     # the SAME user-visible symptom as a broken one (nothing at all, for ever),
     # so it gets the same escalation instead of an eternal debug line.
     specless_ticks = 0
+    lost_words = LostWords()
 
     def alive() -> bool:
         return not hass.is_stopping and (lifecycle is None or lifecycle.active)
@@ -167,6 +186,7 @@ async def run_direct_harvest_loop(
                 inverter_id=inverter_id,
                 store=store,
                 missing_out=missing,
+                lost_words=lost_words,
             )
             if payload is None:
                 outcome["outcome"] = "incomplete"
