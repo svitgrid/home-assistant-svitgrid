@@ -98,6 +98,34 @@ class TestIdentify:
         identity = await identify(captured_link())
         assert f"{identity.device_type:04x}" == identity.firmware[:4]
 
+    @pytest.mark.parametrize(
+        ("blanks", "serial", "reads"),
+        [
+            (0, "99432604107106", 1),
+            (1, "99432604107106", 2),
+            (2, "99432604107106", 3),
+            (3, "", 3),
+        ],
+    )
+    async def test_a_blank_serial_is_read_again(self, blanks, serial, reads):
+        """Register 186 can read blank in a collector's first session (D-2826)."""
+
+        class BlankSerial(FakeLink):
+            left = blanks
+
+            async def read_registers(self, address, count, timeout_s=5.0):
+                words = await super().read_registers(address, count, timeout_s)
+                if address == REG_SERIAL and self.left > 0:
+                    self.left -= 1
+                    return [0] * count
+                return words
+
+        link = BlankSerial(captured_link().table)
+        identity = await identify(link, serial_retry_pause_s=0)
+        assert identity.serial == serial
+        assert [a for a, _ in link.reads].count(REG_SERIAL) == reads
+        assert identity.protocol_number == 11
+
     async def test_a_missing_firmware_string_is_not_fatal(self):
         # Identity must still resolve without it: the protocol number is what
         # selects the map, and the firmware string is corroboration.

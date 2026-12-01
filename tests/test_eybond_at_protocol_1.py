@@ -13,6 +13,7 @@ from custom_components.svitgrid.eybond_at.register_map import (
     PLATFORMS,
     SMG_II_PROTOCOL_11,
 )
+from custom_components.svitgrid.eybond_at.smg_settings import smg_settings_for
 
 # The real frame, registers 200-233, exactly as captured.
 CAPTURE = [
@@ -53,7 +54,9 @@ CAPTURE = [
 ]
 
 
-def test_protocol_1_and_11_select_the_same_map():
+def test_protocols_1_2_and_11_select_the_same_map():
+    # 2 is a customer's ANJ-6200-48PL (device type 0x2300, 2026-11-06).
+    assert PLATFORMS[2] is SMG_II_PROTOCOL_11
     assert PLATFORMS[1] is SMG_II_PROTOCOL_11
     assert PLATFORMS[11] is SMG_II_PROTOCOL_11, "11 must keep working"
 
@@ -86,3 +89,80 @@ def test_unmeasured_protocols_are_still_refused():
 def test_decodes_the_customer_capture(field, expected):
     values = PLATFORMS[1].decode_block(200, CAPTURE)
     assert values[field] == pytest.approx(expected, abs=0.01)
+
+
+# Protocol 2, registers 200-239 of the customer's ANJ-6200W-48PL-WIFI, as
+# captured 2026-11-06. Same frame as `protocol_1_test.dart` in svitgrid.
+CAPTURE_2 = [
+    int(word, 16)
+    for word in [
+        "8280",
+        "0002",
+        "08d9",
+        "1389",
+        "0076",
+        "08d9",
+        "0007",
+        "1388",
+        "ffde",
+        "0037",
+        "08d9",
+        "0008",
+        "1389",
+        "0045",
+        "00b5",
+        "0235",
+        "0000",
+        "0000",
+        "117e",
+        "014d",
+        "0004",
+        "0000",
+        "0000",
+        "0000",
+        "0000",
+        "0002",
+        "001b",
+        "0025",
+        "0017",
+        "0064",
+        "0009",
+        "0954",
+        "0000",
+        "000a",
+        "0000",
+        "ffff",
+        "fffb",
+        "0000",
+        "0045",
+        "0000",
+    ]
+]
+
+
+@pytest.mark.parametrize(
+    "field,expected",
+    [
+        ("gridVoltageL1", 226.5),
+        ("gridFrequency", 50.01),
+        ("gridPower", 118),
+        ("loadVoltageL1", 226.5),
+        ("loadPower", 69),
+        ("batteryVoltage", 56.5),
+        ("batteryCurrent", 0),
+        ("batteryPower", 0),
+        ("pv1Voltage", 33.3),
+        ("pv1Current", 0.4),
+        ("pv1Power", 0),
+        ("inverterTemperature", 37),
+        ("batterySoc", 100),
+    ],
+)
+def test_decodes_the_protocol_2_capture(field, expected):
+    values = PLATFORMS[2].decode_block(200, CAPTURE_2)
+    assert values[field] == pytest.approx(expected, abs=0.01)
+
+
+@pytest.mark.parametrize("pack", [24, 48])
+def test_protocol_2_stays_read_only(pack):
+    assert smg_settings_for(protocol_number=2, nominal_pack_voltage=pack) == []

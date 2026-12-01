@@ -151,13 +151,18 @@ class RegisterMap:
         return plan
 
 
-# Protocols 1 and 11 share this layout, each measured on its own hardware.
+# Protocols 1, 2 and 11 share this layout, each measured on its own hardware.
 #
 # 11 is the bench ANJ-4.2KW-24V (serial 99432604107106, 2026-08-20/21). 1 is a
 # customer's ANJ-5KW (device type 0x3501, serial 99432507102679, 2026-08-29),
 # captured by the mobile app's unknown-protocol register sweep: every field
 # below decoded to a plausible value and none conflicted -- 200.5 V mains,
 # 50.02 Hz, 199.7 V output, 28.8 V battery, 100 % SOC, 28 C.
+#
+# 2 is a customer's ANJ-6200W-48PL-WIFI (device type 0x2300, serial
+# 92632510103538, 2026-11-06), captured the same way and compared with the
+# owner's SmartESS screen three minutes later. The protocol-4 map read 0 % SOC
+# and 2388 C on it.
 #
 # Corroborated by the SMG II RS232 map (syssi/esphome-smg-ii), which agrees on
 # all 24 registers it assigns. The published 8/11 kW map for protocols 3-6 was
@@ -168,8 +173,8 @@ class RegisterMap:
 # 28.8 V on a unit catalogued as 48 V. It is published as measured; nothing
 # here rescales it.
 SMG_II_PROTOCOL_11 = RegisterMap(
-    name="EASUN/ISolar SMG II, protocols 1 and 11",
-    protocol_numbers=(1, 11),
+    name="EASUN/ISolar SMG II, protocols 1, 2 and 11",
+    protocol_numbers=(1, 2, 11),
     topology_register=300,
     fields=(
         FieldSpec("runningState", 201),

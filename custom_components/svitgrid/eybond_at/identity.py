@@ -23,6 +23,7 @@ is what makes it trustworthy as an identifier rather than a coincidence.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Protocol
@@ -62,11 +63,20 @@ class DeviceIdentity:
     output_mode: OutputMode = OutputMode.UNKNOWN
 
 
-async def identify(link: ReadsRegisters) -> DeviceIdentity:
-    """Read the identity block. Only the firmware string is optional."""
+async def identify(link: ReadsRegisters, *, serial_retry_pause_s: float = 1.0) -> DeviceIdentity:
+    """Read the identity block. Only the firmware string is optional.
+
+    The serial can read blank in a collector's first session, so a blank one
+    is read twice more (svitgrid D-2826).
+    """
     device_type = (await link.read_registers(REG_DEVICE_TYPE, 1))[0]
     protocol_number = (await link.read_registers(REG_PROTOCOL, 1))[0]
     serial = words_to_ascii(await link.read_registers(REG_SERIAL, SERIAL_REGISTERS))
+    for _ in range(2):
+        if serial:
+            break
+        await asyncio.sleep(serial_retry_pause_s)
+        serial = words_to_ascii(await link.read_registers(REG_SERIAL, SERIAL_REGISTERS))
 
     # Corroboration, not identification: the protocol number selects the map.
     # A device that does not carry the string is still fully identified.
