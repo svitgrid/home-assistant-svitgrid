@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.35.4 — 2026-12-01
+
+### Added
+- **An Anenji on protocol 2 (ANJ-6200-48PL) is read through its SmartESS
+  collector.** It was refused as an unknown protocol. Its settings stay
+  read-only (svitgrid D-2826).
+
+### Fixed
+- **A collector whose serial number reads blank is asked again**, up to twice,
+  before it is given up (svitgrid D-2826).
+
 ## 0.35.3 — 2026-12-01
 
 ### Fixed
