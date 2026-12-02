@@ -266,6 +266,21 @@ def _derive_grid_present(reading: dict) -> bool | None:
 # ─────────────────── Timestamp helpers ───────────────────────────────────────
 
 
+# The grid verdict ingest stored for the reading, with the last relay read
+# carried forward and the first "down" debounced (`ingestGridPresent` in the
+# cloud's evaluator.ts). The scheduler sets it; a rule judges the grid by it
+# rather than by the raw sample (svitgrid D-2792, the cloud's D-2771).
+INGEST_GRID_PRESENT_KEY = "ingestGridPresent"
+
+
+def _reading_grid_present(reading: dict) -> bool | None:
+    """`readingGridPresent`: the ingest's verdict, else derived from `reading`."""
+    verdict = reading.get(INGEST_GRID_PRESENT_KEY)
+    if isinstance(verdict, bool):
+        return verdict
+    return _derive_grid_present(reading)
+
+
 def _iso_to_ms(value: str | float | int | None) -> float | None:
     """Convert an ISO-8601 string or epoch-ms number to epoch milliseconds."""
     if value is None:
@@ -2417,7 +2432,7 @@ def _eval_gen_force(
     TS lines 2863-2995.
     """
     config = event.get("config") or {}
-    grid_present = _derive_grid_present(reading)
+    grid_present = _reading_grid_present(reading)
     now_ms = _now_ms(now_utc)
     now_local_min = _local_total_minutes(now_utc, tz)
 
@@ -2597,7 +2612,7 @@ def _eval_custom(
 
 def _custom_signals(reading: dict) -> dict:
     """The live signals a custom event's conditions read."""
-    grid_present = _derive_grid_present(reading)
+    grid_present = _reading_grid_present(reading)
     voltages = _usable_grid_voltages(reading)
 
     return {

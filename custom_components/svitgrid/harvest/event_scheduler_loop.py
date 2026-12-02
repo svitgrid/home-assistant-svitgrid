@@ -64,12 +64,18 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from ..bms_temperature import bms_temperature_from_states
+from ..edge_reading_pipeline import (
+    _debounce_grid_present,
+    carry_grid_relay,
+    derive_grid_present_with_relay,
+)
 from ..operations_journal import SOURCE_INVERTER, now_iso, record_safely
 from ..zigbee_devices import zigbee_signal_from_doc
 from . import priority_profile as pp
 from . import socket_actions as sa
 from .event_evaluator import (
     BMS_TEMPERATURE_KEY,
+    INGEST_GRID_PRESENT_KEY,
     MAINTENANCE_GAP_SKIPS,
     MAINTENANCE_MODE,
     NEEDS_CLOUD,
@@ -104,6 +110,47 @@ REMOVAL_DISABLE = "disable"
 # Event ids whose restore is running, so the view's immediate attempt and a
 # tick never write the same restore at once.
 _settling: set[str] = set()
+
+
+class GridPresenceTracker:
+    """The grid verdict ingest would store for each inverter's live reading
+    (svitgrid D-2792, the cloud's D-2771).
+
+    A reading the integration harvests carries no grid state, and a Deye
+    islanding on battery synthesizes about 228 V and 50 Hz: a reading that
+    arrives without its relay bit reads as grid up, and an outage rule
+    released mid-outage. As `deriveStoredReading` does, the tracker judges
+    such a reading by an open relay read before it (`carry_grid_relay`) and
+    debounces a first "down" (`debounceGridPresent`). A reading the edge
+    pipeline stored already carries that verdict as `gridPresent`.
+
+    It lives in memory, one reading per timestamp. The first reading of an
+    inverter since start is taken as derived, not debounced, so an outage
+    rule active across a restart does not release on an unknown grid.
+    """
+
+    def __init__(self) -> None:
+        self._by_inverter: dict[str, dict] = {}
+
+    def observe(self, inverter_id: str, ts: object, payload: dict) -> bool | None:
+        stored = payload.get("gridPresent")
+        if isinstance(stored, bool):
+            relay = payload.get("gridRelayLastKnown")
+            self._by_inverter[inverter_id] = {
+                "ts": ts,
+                "relay": carry_grid_relay(payload, relay),
+                "raw": payload.get("gridPresentRaw", stored),
+                "present": stored,
+            }
+            return stored
+        prev = self._by_inverter.get(inverter_id)
+        if prev is not None and prev["ts"] == ts:
+            return prev["present"]
+        relay = carry_grid_relay(payload, prev["relay"] if prev else None)
+        raw = derive_grid_present_with_relay(payload, relay)
+        present = raw if prev is None else _debounce_grid_present(raw, prev["raw"], prev["present"])
+        self._by_inverter[inverter_id] = {"ts": ts, "relay": relay, "raw": raw, "present": present}
+        return present
 
 
 @dataclass(frozen=True)
@@ -567,6 +614,7 @@ async def _tick(
     sockets: object = None,
     maintenance_for: object = None,
     record_maintenance_run: object = None,
+    grid: GridPresenceTracker | None = None,
 ) -> None:
     """Single scheduler tick.
 
@@ -614,6 +662,9 @@ async def _tick(
                    of each maintenance run that completed or ended incomplete,
                    once the decision's state is kept
                    (``BatteryMaintenanceStore.async_record_run``).
+    grid         : GridPresenceTracker or None, kept across ticks. With one, a
+                   rule judges the grid by the verdict ingest would store
+                   (``ingestGridPresent``); without it, by the raw reading.
     """
     # 1. List events; finish any cancel the app asked for first
     all_events = await event_store.async_list_events()
@@ -682,6 +733,10 @@ async def _tick(
             )
         try:
             reading = reading_entry["payload"]
+            if grid is not None:
+                verdict = grid.observe(inverter_id, reading_entry.get("ts"), reading)
+                if verdict is not None:
+                    reading = {**reading, INGEST_GRID_PRESENT_KEY: verdict}
             if bms_temperature is not None and _has_bms_condition(event):
                 reading = {**reading, BMS_TEMPERATURE_KEY: bms_temperature}
             if zigbee and _zigbee_device_ids(event):
@@ -960,6 +1015,7 @@ async def run_event_scheduler_loop(
     """
     _LOGGER.info("Island event scheduler loop started (interval=%ss, tz=%s)", interval_s, tz)
 
+    grid = GridPresenceTracker()
     while not hass.is_stopping:
         try:
             await _tick(
@@ -978,6 +1034,7 @@ async def run_event_scheduler_loop(
                 sockets,
                 maintenance_for,
                 record_maintenance_run,
+                grid,
             )
         except Exception:  # noqa: BLE001
             _LOGGER.exception(

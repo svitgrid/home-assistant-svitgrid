@@ -302,3 +302,52 @@ def test_events_the_cloud_trusts(state, signals, model_id):
     prev = {"batteryVoltage": 52.4, "batterySoc": 94}
     inverter = {"modelId": model_id, "batteryChemistry": "lfp", "batteryCellCount": 16}
     assert pipeline.grid_event_veto(event, inverter, prev) is None
+
+
+# ── A reading without the relay bit keeps the last relay read (svitgrid D-2792) ──
+
+
+def _islanding(ts: str, relay: bool | None) -> dict:
+    """A Deye islanding on battery synthesizes 228 V and 50 Hz."""
+    payload = {
+        **_CASES[0]["payload"],
+        "timestamp": ts,
+        "gridPower": 0,
+        "phaseVoltages": [228.0],
+        "gridFrequency": 50.0,
+    }
+    payload.pop("gridRelayClosed", None)
+    if relay is not None:
+        payload["gridRelayClosed"] = relay
+    return payload
+
+
+def test_a_reading_without_the_relay_bit_is_judged_by_the_last_relay_read():
+    inverter = _CASES[0]["inverter"]
+    prev = None
+    stored = []
+    for ts, relay in (
+        ("2026-10-07T11:57:00Z", False),
+        ("2026-10-07T11:58:00Z", False),
+        ("2026-10-07T11:59:00Z", None),
+        ("2026-10-07T12:00:00Z", None),
+    ):
+        doc = pipeline.process(_islanding(ts, relay), inverter, prev, now=_RECEIVED_AT).store_data
+        stored.append(doc)
+        prev = doc
+    assert [d["gridPresent"] for d in stored[1:]] == [False, False, False]
+    assert "gridRelayLastKnown" not in stored[1]
+    assert stored[2]["gridRelayLastKnown"] is False
+    assert stored[3]["gridRelayLastKnown"] is False
+
+
+def test_a_closed_relay_after_the_carried_one_reads_the_grid_up():
+    inverter = _CASES[0]["inverter"]
+    prev = None
+    for ts, relay in (("2026-10-07T11:58:00Z", False), ("2026-10-07T11:59:00Z", None)):
+        prev = pipeline.process(_islanding(ts, relay), inverter, prev, now=_RECEIVED_AT).store_data
+    up = pipeline.process(
+        _islanding("2026-10-07T12:00:00Z", True), inverter, prev, now=_RECEIVED_AT
+    ).store_data
+    assert up["gridPresent"] is True
+    assert "gridRelayLastKnown" not in up
