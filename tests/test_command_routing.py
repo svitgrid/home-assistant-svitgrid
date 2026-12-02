@@ -449,3 +449,52 @@ async def test_a_by_target_limit_reads_the_inverter_that_runs_the_command(hass):
     await _process(cmd, admin_pub_hex, executor, envelope_enforce=False)
 
     executor.dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command_name", "payload"),
+    [
+        ("apply_priority_profile", {"profile": "grid_charge", "revertAt": 1764000000}),
+        (
+            "restore_priority_profile",
+            {"prev": {"outputPriority": 0, "chargerPriority": 2}, "cmdId": "apply-1"},
+        ),
+    ],
+)
+async def test_a_cloud_priority_profile_command_reaches_the_executor(hass, command_name, payload):
+    """A cloud calendar event on a PI30, MUST, SNA, SMG II or SRNE sends
+    apply_priority_profile and restore_priority_profile. The poller handed
+    neither to the executor and ACKed both as `unsupported` (svitgrid D-2597),
+    so an edge box behind the integration never applied the event."""
+    admin_priv, admin_pub_hex = generate_keypair()
+    our_priv, _ = generate_keypair()
+    signed_event_data = {"commandId": "c1", "command": command_name}
+    command = {
+        "commandId": "c1",
+        "command": command_name,
+        "payload": {"inverterId": "ha-aaa", **payload},
+        "signature": sign_payload(signed_event_data, admin_priv),
+        "signingKeyId": "admin-key-id",
+        "signedEventData": signed_event_data,
+    }
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"prev": {"outputPriority": 0}, "commandId": "q1"}
+    api_client = AsyncMock()
+
+    await process_command(
+        command=command,
+        api_client=api_client,
+        api_key="k",
+        trusted_public_keys_hex={"admin-key-id": admin_pub_hex},
+        our_private_key=our_priv,
+        our_signing_key_id="our-key",
+        executor_version="0.3.0",
+        keystore=None,
+        executors_by_inverter={"ha-aaa": executor},
+    )
+
+    executor.dispatch.assert_awaited_once()
+    assert executor.dispatch.await_args.args[0] == command_name
+    body = api_client.ack_command.call_args.kwargs["body"]
+    assert body["success"] is True, body
