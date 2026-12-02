@@ -1,8 +1,8 @@
 """The household's outage schedule on a Home Assistant island (svitgrid D-2153).
 
 A signed-in island fetches its household's outage schedule from
-`GET /api/v1/island-outage-schedule` with its cloud API key, at most once an
-hour, and keeps the last answer across restarts. A failed fetch keeps the
+`GET /api/v1/island-outage-schedule` with its cloud API key, at most once
+every 5 minutes (svitgrid D-3012; it was an hour), and keeps the last answer across restarts. A failed fetch keeps the
 last answer. A guest (local-only) entry has no key and fetches nothing, and a
 cloud station never starts the loop. The call carries no readings.
 """
@@ -42,9 +42,9 @@ class _MemStore:
         self.state = state
 
 
-def test_due_at_once_without_a_saved_fetch_and_hourly_after():
+def test_due_at_once_without_a_saved_fetch_and_one_interval_after():
     assert seconds_until_due(None, NOW) == 0
-    assert seconds_until_due({"fetchedAt": NOW - 600}, NOW) == FETCH_INTERVAL_S - 600
+    assert seconds_until_due({"fetchedAt": NOW - 60}, NOW) == FETCH_INTERVAL_S - 60
     assert seconds_until_due({"fetchedAt": NOW - 2 * FETCH_INTERVAL_S}, NOW) == 0
     # A clock set back cannot push the next fetch past one interval.
     assert seconds_until_due({"fetchedAt": NOW + 99_999}, NOW) == FETCH_INTERVAL_S
@@ -61,7 +61,7 @@ async def test_fetch_keeps_the_answer_and_its_time():
     assert store.state == {**ANSWER, "fetchedAt": NOW}
 
 
-async def test_a_failed_fetch_keeps_the_last_answer_and_retries_in_an_hour():
+async def test_a_failed_fetch_keeps_the_last_answer_and_retries_after_one_interval():
     store = _MemStore({**ANSWER, "fetchedAt": NOW - 7200})
     holder = OutageSchedule(store)
     await holder.load()
@@ -92,7 +92,7 @@ async def test_no_region_set_is_kept_as_an_empty_schedule():
 
 
 async def test_the_loop_waits_out_a_saved_fetch_after_a_restart():
-    store = _MemStore({**ANSWER, "fetchedAt": NOW - 600})
+    store = _MemStore({**ANSWER, "fetchedAt": NOW - 60})
     holder = OutageSchedule(store)
     client = MagicMock()
     client.get_island_outage_schedule = AsyncMock(return_value=ANSWER)
@@ -107,7 +107,7 @@ async def test_the_loop_waits_out_a_saved_fetch_after_a_restart():
         await run_outage_schedule_loop(
             holder=holder, api_client=client, api_key="key", now=lambda: NOW, sleep=sleep
         )
-    assert sleeps[0] == FETCH_INTERVAL_S - 600
+    assert sleeps[0] == FETCH_INTERVAL_S - 60
     assert holder.current()["fetchedAt"] == NOW
 
 
@@ -148,3 +148,36 @@ def test_store_round_trips_the_state(tmp_path):
     assert store._get_outage_schedule_state_sync() is None
     store._set_outage_schedule_state_sync({**ANSWER, "fetchedAt": NOW})
     assert store._get_outage_schedule_state_sync() == {**ANSWER, "fetchedAt": NOW}
+
+
+async def test_an_outage_published_half_an_hour_ahead_reaches_the_island_before_it_starts():
+    """svitgrid D-3012: an oblenergo can publish an outage under an hour before it
+    starts (Lviv, 24.11.2026). The island must hold it well before the start, so
+    the Telegram warning is not late. The scraper refreshes every 5 minutes."""
+    empty = {"region": "lviv", "group": "4.2", "factual": []}
+    published_at = NOW + 60
+    starts_at = published_at + 30 * 60
+    clock = [NOW]
+
+    async def answer(_key):
+        return ANSWER if clock[0] >= published_at else empty
+
+    client = MagicMock()
+    client.get_island_outage_schedule = AsyncMock(side_effect=answer)
+    holder = OutageSchedule(_MemStore())
+    seen_at: list[float] = []
+
+    async def sleep(s):
+        if holder.current() and holder.current()["factual"]:
+            seen_at.append(clock[0])
+            raise RuntimeError("stop")
+        if clock[0] > starts_at:
+            raise RuntimeError("stop")
+        clock[0] += s
+
+    with pytest.raises(RuntimeError):
+        await run_outage_schedule_loop(
+            holder=holder, api_client=client, api_key="key", now=lambda: clock[0], sleep=sleep
+        )
+    assert seen_at and seen_at[0] < starts_at, "the outage reached the island after it began"
+    assert seen_at[0] - published_at <= 5 * 60
