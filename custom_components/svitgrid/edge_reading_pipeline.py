@@ -1558,6 +1558,31 @@ def derive_grid_present(r: dict) -> bool | None:
     return not (freq_down and power_near_zero)
 
 
+def carry_grid_relay(reading: dict, last_known) -> bool | None:
+    """The relay state `reading` is judged by (`gridRelayLastKnown`, #1089):
+    its own `gridRelayClosed`, else an open relay `last_known` carried
+    forward from the reading before; None otherwise. A Deye islanding on
+    battery synthesizes about 228 V and 50 Hz, so a reading without the bit
+    would otherwise read as grid up (svitgrid D-2792).
+
+    Unlike the cloud, a closed relay is not carried: it would read the grid
+    up on a reading with no grid signal at all and override the box's
+    confirmed `lost` (`shouldKeepEdgeConfirmed`). Voltage and power judge
+    such a reading, as before. An open relay carried still reads the grid
+    back when real power crosses it (`deriveGridPresent`)."""
+    relay = reading.get("gridRelayClosed")
+    if isinstance(relay, bool):
+        return relay
+    return False if last_known is False else None
+
+
+def derive_grid_present_with_relay(reading: dict, relay: bool | None) -> bool | None:
+    """`deriveGridPresent` on `reading` judged by `relay` (`carry_grid_relay`)."""
+    if relay is None:
+        return derive_grid_present(reading)
+    return derive_grid_present({**reading, "gridRelayClosed": relay})
+
+
 def _debounce_grid_present(raw, prev_raw, prev_stored):
     """`debounceGridPresent`: a first "down" holds the prior state."""
     if raw is not False:
@@ -1998,7 +2023,14 @@ def process(
             cur, _num_or_none(prev_doc.get(f)), max_jump_kwh
         )
 
-    raw_grid_present = derive_grid_present(store)
+    # The stored reading is the cloud's `storeData` and also the next one's
+    # `prev`, so the carried relay is kept only on a reading without its own
+    # bit; the one after reads the prior relay from either field.
+    prev_relay = carry_grid_relay(
+        {"gridRelayClosed": prev_doc.get("gridRelayLastKnown")}, prev_doc.get("gridRelayClosed")
+    )
+    relay_last_known = carry_grid_relay(store, prev_relay)
+    raw_grid_present = derive_grid_present_with_relay(store, relay_last_known)
     prev_present = prev_doc.get("gridPresent") if prev is not None else None
     prev_raw = (
         (
@@ -2044,6 +2076,8 @@ def process(
         "gridPresentSince": grid_present_since,
         "gridPresentRaw": raw_grid_present,
     }
+    if relay_last_known is not None and not isinstance(store.get("gridRelayClosed"), bool):
+        stored["gridRelayLastKnown"] = relay_last_known
     if keep_edge:
         stored["gridConfirmedSource"] = prev_doc.get("gridConfirmedSource")
         stored["gridConfirmedAt"] = prev_doc.get("gridConfirmedAt")

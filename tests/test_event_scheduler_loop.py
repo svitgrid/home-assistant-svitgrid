@@ -1828,3 +1828,97 @@ async def test_a_maintenance_window_end_that_fails_records_nothing_yet():
     later = datetime(2026, 6, 29, 11, 45, 0, tzinfo=UTC)
     await _tick(_snapshot(80), event_store, lambda _i: ok, "UTC", later, **kw)
     assert recorder.runs == [("inv-1", later, "incomplete")]
+
+
+# ───── An outage rule holds through a reading without the relay bit (D-2792) ─────
+
+
+def _islanding(ts: str, relay: bool | None) -> dict:
+    """A Deye islanding on battery: it synthesizes 228 V and 50 Hz, so only
+    its grid relay bit says the grid is down."""
+    payload = {
+        "timestamp": ts,
+        "batterySoc": 50,
+        "gridPower": 0,
+        "loadPower": 900,
+        "pvPower": 0,
+        "phaseVoltages": [228.0],
+        "gridFrequency": 50.0,
+    }
+    if relay is not None:
+        payload["gridRelayClosed"] = relay
+    return {"inverterId": "inv-1", "ts": ts, "payload": payload, "intervalS": 60}
+
+
+def _outage_rule() -> dict:
+    """«Критичні пристрої»: grid down AND SOC at most 75 % switches the boiler off."""
+    event = _socket_rule([_BOILER_OFF])
+    event["config"]["customConditions"] = [
+        {"type": "grid", "state": "down"},
+        {"type": "battery_soc", "op": "lte", "threshold": 75},
+    ]
+    return event
+
+
+@pytest.mark.asyncio
+async def test_an_outage_rule_holds_through_a_reading_without_the_relay_bit():
+    from custom_components.svitgrid.harvest.event_scheduler_loop import (
+        GridPresenceTracker,
+        _tick,
+    )
+
+    sockets = _FakeSockets([_socket_row("boiler", on=True)])
+    event_store = FakeEventStore([_outage_rule()])
+    grid = GridPresenceTracker()
+
+    async def tick(row):
+        await _tick(
+            FakeStore([row]),
+            event_store,
+            lambda _i: _ok_executor(),
+            "UTC",
+            _NOW_IN_WINDOW,
+            sockets=sockets,
+            grid=grid,
+        )
+
+    # Two relay-open readings confirm the outage, and the rule switches off.
+    await tick(_islanding("2026-06-29T10:28:00Z", relay=False))
+    await tick(_islanding("2026-06-29T10:29:00Z", relay=False))
+    assert sockets.switched == [("evt-1", [("boiler", False)])]
+    assert event_store.state_calls[-1][1]["status"] == "active"
+
+    # A reading that lacks the bit is judged by the last relay read: still down.
+    await tick(_islanding("2026-06-29T10:30:00Z", relay=None))
+    assert sockets.switched == [("evt-1", [("boiler", False)])]
+    assert event_store.state_calls[-1][1]["status"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_the_grid_returning_releases_the_outage_rule():
+    """The carried relay never hides a real restore: a closed relay reads up."""
+    from custom_components.svitgrid.harvest.event_scheduler_loop import (
+        GridPresenceTracker,
+        _tick,
+    )
+
+    sockets = _FakeSockets([_socket_row("boiler", on=False)])
+    event_store = FakeEventStore([_outage_rule()])
+    grid = GridPresenceTracker()
+
+    async def tick(row):
+        await _tick(
+            FakeStore([row]),
+            event_store,
+            lambda _i: _ok_executor(),
+            "UTC",
+            _NOW_IN_WINDOW,
+            sockets=sockets,
+            grid=grid,
+        )
+
+    await tick(_islanding("2026-06-29T10:28:00Z", relay=False))
+    await tick(_islanding("2026-06-29T10:29:00Z", relay=False))
+    assert event_store.state_calls[-1][1]["status"] == "active"
+    await tick(_islanding("2026-06-29T10:30:00Z", relay=True))
+    assert event_store.state_calls[-1][1]["status"] != "active"
