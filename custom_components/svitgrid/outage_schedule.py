@@ -10,10 +10,14 @@ The add-on does not know its household's region or group, and the public
 `{region, group, factual}`, `factual` holding only the household's group in
 the region document's shape. The call sends no readings.
 
-At most once an hour. The last good answer is kept in the store's meta
-table with the time it was fetched, so a restart neither fetches early nor
-starts without a schedule. A failed fetch keeps the last answer and tries
-again an hour later. A local-only (guest) entry has no key and never starts
+At most once every 5 minutes, the outage scraper's own cadence: an
+oblenergo can publish an outage under an hour before it starts (Lviv,
+24.11.2026), and an hourly fetch let the Telegram warning arrive late
+(svitgrid D-3012). The route reads one station document and the region
+document from the API's shared outage cache. The last good answer is kept in
+the store's meta table with the time it was fetched, so a restart neither
+fetches early nor starts without a schedule. A failed fetch keeps the last
+answer and tries again 5 minutes later. A local-only (guest) entry has no key and never starts
 the loop, and neither does an entry with the cloud copy on
 (`async_setup_entry`).
 """
@@ -28,7 +32,7 @@ from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
 
-FETCH_INTERVAL_S = 3600
+FETCH_INTERVAL_S = 300
 
 
 def _valid(body: Any) -> dict | None:
@@ -46,7 +50,7 @@ def _valid(body: Any) -> dict | None:
 
 
 def seconds_until_due(state: dict | None, now_s: float) -> float:
-    """Seconds until the next fetch: 0 with none saved, else an hour after the last."""
+    """Seconds until the next fetch: 0 with none saved, else one interval after the last."""
     last = (state or {}).get("fetchedAt")
     if isinstance(last, bool) or not isinstance(last, int | float):
         return 0
@@ -115,7 +119,7 @@ async def run_outage_schedule_loop(
     now: Callable[[], float] = time.time,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
 ) -> None:
-    """Fetch the schedule once an hour, from the saved time on."""
+    """Fetch the schedule once every interval, from the saved time on."""
     await holder.load()
     while True:
         last = holder.attempted_at
