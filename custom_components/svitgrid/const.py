@@ -320,6 +320,12 @@ DISPATCHABLE_COMMANDS = frozenset(
         # tests/test_smg_settings_executor_wiring.py.
         "read_inverter_settings",
         "set_inverter_setting",
+        # A calendar event on a PI30, MUST, LuxPower SNA, SMG II or SRNE
+        # (priority-profile-dispatch.ts). An edge box runs both; an executor
+        # with no priority profile still ACKs them as unsupported. Missing
+        # here, every one was rejected before the box saw it (svitgrid D-2597).
+        "apply_priority_profile",
+        "restore_priority_profile",
     }
 )
 
