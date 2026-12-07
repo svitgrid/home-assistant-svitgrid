@@ -894,6 +894,44 @@ def _gt(a: float, b: float) -> bool:
     return a > b
 
 
+# Three-phase models whose grid and load totals are registers of their own,
+# beside the per-phase ones. Only there can the phases vouch for an over-limit
+# total (D-1839): elsewhere the total is summed from the phases, so a corrupt
+# leg would vouch for itself. `MODELS_WITH_OWN_TOTAL_REGISTERS` in reading-core.
+_MODELS_WITH_OWN_TOTAL_REGISTERS = frozenset(
+    {
+        "deye_sg04lp3",
+        "deye_sg05lp3",
+        "deye_sg01hp3",
+        "deye_sg01hp3_30k",
+        "deye_sg01hp3_50k",
+        "deye_sg02hp3_80k",
+        "deye_gb_s20k",
+        "sunsynk_3phase",
+        "sunsynk_3phase_15k",
+    }
+)
+
+# How far the phases may sit from the total, as a share of the total: the total
+# is the window's mean and the phases its newest sample.
+_PHASE_PROOF_TOLERANCE = 0.5
+
+
+def _phases_prove_power(model_id: str, total_w: float, phases: Any, limit_w: float) -> bool:
+    """A port of `phasesProvePower` (D-1839): whether the per-phase powers
+    support a total over the model's limit. Past twice the limit nothing is
+    proof."""
+    if model_id not in _MODELS_WITH_OWN_TOTAL_REGISTERS:
+        return False
+    if not isinstance(phases, list) or len(phases) < 2:
+        return False
+    if not all(_finite(v) for v in phases):
+        return False
+    return total_w <= limit_w * 2 and abs(total_w - sum(phases)) <= (
+        _PHASE_PROOF_TOLERANCE * total_w
+    )
+
+
 def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_ms: int):
     """A port of `validateReading`: (warnings, corrected, sanitized)."""
     warnings: list[str] = []
@@ -1035,14 +1073,36 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
             s["pvPower"] = string_sum
             corrected.append("pvPower")
 
-    if abs(d("gridPower")) > limits.max_grid_power_w:
+    # An import over the limit is kept when its phases prove it (D-1839): the
+    # CT can sit upstream of loads that never pass through the inverter, so the
+    # rating does not bound what it measures. Exports keep the old rule.
+    grid_import_proven = d("gridPower") > limits.max_grid_power_w and _phases_prove_power(
+        model_id, d("gridPower"), data.get("phaseGridPowers"), limits.max_grid_power_w
+    )
+    if abs(d("gridPower")) > limits.max_grid_power_w and not grid_import_proven:
         warnings.append(
             f"gridPower {js_num(data.get('gridPower'))}W exceeds max "
             f"±{js_num(limits.max_grid_power_w)}W"
         )
         s["gridPower"] = 0
         corrected.append("gridPower")
-    if _is_num(data.get("loadPower")) and d("loadPower") > limits.max_load_power_w:
+    # The load behind such an import is kept under the same proof, and only
+    # when the sources supply it: a load nothing covers would fail the energy
+    # balance below and cost the whole reading, a stripped one only the field.
+    load_supplied = _is_num(data.get("loadPower")) and d("loadPower") <= 1.2 * (
+        max(0, sv("pvPower"))
+        + max(0, sv("gridPower"))
+        + (0 if abs(d("batteryPower")) > limits.max_battery_power_w else max(0, -d("batteryPower")))
+        + (max(0, d("generatorPower")) if _is_num(data.get("generatorPower")) else 0)
+    )
+    load_proven = load_supplied and _phases_prove_power(
+        model_id, d("loadPower"), data.get("phaseLoads"), limits.max_load_power_w
+    )
+    if (
+        _is_num(data.get("loadPower"))
+        and d("loadPower") > limits.max_load_power_w
+        and not load_proven
+    ):
         warnings.append(
             f"loadPower {js_num(data.get('loadPower'))}W exceeds max "
             f"{js_num(limits.max_load_power_w)}W — field stripped"
