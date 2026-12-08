@@ -11,6 +11,7 @@ import logging
 import time
 from typing import Any
 
+from ..battery_sign import capture_battery_current
 from ..readings_publisher import (
     _DEFAULT_INTERVAL_S,
     _FIRST_READING_RETRY_S,
@@ -101,6 +102,11 @@ async def poll_once(
         if missing_out is not None:
             missing_out.extend(missing)
         return None
+    if spec.flags.battery_positive_is_discharge:
+        # The decoder normalized batteryPower but left batteryCurrent in the
+        # register's sign; the store holds both charge-positive, and the upload
+        # paths flip the marked current back (svitgrid D-2950).
+        payload = capture_battery_current(payload)
     # Keep compatibility defaults in the stored packet and publish only measured fields to HA.
     measured = {
         key: value

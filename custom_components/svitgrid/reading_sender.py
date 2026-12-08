@@ -12,7 +12,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from .api_client import DeviceEvicted, ReadingRejected
-from .battery_sign import restore_battery_sign, without_marker
+from .battery_sign import restore_battery_current, restore_battery_sign
 from .const import BACKFILL_CAP_S, CADENCE_DEFAULT_INTERVAL_S, INGEST_BATCH_MAX, SENDER_TICK_S
 from .live_gate import LiveGate
 from .mqtt_control import MqttControlState, apply_cadence, effective_interval_s
@@ -468,7 +468,7 @@ async def drain_once(
     readings = [
         restore_battery_sign(r["payload"])
         if r["inverter_id"] in flip_ids
-        else without_marker(r["payload"])
+        else restore_battery_current(r["payload"])
         for r in rows
     ]
 
