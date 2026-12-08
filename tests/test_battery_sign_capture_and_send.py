@@ -181,9 +181,14 @@ async def test_unflipped_current_is_sent_as_stored(tmp_path):
     assert (sent["batteryPower"], sent["batteryCurrent"]) == (600.0, 11.54)
 
 
-async def test_row_outside_the_flip_set_keeps_its_signs_and_loses_the_marker(hass, tmp_path):
+async def test_row_outside_the_flip_set_sends_the_sources_current_and_loses_the_marker(
+    hass, tmp_path
+):
+    # A marked current always goes back to the source's sign, as the history
+    # upload does: a native-harvest row of an inverter with no Solarman preset
+    # carries the marker too (svitgrid D-2950).
     sent = await _send(tmp_path, _relay_row(hass), flip_ids=())
-    assert (sent["batteryPower"], sent["batteryCurrent"]) == (600.0, 11.54)
+    assert (sent["batteryPower"], sent["batteryCurrent"]) == (600.0, -11.54)
     assert BATTERY_CURRENT_FLIPPED not in sent
 
 

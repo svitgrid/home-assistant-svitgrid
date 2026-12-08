@@ -19,11 +19,14 @@ Two coordinated flips keep every consumer correct WITHOUT touching the server:
    (packages/reading-core/src/battery-sign.ts). The server contract is
    unchanged, so there is no cross-version transition window.
 
-Not every stored row of such an inverter has its current flipped: a
-native-harvest row keeps the register's sign (svitgrid D-2316), and so does a
-relay row stored before the current was normalized (svitgrid D-2663). So a row
-flipped at capture carries `BATTERY_CURRENT_FLIPPED`, and only its current is
-flipped back. The history upload (history_upload.fold_buckets) flips back the
+Not every stored row has its current flipped: a relay row stored before the
+current was normalized (svitgrid D-2663), and a native-harvest row stored
+before D-2950, keep the source's sign. So a row flipped at capture carries
+`BATTERY_CURRENT_FLIPPED`, and only its current is flipped back, by both upload
+paths and for every inverter. A native-harvest row on a spec with
+`batteryPositiveIsDischarge` has its power normalized by the decoder and its
+current flipped by `capture_battery_current` (harvest/engine.py), so the cloud
+still receives the register's current (svitgrid D-2316, D-2950). The history upload (history_upload.fold_buckets) flips back the
 current alone: the cloud's import keeps the stored power and negates the
 current. The marker never leaves the store for the cloud.
 
@@ -72,6 +75,16 @@ def capture_battery_sign(payload: dict[str, Any]) -> dict[str, Any]:
     """A source payload in Svitgrid's convention, marked so that the upload
     paths know this row's current was flipped."""
     return {**flip_battery_sign(payload), BATTERY_CURRENT_FLIPPED: True}
+
+
+def capture_battery_current(payload: dict[str, Any]) -> dict[str, Any]:
+    """A native-harvest row whose power the decoder already normalized: its
+    ``batteryCurrent`` negated to match, and marked so that the upload paths
+    flip it back. A row without a numeric current is returned unchanged."""
+    current = payload.get("batteryCurrent")
+    if isinstance(current, bool) or not isinstance(current, (int, float)):
+        return payload
+    return {**_negated(payload, ("batteryCurrent",)), BATTERY_CURRENT_FLIPPED: True}
 
 
 def without_marker(payload: dict[str, Any]) -> dict[str, Any]:
