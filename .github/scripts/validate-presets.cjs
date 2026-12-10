@@ -4,13 +4,20 @@
  * HaPresetSchema shape contract. Used by .github/workflows/preset-validation.yml
  * to gate PRs that touch presets/.
  *
- * Mirrors the inline validator in svitgrid/scripts/seed-from-yaml.cjs.
- * Keep the two in lockstep — any rule added here must also exist
- * server-side at seed time.
+ * Mirrors HaPresetSchema in svitgrid services/api/src/models/schemas.ts,
+ * which the cloud checks every preset against. Keep the two in lockstep: a
+ * preset this accepts and the cloud rejects is silently left out of the
+ * pairing list.
  */
 const fs = require('fs');
 const path = require('path');
 const yaml = require('js-yaml');
+
+// The protocols whose add-on reads Home Assistant entities: their preset must
+// map at least one. The others are read by the add-on itself (EyBond collector,
+// Modbus TCP), so their entityMap may be empty.
+const RELAY_PROTOCOLS = ['home_assistant', 'home_assistant_solarman'];
+const PROTOCOLS = [...RELAY_PROTOCOLS, 'home_assistant_eybond', 'home_assistant_modbus'];
 
 function validate(preset, filename) {
   const errors = [];
@@ -30,13 +37,13 @@ function validate(preset, filename) {
   if (preset.entityMap !== undefined) {
     if (typeof preset.entityMap !== 'object' || Array.isArray(preset.entityMap)) {
       errors.push(`entityMap must be an object`);
-    } else if (Object.keys(preset.entityMap).length === 0) {
+    } else if (Object.keys(preset.entityMap).length === 0 &&
+               RELAY_PROTOCOLS.includes(preset.protocolId)) {
       errors.push(`entityMap must have at least one entry`);
     }
   }
-  if (preset.protocolId !== undefined &&
-      !['home_assistant', 'home_assistant_solarman'].includes(preset.protocolId)) {
-    errors.push(`protocolId must be 'home_assistant' or 'home_assistant_solarman'`);
+  if (preset.protocolId !== undefined && !PROTOCOLS.includes(preset.protocolId)) {
+    errors.push(`protocolId must be one of ${PROTOCOLS.join(', ')}`);
   }
   for (const cmd of preset.commands || []) {
     if (!cmd.id) errors.push(`command missing id`);
