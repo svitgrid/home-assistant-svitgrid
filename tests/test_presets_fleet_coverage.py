@@ -64,6 +64,8 @@ EXPECTED_FLEET: dict[str, str] = {
     # ── Solplanet ASW-LT (home_assistant) ──
     "solplanet_asw100k_lt": "solplanet-asw100k-lt-v1",
     "solplanet_asw110k_lt": "solplanet-asw110k-lt-v1",
+    # ── GoodWe ES G2 (home_assistant_modbus: the add-on reads Modbus TCP) ──
+    "goodwe_es_g2": "goodwe-es-g2-v1",
 }
 
 
@@ -73,7 +75,7 @@ def _load(doc_id: str) -> dict:
 
 def test_expected_fleet_size():
     # 29 pickerModels. Guards against a half-edited EXPECTED_FLEET.
-    assert len(EXPECTED_FLEET) == 30
+    assert len(EXPECTED_FLEET) == 31
 
 
 @pytest.mark.parametrize("model_id,doc_id", sorted(EXPECTED_FLEET.items()))
@@ -96,3 +98,15 @@ def test_every_preset_uses_canonical_entity_map_keys(path):
     preset = yaml.safe_load(path.read_text())
     unknown = set(preset["entityMap"]) - ALL_FIELDS
     assert not unknown, f"{path.name}: non-canonical entityMap keys {sorted(unknown)}"
+
+
+def test_the_goodwe_preset_names_the_hardware_for_a_native_read():
+    """GoodWe ES G2: the add-on reads the registers itself over Modbus TCP
+    (the harvestConfig the app claims with), so the preset carries no entity
+    map; it names the catalogue model so finalize builds the inverter."""
+    p = _load("goodwe-es-g2-v1")
+    assert p["protocolId"] == "home_assistant_modbus"
+    assert p["modelId"] == "goodwe_es_g2"
+    assert p["entityMap"] == {}
+    assert (p["phases"], p["hasBattery"]) == (1, True)
+    assert p["commands"] == []

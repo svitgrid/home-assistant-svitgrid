@@ -1,0 +1,25 @@
+# Svitgrid HA Preset — GoodWe ES G2 (GW3000-6000-ES-20), single-phase hybrid,
+# 48 V battery.
+#
+# protocolId: home_assistant_modbus. The add-on reads the inverter's registers
+# itself over Modbus TCP through the inverter's Wi-Fi/LAN Kit-20 dongle on port
+# 502 (the harvestConfig the Svitgrid app claims with; register map
+# custom_components/svitgrid/register_specs/goodwe_es_g2.json). No HA entities
+# are involved, so entityMap is empty. The preset names the hardware so the
+# cloud builds the inverter document; modelId applies the model's real limits.
+#
+# Readings only — commands[] stays empty until the GoodWe settings map lands.
+
+id: goodwe-es-g2-v1
+version: "1"
+brand: GoodWe
+model: ES G2
+modelId: goodwe_es_g2
+phases: 1
+hasBattery: true
+pvStrings: 2
+protocolId: home_assistant_modbus
+
+entityMap: {}
+
+commands: []
