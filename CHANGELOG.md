@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.36.0 — 2026-12-10
+
+### Added
+- **GoodWe ES G2 (GW3000-6000-ES-20) can be paired.** A new preset,
+  `goodwe-es-g2-v1`, names the inverter; the integration reads its registers
+  itself over Modbus TCP through the inverter's Wi-Fi/LAN Kit-20 dongle. The
+  preset is bundled, so a Home Assistant that pairs over the local network or
+  has no cloud finds it too.
+
+### Fixed
+- **A battery's current shows in the same sign as its power** on an inverter
+  that reports discharge as positive (svitgrid D-2950).
+- **A large import or load is kept when the phases prove it.** A grid meter
+  ahead of loads the inverter does not feed can measure far more than the
+  inverter's rating; such readings were cut or dropped (svitgrid D-3024).
+- **An outage rule keeps its devices off for the whole outage.** It judged the
+  grid from the raw reading, so a reading without the grid relay bit could end
+  the rule mid-outage (svitgrid D-2792).
+- **Calendar events that change a priority profile run on the inverter.** The
+  cloud's apply and restore commands were refused as unsupported before the
+  inverter saw them (svitgrid D-2597).
+- **The island checks the outage schedule every 5 minutes**, not every hour,
+  so a warning arrives before a late-published outage starts (svitgrid D-3012).
+
+### Changed
+- The CI preset check follows the cloud's preset rules, so EyBond and Modbus TCP
+  presets with no entities pass it.
+
 ## 0.35.5 — 2026-12-01
 
 ### Fixed
