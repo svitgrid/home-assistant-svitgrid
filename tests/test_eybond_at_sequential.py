@@ -365,6 +365,27 @@ async def test_recovers_a_collector_after_its_address_changes(monkeypatch):
     assert udp.sent == [new_address]
 
 
+def test_recovery_retries_targets_on_a_subnet_that_cannot_broadcast():
+    now = [100.0]
+    old_address, alternate, new_address = "10.0.0.9", "10.0.0.10", "10.0.0.22"
+    hub, udp = _announcing(now, announce_target=f"{old_address},{alternate},{new_address}")
+    hub._last_address_by_serial[SERIAL] = old_address
+
+    for _ in range(10):
+        hub._send_announce()
+        now[0] += 60
+    assert udp.sent == [old_address] * 10
+
+    hub._send_announce()
+    assert udp.sent[-2:] == [alternate, new_address]
+    now[0] += 3
+    hub._send_announce()
+    assert udp.sent.count(new_address) == 1
+    now[0] += 60
+    hub._send_announce()
+    assert udp.sent.count(new_address) == 2
+
+
 def _passes(hub, udp, now, seconds):
     sent_at = []
     for _ in range(seconds // 3):

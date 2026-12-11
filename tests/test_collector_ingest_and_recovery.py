@@ -148,7 +148,7 @@ class TestTheHubKeepsLookingWhenThePeerIsUndialable:
             )
         )
         # Pretend a collector dialled in from the Docker gateway.
-        hub._known_addresses.add("192.168.65.1")
+        hub._last_address_by_serial["99000000000001"] = "192.168.65.1"
         sent: list = []
 
         class UDP:

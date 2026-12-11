@@ -152,7 +152,7 @@ class EybondAtHub:
         self._sessions: dict[str, CollectorSession] = {}
         self._last_address_by_serial: dict[str, str] = {}
         self._recall_attempts: dict[str, int] = {}
-        self._next_recovery_broadcast = float("-inf")
+        self._next_recovery_search = float("-inf")
         # Fired whenever a session is identified or lost. A harvest loop with
         # nothing to read waits on this instead of polling, so the FIRST
         # reading lands as soon as the collector is identified rather than a
@@ -351,20 +351,26 @@ class EybondAtHub:
             and address in missing_known
             and self.session_for(serial) is None
         }
-        recovery_broadcast = False
+        recovery_search = False
         if broadcast_needed:
             # announce_target may name SEVERAL addresses. Where broadcast
             # cannot reach the LAN, onboarding scans for candidates and we
             # unicast to all of them rather than making the user identify
             # which one is the collector.
             targets.extend(a for a in configured_targets if a not in targets)
-        elif now >= self._next_recovery_broadcast and any(
+        elif now >= self._next_recovery_search and any(
             self._recall_attempts.get(serial, 0) >= RECALLS_BEFORE_BROADCAST for serial in recalling
         ):
-            broadcast_targets = [a for a in configured_targets if a.endswith(".255")]
-            if broadcast_targets:
-                targets = broadcast_targets
-                recovery_broadcast = True
+            recovery_targets = [a for a in configured_targets if a.endswith(".255")]
+            if not recovery_targets:
+                # Docker cannot broadcast to the LAN. Retry its configured
+                # unicast sweep without disturbing collectors connected to us.
+                recovery_targets = [
+                    a for a in configured_targets if a not in connected and a not in missing_known
+                ]
+            if recovery_targets:
+                targets = recovery_targets
+                recovery_search = True
 
         for target in self._one_way(targets):
             try:
@@ -380,8 +386,8 @@ class EybondAtHub:
                     err,
                 )
             else:
-                if recovery_broadcast:
-                    self._next_recovery_broadcast = now + RECOVERY_BROADCAST_INTERVAL_S
+                if recovery_search:
+                    self._next_recovery_search = now + RECOVERY_BROADCAST_INTERVAL_S
                 for serial, address in recalling.items():
                     if target == address:
                         self._recall_attempts[serial] = min(
