@@ -16,6 +16,8 @@ the capture did not already contain.
 
 import asyncio
 import contextlib
+import time
+from unittest.mock import Mock
 
 import pytest
 
@@ -124,6 +126,61 @@ async def connected_link(inverter: FakeAnenji) -> EybondAtHub:
 
 
 class TestEndToEnd:
+    async def test_reads_resume_after_a_broadcast_finds_the_moved_collector(self):
+        serial = "99432604107106"
+        old_address, loopback = "127.0.0.22", "127.0.0.1"
+        broadcast, announce_port = "127.0.0.255", 1
+        elapsed = 0.0
+        hub = EybondAtHub(
+            HubConfig(
+                listen_host=loopback,
+                listen_port=0,
+                announce_target=broadcast,
+                announce_port=announce_port,
+                expected_collectors=1,
+                expected_serials=(serial,),
+            ),
+            clock=lambda: time.monotonic() + elapsed,
+            ip_provider=lambda: loopback,
+        )
+        await hub.start()
+        hub._udp.close()
+        hub._udp = udp = Mock()
+        original = FakeAnenji()
+        moved = FakeAnenji({**CAPTURED_REGISTERS, 202: 2310})
+        try:
+            await original.connect(hub.listen_port)
+            assert await wait_for(lambda: hub.session_for(serial) is not None)
+            initial = await EybondAtReader(hub.session_for(serial)).read()
+            assert initial.values["gridVoltageL1"] == pytest.approx(228.4)
+            await original.close()
+            assert await wait_for(lambda: hub.session_for(serial) is None)
+
+            # Represent the stale lease in discovery while keeping TCP on loopback.
+            hub._last_address_by_serial[serial] = old_address
+            udp.sendto.reset_mock()
+            for _ in range(10):
+                elapsed += 60
+                hub._send_announce()
+            assert [c.args[1] for c in udp.sendto.call_args_list] == [
+                (old_address, announce_port)
+            ] * 10
+
+            elapsed += 60
+            hub._send_announce()
+            assert udp.sendto.call_args.args[1] == (broadcast, announce_port)
+            await moved.connect(hub.listen_port)
+            assert await wait_for(lambda: hub.session_for(serial) is not None)
+
+            recovered = await EybondAtReader(hub.session_for(serial)).read()
+            assert recovered.identity.serial == serial
+            assert recovered.values["gridVoltageL1"] == pytest.approx(231.0)
+            assert hub._last_address_by_serial[serial] == loopback
+        finally:
+            await original.close()
+            await moved.close()
+            await hub.stop()
+
     async def test_reads_a_full_reading_through_the_whole_stack(self):
         inverter = FakeAnenji()
         link = await connected_link(inverter)
