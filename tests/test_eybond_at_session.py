@@ -84,6 +84,7 @@ def make_hub(**overrides) -> EybondAtHub:
         "listen_host": "127.0.0.1",
         "listen_port": 0,
         "announce_target": "127.0.0.1",
+        "announce_port": 1,  # Keep live mock loggers on UDP 58899 out of these tests.
         "announce_interval_s": 0.05,
         "tick_interval_s": 0.02,
     }

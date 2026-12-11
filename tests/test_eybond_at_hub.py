@@ -109,6 +109,7 @@ def make_hub(**overrides) -> EybondAtHub:
         "listen_host": "127.0.0.1",
         "listen_port": 0,
         "announce_target": "127.0.0.1",
+        "announce_port": 1,  # Keep live mock loggers on UDP 58899 out of these tests.
         "announce_interval_s": 0.05,
         "tick_interval_s": 0.02,
     }
@@ -308,10 +309,11 @@ class TestThreeCollectors:
         # distinguishable from a unicast to the known collector.
         hub = make_hub(announce_port=port, announce_target="127.0.0.2", expected_collectors=1)
         await hub.start()
-        unit = FakeAnenji(registers_for("11111111111111", 2200))
+        serial = "11111111111111"
+        unit = FakeAnenji(registers_for(serial, 2200))
         try:
             await unit.connect(hub.listen_port)
-            assert await wait_for(lambda: hub.collector_count == 1)
+            assert await wait_for(lambda: hub.session_for(serial) is not None)
             await unit.close()
             assert await wait_for(lambda: hub.collector_count == 0)
             received.clear()

@@ -11,6 +11,7 @@ import struct
 import pytest
 
 from custom_components.svitgrid.eybond_at.hub import EybondAtHub, HubConfig
+from custom_components.svitgrid.eybond_at.identity import DeviceIdentity
 from custom_components.svitgrid.eybond_at.modbus_rtu import crc16
 from custom_components.svitgrid.eybond_at.session import CollectorSession, TransactionFailed
 
@@ -294,7 +295,7 @@ def test_no_announce_while_a_collector_identifies():
 def test_announces_back_off_for_a_collector_that_was_here_and_only_then():
     now = [100.0]
     hub, udp = _announcing(now)
-    hub._known_addresses.add("10.0.0.9")
+    hub._last_address_by_serial[SERIAL] = "10.0.0.9"
     hub._seen_serials.add(SERIAL)
     sent_at = []
     for _ in range(100):
@@ -313,6 +314,57 @@ def test_announces_back_off_for_a_collector_that_was_here_and_only_then():
     assert len(udp.sent) == 10
 
 
+async def test_recovers_a_collector_after_its_address_changes(monkeypatch):
+    now = [100.0]
+    broadcast = "10.0.0.255"
+    old_address, new_address = "10.0.0.9", "10.0.0.22"
+    hub, udp = _announcing(now, announce_target=broadcast)
+
+    async def identified_at(address, serial):
+        session = CollectorSession(
+            writer=_Writer(), address=address, slave_id=1, txn_timeout_ms=3000, clock=hub._clock
+        )
+
+        async def identify(_session):
+            return DeviceIdentity(11, 0x7803, serial, "7803_fixture")
+
+        monkeypatch.setattr("custom_components.svitgrid.eybond_at.hub.identify", identify)
+        await hub._identify(session)
+        return session
+
+    await identified_at(old_address, SERIAL)
+    for _ in range(10):
+        hub._send_announce()
+        now[0] += 60
+    assert udp.sent == [old_address] * 10
+
+    hub._send_announce()
+    assert udp.sent[-1] == broadcast
+    for _ in range(19):
+        now[0] += 3
+        hub._send_announce()
+    assert udp.sent.count(broadcast) == 1
+
+    stranger = await identified_at("10.0.0.23", "99000000000002")
+    hub._sessions["stranger"] = stranger
+    assert hub.session_for(SERIAL) is None
+    now[0] += 3
+    hub._send_announce()
+    assert udp.sent.count(broadcast) == 2
+
+    expected = await identified_at(new_address, SERIAL)
+    hub._sessions["expected"] = expected
+    hub._send_announce()
+    assert hub.session_for(SERIAL) is expected
+    assert udp.sent.count(broadcast) == 2
+
+    del hub._sessions["expected"]
+    hub._came_or_went(SERIAL)
+    udp.sent.clear()
+    hub._send_announce()
+    assert udp.sent == [new_address]
+
+
 def _passes(hub, udp, now, seconds):
     sent_at = []
     for _ in range(seconds // 3):
@@ -327,7 +379,7 @@ def _passes(hub, udp, now, seconds):
 def test_one_that_was_here_a_moment_ago_is_called_often():
     now = [100.0]
     hub, udp = _announcing(now)
-    hub._known_addresses.add("10.0.0.9")
+    hub._last_address_by_serial[SERIAL] = "10.0.0.9"
     hub._seen_serials.add(SERIAL)
     hub._came_or_went(SERIAL)
     assert max(_passes(hub, udp, now, 120)) <= 6
@@ -338,7 +390,7 @@ def test_one_that_was_here_a_moment_ago_is_called_often():
 def test_a_loss_ends_the_gap_that_grew_for_another():
     now = [1000.0]
     hub, udp = _announcing(now)
-    hub._known_addresses.add("10.0.0.9")
+    hub._last_address_by_serial[SERIAL] = "10.0.0.9"
     hub._seen_serials.add(SERIAL)
     _passes(hub, udp, now, 300)
     hub._send_announce()
@@ -352,7 +404,7 @@ def test_one_pass_is_one_copy_to_a_known_collector():
     hub, udp = _announcing(
         [100.0], announce_target="255.255.255.255,10.0.0.255", expected_collectors=2
     )
-    hub._known_addresses.add("10.0.0.9")
+    hub._last_address_by_serial[SERIAL] = "10.0.0.9"
     passes = []
     for _ in range(4):
         udp.sent.clear()

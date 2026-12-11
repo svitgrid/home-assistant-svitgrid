@@ -53,6 +53,8 @@ _LOGGER = logging.getLogger(__name__)
 DEFAULT_LISTEN_PORT = 8899
 ANNOUNCE_UDP_PORT = 58899
 DEFAULT_ANNOUNCE_TARGET = "255.255.255.255"
+RECALLS_BEFORE_BROADCAST = 10
+RECOVERY_BROADCAST_INTERVAL_S = 60.0
 
 
 def default_local_ip() -> str:
@@ -148,9 +150,9 @@ class EybondAtHub:
         self._server: asyncio.AbstractServer | None = None
         self._udp: asyncio.DatagramTransport | None = None
         self._sessions: dict[str, CollectorSession] = {}
-        # Addresses that have dialled in at least once. Lets a missing
-        # collector be recalled by unicast without disturbing the others.
-        self._known_addresses: set[str] = set()
+        self._last_address_by_serial: dict[str, str] = {}
+        self._recall_attempts: dict[str, int] = {}
+        self._next_recovery_broadcast = float("-inf")
         # Fired whenever a session is identified or lost. A harvest loop with
         # nothing to read waits on this instead of polling, so the FIRST
         # reading lands as soon as the collector is identified rather than a
@@ -296,8 +298,8 @@ class EybondAtHub:
         * fewer connected than expected, and someone has never been seen ->
           BROADCAST, because an unknown collector has no address to unicast to;
         * fewer connected than expected, but every address is known ->
-          UNICAST to just the missing ones, so the connected ones are not
-          disturbed by an announce meant for someone else;
+          UNICAST to just the missing ones. After repeated unanswered calls,
+          use a rate-limited broadcast to find a collector whose IP changed;
         * all expected connected -> silence.
         """
         if self._udp is None or self._actual_port is None:
@@ -329,7 +331,7 @@ class EybondAtHub:
         # nothing -- see is_dialable_peer.
         dialable = {
             a
-            for a in self._known_addresses
+            for a in self._last_address_by_serial.values()
             if is_dialable_peer(a, advertised_ip=self._config.advertised_ip)
         }
         missing_known = dialable - connected
@@ -339,16 +341,30 @@ class EybondAtHub:
         # collector that forgot us with nothing to find.
         broadcast_needed = not expected or len(dialable) < expected
         targets = list(missing_known)
+        configured_targets = [
+            a.strip() for a in self._config.announce_target.split(",") if a.strip()
+        ]
+        recalling = {
+            serial: address
+            for serial, address in self._last_address_by_serial.items()
+            if (not wanted or serial in wanted)
+            and address in missing_known
+            and self.session_for(serial) is None
+        }
+        recovery_broadcast = False
         if broadcast_needed:
             # announce_target may name SEVERAL addresses. Where broadcast
             # cannot reach the LAN, onboarding scans for candidates and we
             # unicast to all of them rather than making the user identify
             # which one is the collector.
-            targets.extend(
-                a.strip()
-                for a in self._config.announce_target.split(",")
-                if a.strip() and a.strip() not in targets
-            )
+            targets.extend(a for a in configured_targets if a not in targets)
+        elif now >= self._next_recovery_broadcast and any(
+            self._recall_attempts.get(serial, 0) >= RECALLS_BEFORE_BROADCAST for serial in recalling
+        ):
+            broadcast_targets = [a for a in configured_targets if a.endswith(".255")]
+            if broadcast_targets:
+                targets = broadcast_targets
+                recovery_broadcast = True
 
         for target in self._one_way(targets):
             try:
@@ -363,10 +379,19 @@ class EybondAtHub:
                     self._config.announce_port,
                     err,
                 )
+            else:
+                if recovery_broadcast:
+                    self._next_recovery_broadcast = now + RECOVERY_BROADCAST_INTERVAL_S
+                for serial, address in recalling.items():
+                    if target == address:
+                        self._recall_attempts[serial] = min(
+                            RECALLS_BEFORE_BROADCAST, self._recall_attempts.get(serial, 0) + 1
+                        )
 
     def _came_or_went(self, serial: str) -> None:
         """The next announce waits for nothing: the gap had grown for another."""
         self._seen_at[serial] = self._clock()
+        self._recall_attempts.pop(serial, None)
         self._backoff_passes = 0
         self._next_announce = float("-inf")
 
@@ -473,7 +498,6 @@ class EybondAtHub:
         )
         self._sessions[key] = session
         self._accepted(session)
-        self._known_addresses.add(address)
         self._diag(f"collector connected from {address}")
 
         if self._config.upstream_host and self._config.upstream_port:
@@ -558,8 +582,11 @@ class EybondAtHub:
                 identity.firmware or "unknown",
             )
             await self._drop_stale_duplicates(session)
-            self._seen_serials.add(identity.serial)
-            self._came_or_went(identity.serial)
+            wanted = self._config.expected_serials
+            if session.connected and (not wanted or identity.serial in wanted):
+                self._last_address_by_serial[identity.serial] = session.address
+                self._seen_serials.add(identity.serial)
+                self._came_or_went(identity.serial)
             self._signal_change()
         except asyncio.CancelledError:
             raise
