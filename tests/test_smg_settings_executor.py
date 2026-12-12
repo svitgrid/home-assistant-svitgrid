@@ -390,7 +390,7 @@ async def test_measured_24v_bounds_are_never_treated_as_unconfirmed():
 
 
 async def test_unrecognised_protocol_publishes_nothing():
-    ex = make_executor(registers=bench_registers(), protocol_number=3, pack_voltage=24)
+    ex = make_executor(registers=bench_registers(), protocol_number=7, pack_voltage=24)
     result = await ex.dispatch("read_inverter_settings", {})
     assert result["settings"] == {}
     assert result["unconfirmed"] == []
@@ -409,6 +409,35 @@ async def test_unrecognised_protocol_publishes_nothing():
 # NoCollectorConnected raise and hardcoding the protocol to 11 -- left the full
 # suite green, because the only coverage it had asserted isinstance and two
 # private attributes.
+
+
+@pytest.mark.parametrize("protocol", [3, 4, 5, 6])
+async def test_com_a11_backlight(protocol):
+    class LostReplyLink(FakeLink):
+        async def write_register(self, address, value, timeout_s=5.0):
+            await super().write_register(address, value, timeout_s)
+            if not self.read_only:
+                raise TimeoutError("lost reply")
+
+    link = LostReplyLink({184: protocol, 679: 0})
+    executor = EybondSmgSettingsExecutor(hub=FakeHub({"unit": link}), inverter_serial="unit")
+
+    async def apply(value):
+        return await executor.dispatch("set_inverter_setting", {"setting": "backlight", "value": value})
+
+    link.registers[679] = 2
+    assert not (await apply(1))["ok"]
+    assert not link.writes
+    link.registers[679] = 0
+    assert not (await apply(0.5))["ok"]
+    assert (await apply(1))["readBack"] == 1
+    assert (await apply(1))["ok"]
+    assert link.writes == [(679, 1)]
+    link.read_only.add(679)
+    assert not (await apply(0))["ok"]
+    link.registers[184] = 11
+    assert not (await apply(0))["ok"]
+    assert link.writes == [(679, 1), (679, 0)]
 
 
 class FakeHub:
@@ -482,10 +511,10 @@ async def test_rereads_the_protocol_number_on_every_dispatch():
     assert first["settings"], "the SMG II catalogue publishes for protocol 11"
 
     # The collector is now talking to a unit on a different map.
-    link.registers[184] = 3
+    link.registers[184] = 7
 
     second = await ex.dispatch("read_inverter_settings", {})
-    assert second["protocolNumber"] == 3
+    assert second["protocolNumber"] == 7
     assert second["settings"] == {}, "an unrecognised protocol publishes nothing"
 
     write = await ex.dispatch(

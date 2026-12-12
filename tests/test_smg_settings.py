@@ -180,7 +180,7 @@ class TestCatalogue:
 
 class TestCatalogueGatedOnProtocolNumber:
     def test_unrecognised_protocol_publishes_nothing(self):
-        assert smg_settings_for(protocol_number=3, nominal_pack_voltage=24) == []
+        assert smg_settings_for(protocol_number=7, nominal_pack_voltage=24) == []
         assert smg_settings_for(protocol_number=0, nominal_pack_voltage=48) == []
 
     def test_protocol_11_at_24v_publishes_the_full_measured_catalogue(self):
