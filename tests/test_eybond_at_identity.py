@@ -141,10 +141,7 @@ class TestDispatch:
         assert resolve_map(identity) is SMG_II_PROTOCOL_11
 
     def test_refuses_an_unrecognised_protocol_number(self):
-        # Protocols 3, 5 and 6 are documented publicly but no device has
-        # reported them, so they are NOT in the allowlist until measured.
-        # (4 was measured on an ANJ-11KW: see test_eybond_at_protocol_4.)
-        for protocol in (3, 5, 6, 0, 99):
+        for protocol in (0, 12, 99):
             identity = DeviceIdentity(
                 protocol_number=protocol, device_type=0x7803, serial="x", firmware=""
             )
@@ -152,9 +149,29 @@ class TestDispatch:
                 resolve_map(identity)
 
     def test_the_error_names_the_protocol_number(self):
-        identity = DeviceIdentity(protocol_number=5, device_type=0x3501, serial="x", firmware="")
-        with pytest.raises(UnknownPlatform, match="5"):
+        identity = DeviceIdentity(protocol_number=99, device_type=0x3501, serial="x", firmware="")
+        with pytest.raises(UnknownPlatform, match="99"):
             resolve_map(identity)
+
+
+    @pytest.mark.parametrize(
+        ("protocol", "expected_load", "expected_pv2"),
+        [(3, 341, 810), (5, 341, None), (6, 901, None)],
+    )
+    def test_com_a11_protocols_use_their_own_load_and_pv(self, protocol, expected_load, expected_pv2):
+        identity = DeviceIdentity(protocol_number=protocol, device_type=0x7300, serial="x", firmware="")
+        register_map = resolve_map(identity)
+        words = [0] * 192
+        for address, value in [(254, 901), (338, 2315), (340, 0xFF9C), (348, 341), (353, 430), (391, 810)]:
+            words[address - 201] = value
+        values = register_map.decode_block(201, words)
+        assert values["gridVoltageL1"] == pytest.approx(231.5)
+        assert values["gridPower"] == -100
+        assert values["loadPower"] == expected_load
+        assert values["pv1Power"] == 430
+        assert values.get("pv2Power") == expected_pv2
+        assert register_map.topology_register == 600
+        assert all(not start <= 339 < start + count for start, count in register_map.read_plan())
 
 
 class TestDecoding:

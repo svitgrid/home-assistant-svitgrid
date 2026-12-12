@@ -236,7 +236,7 @@ class TestEndToEnd:
 
     async def test_refuses_a_device_reporting_an_unmeasured_protocol(self):
         registers = dict(CAPTURED_REGISTERS)
-        registers[184] = 5  # a protocol we have never captured
+        registers[184] = 7  # an unsupported protocol
         inverter = FakeAnenji(registers)
         link = await connected_link(inverter)
         try:
@@ -244,6 +244,27 @@ class TestEndToEnd:
                 await EybondAtReader(link.sessions[0]).read()
             # And it cost exactly one identity pass, no telemetry.
             assert not any(201 <= a <= 229 for a, _ in inverter.requests)
+        finally:
+            await inverter.close()
+            await link.stop()
+
+    @pytest.mark.parametrize(
+        ("protocol", "load", "pv2"),
+        [(3, 341, 810), (5, 341, None), (6, 901, None)],
+    )
+    async def test_com_a11_protocols_read_through_the_collector(self, protocol, load, pv2):
+        registers = {**CAPTURED_REGISTERS, 184: protocol, 254: 901, 277: 532,
+                     338: 2315, 340: 0xFF9C, 348: 341, 353: 430, 391: 810}
+        inverter = FakeAnenji(registers)
+        link = await connected_link(inverter)
+        try:
+            reading = await EybondAtReader(link.sessions[0]).read()
+            assert reading.complete is True
+            assert reading.identity.protocol_number == protocol
+            assert reading.values["gridPower"] == -100
+            assert reading.values["loadPower"] == load
+            assert reading.values.get("pv2Power") == pv2
+            assert all(not start <= 339 < start + count for start, count in inverter.requests)
         finally:
             await inverter.close()
             await link.stop()

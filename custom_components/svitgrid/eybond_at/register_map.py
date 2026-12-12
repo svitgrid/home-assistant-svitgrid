@@ -110,6 +110,7 @@ class RegisterMap:
     # Where this protocol version keeps the output mode. Protocol 11 uses 300;
     # protocols 3-6 document it at 600, so it is per-map rather than a constant.
     topology_register: int | None = None
+    max_register_gap: int = MAX_BLOCK_GAP
 
     def decode_block(self, base_address: int, words: list[int]) -> dict[str, float]:
         """Decode the fields this block covers. Others are simply absent.
@@ -141,7 +142,7 @@ class RegisterMap:
         plan: list[tuple[int, int]] = []
         start = previous = addresses[0]
         for address in addresses[1:]:
-            too_far = address - previous > max_gap
+            too_far = address - previous > min(max_gap, self.max_register_gap)
             too_big = address - start + 1 > max_count
             if too_far or too_big:
                 plan.append((start, previous - start + 1))
@@ -244,9 +245,63 @@ SMG_II_PROTOCOL_4 = RegisterMap(
     ),
 )
 
-# Only protocol numbers measured on real hardware belong here.
+# Com A11 (Modbus_RTU Communication Description, 2024-11).
+_COM_A11_COMMON = (
+    FieldSpec("runningState", 201),
+    FieldSpec("gridFrequency", 203, 0.01, signed=True, unit="Hz"),
+    FieldSpec("inverterTemperature", 231, signed=True, unit="°C"),
+    FieldSpec("batteryVoltage", 277, 0.1, signed=True, unit="V"),
+    FieldSpec("batteryCurrent", 278, 0.1, signed=True, unit="A"),
+    FieldSpec("batteryPower", 279, signed=True, unit="W"),
+    FieldSpec("batterySoc", 280, unit="%"),
+    FieldSpec("gridVoltageL1", 338, 0.1, signed=True, unit="V"),
+    FieldSpec("gridPower", 340, signed=True, unit="W"),
+    FieldSpec("loadVoltageL1", 346, 0.1, signed=True, unit="V"),
+    FieldSpec("pv1Voltage", 351, 0.1, signed=True, unit="V"),
+    FieldSpec("pv1Current", 352, 0.1, signed=True, unit="A"),
+    FieldSpec("pv1Power", 353, signed=True, unit="W"),
+)
+_COM_A11_LOAD_L1 = FieldSpec("loadPower", 348, signed=True, unit="W")
+
+# Register 339 has no applicability, so separate mains voltage and power.
+SMG_II_PROTOCOL_3 = RegisterMap(
+    name="SMG II, protocol 3",
+    protocol_numbers=(3,),
+    topology_register=600,
+    max_register_gap=1,
+    fields=(
+        *_COM_A11_COMMON,
+        _COM_A11_LOAD_L1,
+        FieldSpec("pv2Voltage", 389, 0.1, signed=True, unit="V"),
+        FieldSpec("pv2Current", 390, 0.1, signed=True, unit="A"),
+        FieldSpec("pv2Power", 391, signed=True, unit="W"),
+    ),
+)
+
+SMG_II_PROTOCOL_5 = RegisterMap(
+    name="SMG II, protocol 5",
+    protocol_numbers=(5,),
+    topology_register=600,
+    max_register_gap=1,
+    fields=(*_COM_A11_COMMON, _COM_A11_LOAD_L1),
+)
+
+SMG_II_PROTOCOL_6 = RegisterMap(
+    name="SMG II, protocol 6",
+    protocol_numbers=(6,),
+    topology_register=600,
+    max_register_gap=1,
+    fields=(*_COM_A11_COMMON, FieldSpec("loadPower", 254, signed=True, unit="W")),
+)
+
 PLATFORMS: dict[int, RegisterMap] = {
     protocol: register_map
-    for register_map in (SMG_II_PROTOCOL_11, SMG_II_PROTOCOL_4)
+    for register_map in (
+        SMG_II_PROTOCOL_11,
+        SMG_II_PROTOCOL_3,
+        SMG_II_PROTOCOL_4,
+        SMG_II_PROTOCOL_5,
+        SMG_II_PROTOCOL_6,
+    )
     for protocol in register_map.protocol_numbers
 }

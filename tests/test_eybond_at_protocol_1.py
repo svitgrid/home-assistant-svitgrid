@@ -64,7 +64,7 @@ def test_protocols_1_2_and_11_select_the_same_map():
 def test_unmeasured_protocols_are_still_refused():
     # Widening to 1 must not widen to everything: the 8/11 kW map for
     # protocols 3-6 was refuted against this very frame.
-    for protocol in (0, 3, 6, 12):
+    for protocol in (0, 7, 12):
         assert protocol not in PLATFORMS
 
 

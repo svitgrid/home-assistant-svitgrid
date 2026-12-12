@@ -22,7 +22,6 @@ from custom_components.svitgrid.eybond_at.identity import (
     REG_PROTOCOL,
     REG_SERIAL,
     DeviceIdentity,
-    UnknownPlatform,
     identify,
     resolve_map,
 )
@@ -127,10 +126,22 @@ def test_every_field_is_identified_until_a_live_frame_confirms_it():
     assert all(spec.confidence is Confidence.IDENTIFIED for spec in PLATFORMS[4].fields)
 
 
-def test_protocols_3_5_and_6_are_still_refused():
-    for protocol in (3, 5, 6):
-        with pytest.raises(UnknownPlatform):
-            resolve_map(_identity(protocol))
+@pytest.mark.parametrize(
+    ("protocol", "expected_load", "expected_pv"),
+    [(3, 341, 2219), (5, 341, 1304), (6, 901, 1304)],
+)
+async def test_com_a11_protocol_publishes_a_first_reading(protocol, expected_load, expected_pv):
+    link = Protocol4Link()
+    link.registers.update({REG_PROTOCOL: protocol, 254: 901, 348: 341})
+    store = MemoryStore()
+    payload = await poll_once(reader=EybondAtReader(link), store=store, inverter_id="inv-1")
+
+    assert store.appended == [payload]
+    assert payload["gridPower"] == -250
+    assert payload["loadPower"] == expected_load
+    assert payload["batterySoc"] == 77
+    assert payload["pvPower"] == expected_pv
+    assert all(not start <= 339 < start + count for start, count in link.reads)
 
 
 async def test_identify_reads_the_output_mode_from_600():
