@@ -265,7 +265,7 @@ class SmgSettingsExecutor(BaseExecutor):
     async def read(self) -> SmgReadResult:
         """Every catalogued setting, in display units, plus which derived
         bounds the device has just contradicted."""
-        raw = await self._read_raw()
+        raw = await self._read_raw(include_display=True)
         values: dict[str, float | int] = {}
         for s in self.settings:
             if s.address in raw:
@@ -276,7 +276,7 @@ class SmgSettingsExecutor(BaseExecutor):
         """Every catalogued setting, in display units, keyed by setting name."""
         return (await self.read()).values
 
-    async def _read_raw(self) -> dict[int, int]:
+    async def _read_raw(self, *, include_display: bool = False) -> dict[int, int]:
         """Raw register values, read in contiguous blocks.
 
         One request is in flight at a time on this transport and there is no
@@ -285,9 +285,18 @@ class SmgSettingsExecutor(BaseExecutor):
         """
         if not self.settings:
             return {}
-        addresses = sorted({s.address for s in self.settings})
-
+        display = sorted(s.address for s in self.settings if s.key in ("backlight", "autoReturn"))
+        addresses = sorted({s.address for s in self.settings} - set(display))
         values: dict[int, int] = {}
+        if include_display and display:
+            try:
+                words = await self._link.read_registers(display[0], len(display), timeout_s=self._timeout_s)
+                values.update(zip(display, words, strict=False))
+            except (TransactionFailed, TimeoutError):
+                if not addresses:
+                    raise
+        if not addresses:
+            return values
         start = previous = addresses[0]
         for address in [*addresses[1:], -1]:
             break_here = (

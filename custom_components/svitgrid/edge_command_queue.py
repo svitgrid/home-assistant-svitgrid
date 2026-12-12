@@ -26,6 +26,7 @@ import contextlib
 import json
 import logging
 import sqlite3
+import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -52,6 +53,7 @@ _JOURNAL_STATUS = {"success": "executed", "failed": "failed", "expired": "expire
 
 # Tracks db_paths whose schema has already been created in this process.
 _INITIALIZED: set[str] = set()
+_INIT_LOCK = threading.Lock()
 
 
 def _utcnow() -> datetime:
@@ -65,11 +67,19 @@ def _iso(dt: datetime) -> str:
 def _connect(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, timeout=30)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    if db_path not in _INITIALIZED:
-        _create_schema(conn)
-        _INITIALIZED.add(db_path)
+    try:
+        # The first board poll and command can race to enable WAL. SQLite
+        # persists the journal mode, so only the first connection sets it.
+        if db_path not in _INITIALIZED:
+            with _INIT_LOCK:
+                if db_path not in _INITIALIZED:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    _create_schema(conn)
+                    _INITIALIZED.add(db_path)
+        conn.execute("PRAGMA synchronous=NORMAL")
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 

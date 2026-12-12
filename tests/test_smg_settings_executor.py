@@ -251,6 +251,23 @@ async def test_readall_reports_every_catalogued_setting_in_display_units():
     assert settings["outputFrequency"] == pytest.approx(50.0, abs=0.001)
 
 
+async def test_missing_lcd_does_not_block_existing_protocol_11_settings():
+    class NoDisplay(FakeLink):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            if address <= 306 and address + count > 305:
+                raise TimeoutError("no display")
+            return await super().read_registers(address, count, timeout_s)
+
+    link = NoDisplay(bench_registers())
+    ex = make_executor(link=link, protocol_number=11, pack_voltage=24)
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert "backlight" not in settings and "autoReturn" not in settings
+    assert settings["buzzerMode"] == 3
+    assert settings["maxChargeVoltage"] == pytest.approx(28.2)
+    result = await ex.dispatch("set_inverter_setting", {"setting": "buzzerMode", "value": 2})
+    assert result["ok"] and link.writes == [(303, 2)]
+
+
 async def test_reads_in_blocks_rather_than_one_register_at_a_time():
     # One request is in flight at a time on this transport and there is no
     # transaction id, so each round trip costs a full turnaround. Eighteen

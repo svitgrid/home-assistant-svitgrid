@@ -141,6 +141,28 @@
   },
   "packIndependent": [
     {
+      "key": "backlight",
+      "address": 305,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "risk": "routine",
+      "boundsDerived": false
+    },
+    {
+      "key": "autoReturn",
+      "address": 306,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "risk": "routine",
+      "boundsDerived": false
+    },
+    {
       "key": "maxChargeCurrent",
       "address": 332,
       "scale": 0.1,

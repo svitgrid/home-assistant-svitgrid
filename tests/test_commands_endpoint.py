@@ -12,6 +12,7 @@ Written BEFORE implementation (RED phase). Tests cover:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -702,15 +703,18 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("socket_enabled")
-@pytest.mark.parametrize("protocol", [1, 2, 3, 4, 5, 6])
+@pytest.mark.parametrize("protocol", [1, 2, 3, 4, 5, 6, 11])
 @pytest.mark.parametrize(("setting", "address"), [("backlight", 679), ("autoReturn", 680)])
 async def test_signed_display_reaches_eybond_once(hass, protocol, setting, address):
     from custom_components.svitgrid.executors.smg_settings_executor import EybondSmgSettingsExecutor
     from tests.test_eybond_at_end_to_end import (
-        CAPTURED_REGISTERS, FakeAnenji, connected_link, wait_for,
+        CAPTURED_REGISTERS,
+        FakeAnenji,
+        connected_link,
+        wait_for,
     )
 
-    if protocol in (1, 2):
+    if protocol in (1, 2, 11):
         address = {"backlight": 305, "autoReturn": 306}[setting]
     inverter = FakeAnenji({**CAPTURED_REGISTERS, 184: protocol, address: 0})
     hub = await connected_link(inverter)
@@ -742,6 +746,61 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
     finally:
         await inverter.close()
         await hub.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["backlight", "autoReturn"])
+async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, setting):
+    from custom_components.svitgrid.edge_command_queue import EdgeCommandQueue
+    from custom_components.svitgrid.executors.edge_box import EdgeBoxExecutor
+
+    private_key = _trusted_key(hass)
+    body = _app_set_inverter_setting_body(private_key, "admin-key-1", setting=setting, value=1)
+    board = body["signedEventData"]["deviceId"]
+    queue = EdgeCommandQueue(str(tmp_path / "display.db"), None)
+
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            assert device_id == board
+            return {"version": "2.194.0"}
+
+    executor = EdgeBoxExecutor(queue, board, INVERTER_ID, ack_timeout_s=5, store=Store())
+    _install_executor(hass, INVERTER_ID, executor)
+    view = SvitgridCommandsView()
+
+    async def post():
+        return await view.post(_FakeRequest(hass, island_key_header=ISLAND_KEY, body=body))
+
+    async def board_ack():
+        # Poll the real queue. Only the physical board reply is simulated.
+        for _ in range(300):
+            row = await queue.async_next_pending(board)
+            if row is not None:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            pytest.fail("The board never received the display command")
+        assert row["command"] == "set_inverter_setting"
+        assert row["inverter_id"] == INVERTER_ID
+        assert row["payload"] == body["payload"]
+        assert row["signing"]["signedEventData"] == body["signedEventData"]
+        assert row["signing"]["signature"] == body["signature"]
+        await queue.async_ack(
+            row["id"], success=True, result={"ok": True, "readBack": 1},
+            rejected=False, reason=None,
+        )
+        return row["id"]
+
+    async with asyncio.timeout(8):
+        async with asyncio.TaskGroup() as group:
+            posted = group.create_task(post())
+            queued = group.create_task(board_ack())
+    response = posted.result()
+    assert response.status == 200, response.body
+    result = json.loads(response.body)["result"]
+    assert result == {"commandId": queued.result(), "ok": True, "readBack": 1}
+    assert json.loads((await post()).body)["deduped"]
+    assert await queue.async_pending_count(board) == 0
 
 
 @pytest.mark.asyncio

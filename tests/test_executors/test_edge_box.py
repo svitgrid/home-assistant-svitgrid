@@ -184,3 +184,21 @@ async def test_unsigned_read_command_is_allowed(tmp_path):
 
     assert result == {"settings": {}, "commandId": row["id"]}
     assert row["signing"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["backlight", "autoReturn"])
+@pytest.mark.parametrize("version", [None, "unknown", "2.193.0", "2.193.99"])
+async def test_lcd_rejects_unsupported_board_before_enqueue(tmp_path, setting, version):
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            assert device_id == "EC-1"
+            return {"version": version}
+
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(queue, "EC-1", "inv-1", ack_timeout_s=0.05, store=Store())
+    with pytest.raises(NotImplementedError, match="unsupported_lcd_firmware"):
+        await executor.dispatch(
+            "set_inverter_setting", {"setting": setting, "value": 1}, signing=SIGNING
+        )
+    assert await queue.async_pending_count("EC-1") == 0

@@ -338,11 +338,12 @@ def smg_settings_for(*, protocol_number: int, nominal_pack_voltage: int) -> list
     A pack voltage with no bounds table still gets every pack-independent
     setting, because those are correct regardless of what the battery is.
     """
+    classic_display = [
+        SmgSetting("backlight", 305, 1, "", 0, 0, 1),
+        SmgSetting("autoReturn", 306, 1, "", 0, 0, 1),
+    ]
     if protocol_number in (1, 2):
-        return [
-            SmgSetting("backlight", 305, 1, "", 0, 0, 1),
-            SmgSetting("autoReturn", 306, 1, "", 0, 0, 1),
-        ]
+        return classic_display
     # Com A11 lists only 0 (timed off) and 1 (always on) for register 679.
     if protocol_number in (3, 4, 5, 6):
         return [
@@ -352,7 +353,7 @@ def smg_settings_for(*, protocol_number: int, nominal_pack_voltage: int) -> list
     if protocol_number != smg_ii_protocol_number:
         return []
     pack_dependent = _pack_dependent_for(nominal_pack_voltage)
-    return [*_PACK_INDEPENDENT, *pack_dependent]
+    return [*classic_display, *_PACK_INDEPENDENT, *pack_dependent]
 
 
 @dataclass(frozen=True)

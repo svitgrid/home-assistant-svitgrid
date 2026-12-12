@@ -11,10 +11,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ..bms_roster import parse_semver
 from .base import BaseExecutor
 
 if TYPE_CHECKING:
     from ..edge_command_queue import EdgeCommandQueue
+    from ..reading_store import ReadingStore
+
+# Keep in sync with the API when the first LCD firmware is assigned.
+SMG_DISPLAY_MIN_S3 = (2, 194, 0)
 
 # The commands the box refuses without a phone signature
 # (`command_requires_signature`, firmware `command_auth.c`), vendored from the
@@ -74,7 +79,9 @@ class EdgeBoxExecutor(BaseExecutor):
         inverter_id: str,
         *,
         ack_timeout_s: float = 90,
+        store: ReadingStore | None = None,
     ) -> None:
+        self._store = store
         self._queue = queue
         self._device_id = device_id
         self._inverter_id = inverter_id
@@ -102,6 +109,16 @@ class EdgeBoxExecutor(BaseExecutor):
         """
         if signing is None and command_name in EDGE_SIGNED_COMMANDS:
             raise PermissionError("unsigned_write")
+        if command_name == "set_inverter_setting" and payload.get("setting") in (
+            "backlight", "autoReturn"
+        ):
+            state = (
+                await self._store.get_edge_box_state(self._device_id)
+                if self._store is not None else None
+            )
+            version = parse_semver(state.get("version")) if isinstance(state, dict) else None
+            if version is None or version < SMG_DISPLAY_MIN_S3:
+                raise NotImplementedError("unsupported_lcd_firmware")
         command_id = await self._queue.async_enqueue(
             self._device_id,
             command_name,
