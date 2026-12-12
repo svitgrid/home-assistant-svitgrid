@@ -110,7 +110,7 @@ class EdgeBoxExecutor(BaseExecutor):
         if signing is None and command_name in EDGE_SIGNED_COMMANDS:
             raise PermissionError("unsigned_write")
         if command_name == "set_inverter_setting" and payload.get("setting") in (
-            "backlight", "autoReturn"
+            "backlight", "autoReturn", "buzzerModeA11"
         ):
             state = (
                 await self._store.get_edge_box_state(self._device_id)

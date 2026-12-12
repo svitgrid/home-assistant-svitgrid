@@ -76,6 +76,10 @@ class VerifiedWrite:
     refusal: str | None = None
 
 
+_PANEL_MODES = {"backlight", "autoReturn", "buzzerModeA11"}
+_PANEL_MAX = {305: 1, 306: 1, 678: 3, 679: 1, 680: 1}
+
+
 async def write_register_verified(
     link: RegisterLink, *, address: int, value: int, timeout_s: float = 5.0,
     reconcile_lost_reply: bool = False,
@@ -105,7 +109,7 @@ async def write_register_verified(
     # cheap.
     try:
         current = await link.read_registers(address, 1, timeout_s=timeout_s)
-        if address in (305, 306, 679, 680) and (len(current) != 1 or current[0] not in (0, 1)):
+        if address in _PANEL_MAX and (len(current) != 1 or current[0] not in range(_PANEL_MAX[address] + 1)):
             return VerifiedWrite(
                 ok=False, skipped=False, written=value, read_back=None,
                 message="invalid LCD mode",
@@ -119,7 +123,7 @@ async def write_register_verified(
                 message=f"register {address} already holds {value}",
             )
     except TransactionFailed:
-        if address in (305, 306, 679, 680):
+        if address in _PANEL_MAX:
             raise
         # Could not pre-read. Fall through and attempt the write anyway: the
         # read-back below is what decides the outcome.
@@ -337,10 +341,10 @@ class SmgSettingsExecutor(BaseExecutor):
                 message=f'unknown setting "{key}"',
             )
 
-        if key in ("backlight", "autoReturn") and (type(display_value) not in (int, float) or display_value not in (0, 1)):
+        if key in _PANEL_MODES and (type(display_value) not in (int, float) or display_value not in range(setting.raw_max + 1)):
             return VerifiedWrite(
                 ok=False, skipped=False, written=0, read_back=None,
-                message="LCD mode requires 0 or 1.",
+                message=f"Expected a mode from 0 to {setting.raw_max}.",
             )
         raw = setting.to_raw(float(display_value))
         if not setting.contains(raw):
@@ -356,7 +360,7 @@ class SmgSettingsExecutor(BaseExecutor):
                 ),
             )
 
-        if key in ("backlight", "autoReturn"):
+        if key in _PANEL_MODES:
             return await write_register_verified(
                 self._link, address=setting.address, value=raw,
                 timeout_s=self._timeout_s, reconcile_lost_reply=True,
