@@ -12,11 +12,9 @@ which would make an idle inverter draw 238 A. On protocol 11 it is AC
 voltage, and reads 228.4 V. Neither source is wrong; they describe different
 versions of the same product line.
 
-Protocol 4 (the 8/11 kW units) turned out to use that 3-6 table: see
-`SMG_II_PROTOCOL_4` below.
-
-So: only protocol numbers we have measured appear here, and an unrecognised
-one publishes nothing rather than being decoded on a guess.
+Protocol 4 (the 8/11 kW units) uses that table. The Anenji expert verified
+the Com A11 map on hardware. Protocols 3, 5, and 6 each use the applicable
+rows from that map. An unrecognised protocol publishes no readings.
 
 ── Confidence is part of the map ─────────────────────────────────────────
 The bench unit ran from a wall socket with no battery, no panels, and no
