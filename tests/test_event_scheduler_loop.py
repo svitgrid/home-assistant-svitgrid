@@ -1055,6 +1055,37 @@ def _pi30_for(inv_id):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("number", [1, 2, 3, 4, 5, 6, 7, 11, "11", True, None])
+async def test_smg_map_limits_saved_priority_events(number):
+    from custom_components.svitgrid.harvest.event_scheduler_loop import _tick
+
+    inv = {"modelId": "anenji_anj_4200", "protocolId": "eybond_at"}
+    snapshot = {
+        "kind": "smg",
+        "model_id": inv["modelId"],
+        "inverter_id": "inv-1",
+        "body": {"protocolNumber": number},
+    }
+    events = FakeEventStore([_make_use_battery_event()])
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"prev": {"protocol": "smg2"}, "commandId": "c1"}
+    await _tick(
+        FakeStore([_reading_at()]),
+        events,
+        lambda _: executor,
+        "UTC",
+        _NOW_IN_WINDOW,
+        lambda _: inv,
+        settings_for=AsyncMock(return_value=snapshot),
+    )
+    if number == 11:
+        executor.dispatch.assert_awaited_once()
+        assert executor.dispatch.call_args.args[0] == "apply_priority_profile"
+    else:
+        executor.dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_edge_priority_brand_event_applies_the_profile():
     """A use_battery event on an adopted PI30 box applies battery_first until
     the window end plus the margin, once per occurrence (svitgrid#1254)."""

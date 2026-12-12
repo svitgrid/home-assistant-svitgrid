@@ -2084,6 +2084,57 @@ async def test_island_status_advertises_each_edge_inverters_writes(hass: HomeAss
     }
 
 
+async def test_smg_map_limits_island_modes_per_inverter(hass, tmp_path):
+    from custom_components.svitgrid.edge_command_queue import EdgeCommandQueue
+    from custom_components.svitgrid.settings_sync import store_edge_settings_snapshot
+
+    admin = _Admin()
+    await _keystore(hass, admin)
+    entry = _ha_entry(hass, "inv-ha")
+    _entry_state(hass, entry, queue=EdgeCommandQueue(str(tmp_path / "q.db"), None))
+    models = {"i-4": "anenji_anj_4200", "i-11": "anenji_anj_4200", "i-6": "anenji_anj_11kw"}
+    await _adopt(
+        hass,
+        admin,
+        "EC-1",
+        *[
+            _inv(key, modelId=model, transport=None, protocolId="eybond_at")
+            for key, model in models.items()
+        ],
+    )
+
+    for key, model in models.items():
+        await store_edge_settings_snapshot(
+            hass,
+            {
+                "kind": "smg",
+                "inverter_id": key,
+                "model_id": model,
+                "body": {"protocolNumber": int(key.split("-")[1])},
+            },
+        )
+    advert = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
+    for key in models:
+        modes = advert[key]["modes"]
+        assert ("use_battery" in modes) == (key == "i-11")
+        assert ("battery_charge" in modes) == (key == "i-11")
+        assert "lower_consumption" in modes
+
+    # The same box can replace an inverter without changing the picker ID.
+    await store_edge_settings_snapshot(
+        hass,
+        {
+            "kind": "smg",
+            "inverter_id": "i-11",
+            "model_id": models["i-11"],
+            "body": {"protocolNumber": 3},
+        },
+    )
+    refreshed = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
+    assert "use_battery" not in refreshed["i-11"]["modes"]
+    assert "battery_charge" not in refreshed["i-11"]["modes"]
+
+
 async def test_island_status_advert_stays_inside_the_vocabulary(hass: HomeAssistant, tmp_path):
     """Every host, action and mode the advert names is in the vocabulary the
     app is built against, and within what that brand kind may advertise."""

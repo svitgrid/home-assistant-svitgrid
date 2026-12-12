@@ -997,6 +997,31 @@ _RULE_READING = {"batterySoc": 50, "pvPower": 0, "loadPower": 200, "timestamp": 
 _SIX_HOURS_S = 6 * 3600
 
 
+def test_smg_map_limits_rule_actions_for_each_smartess_model():
+    state = {"status": "pending_condition", "conditionMetSince": _ago(1)}
+    for model in ("anenji_anj_4200", "anenji_anj_5kw", "anenji_anj_6200", "anenji_anj_11kw"):
+        inv = {"modelId": model, "protocolId": "eybond_at"}
+        for number in (1, 2, 3, 4, 5, 6, 7, 11, None):
+            settings = (
+                None
+                if number is None
+                else {"kind": "smg", "model_id": model, "body": {"protocolNumber": number}}
+            )
+            result = evaluate_event(
+                _priority_rule(state),
+                _RULE_READING,
+                state,
+                _NOW,
+                TZ,
+                inverter=inv,
+                settings=settings,
+            )
+            if number in (11, None):
+                assert result.commands[0][0] == "apply_priority_profile"
+            else:
+                assert result.commands == []
+
+
 def test_an_always_rule_applies_for_at_most_six_hours():
     state = {"status": "pending_condition", "conditionMetSince": _ago(1)}
     decision = evaluate_event(_priority_rule(state), _RULE_READING, state, _NOW, TZ, inverter=_PI30)

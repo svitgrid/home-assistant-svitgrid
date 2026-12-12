@@ -1431,7 +1431,7 @@ def evaluate_event(
         model_id = inverter.get("modelId")
     decision = None
     if inverter is not None and _cloud_skip_reason(event) is None:
-        kind = brand_kind(inverter)
+        kind = brand_kind(inverter, settings)
         protocol = priority_profile_protocol(
             inverter.get("modelId"), inverter.get("transport"), inverter.get("protocolId")
         )
