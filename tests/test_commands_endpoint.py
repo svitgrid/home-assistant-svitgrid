@@ -703,13 +703,14 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("socket_enabled")
 @pytest.mark.parametrize("protocol", [3, 4, 5, 6])
-async def test_signed_backlight_reaches_eybond_once(hass, protocol):
+@pytest.mark.parametrize(("setting", "address"), [("backlight", 679), ("autoReturn", 680)])
+async def test_signed_display_reaches_eybond_once(hass, protocol, setting, address):
     from custom_components.svitgrid.executors.smg_settings_executor import EybondSmgSettingsExecutor
     from tests.test_eybond_at_end_to_end import (
         CAPTURED_REGISTERS, FakeAnenji, connected_link, wait_for,
     )
 
-    inverter = FakeAnenji({**CAPTURED_REGISTERS, 184: protocol, 679: 0})
+    inverter = FakeAnenji({**CAPTURED_REGISTERS, 184: protocol, address: 0})
     hub = await connected_link(inverter)
     try:
         serial = "99432604107106"
@@ -718,7 +719,7 @@ async def test_signed_backlight_reaches_eybond_once(hass, protocol):
         executor = EybondSmgSettingsExecutor(hub=hub, inverter_serial=serial)
         _install_executor(hass, INVERTER_ID, executor)
         # Native HA receives the signed command and payload from IslandCommandSender.
-        payload = {"inverterId": INVERTER_ID, "setting": "backlight", "value": 1, "nominalPackVoltage": 48}
+        payload = {"inverterId": INVERTER_ID, "setting": setting, "value": 1, "nominalPackVoltage": 48}
         body = _make_signed_body(
             private_key, "admin-key-1", "set_inverter_setting", payload,
             command_id=str(uuid.uuid4()),
@@ -735,7 +736,7 @@ async def test_signed_backlight_reaches_eybond_once(hass, protocol):
                 assert reply["result"]["ok"] and reply["result"]["readBack"] == 1
             else:
                 assert reply["deduped"]
-        assert inverter.writes == [(679, 1)]
+        assert inverter.writes == [(address, 1)]
     finally:
         await inverter.close()
         await hub.stop()
