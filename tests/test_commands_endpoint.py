@@ -701,6 +701,47 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("socket_enabled")
+@pytest.mark.parametrize("protocol", [3, 4, 5, 6])
+async def test_signed_backlight_reaches_eybond_once(hass, protocol):
+    from custom_components.svitgrid.executors.smg_settings_executor import EybondSmgSettingsExecutor
+    from tests.test_eybond_at_end_to_end import (
+        CAPTURED_REGISTERS, FakeAnenji, connected_link, wait_for,
+    )
+
+    inverter = FakeAnenji({**CAPTURED_REGISTERS, 184: protocol, 679: 0})
+    hub = await connected_link(inverter)
+    try:
+        serial = "99432604107106"
+        assert await wait_for(lambda: hub.session_for(serial) is not None)
+        private_key = _trusted_key(hass)
+        executor = EybondSmgSettingsExecutor(hub=hub, inverter_serial=serial)
+        _install_executor(hass, INVERTER_ID, executor)
+        # Native HA receives the signed command and payload from IslandCommandSender.
+        payload = {"inverterId": INVERTER_ID, "setting": "backlight", "value": 1, "nominalPackVoltage": 48}
+        body = _make_signed_body(
+            private_key, "admin-key-1", "set_inverter_setting", payload,
+            command_id=str(uuid.uuid4()),
+        )
+        event = body["signedEventData"]
+        event.update(nonce=str(uuid.uuid4()), ts=int(time.time() * 1000))
+        body["signature"] = sign_payload(event, private_key)
+        view = SvitgridCommandsView()
+        for attempt in range(2):
+            response = await view.post(_FakeRequest(hass, island_key_header=ISLAND_KEY, body=body))
+            assert response.status == 200, response.body
+            reply = json.loads(response.body)
+            if attempt == 0:
+                assert reply["result"]["ok"] and reply["result"]["readBack"] == 1
+            else:
+                assert reply["deduped"]
+        assert inverter.writes == [(679, 1)]
+    finally:
+        await inverter.close()
+        await hub.stop()
+
+
+@pytest.mark.asyncio
 async def test_app_anenji_body_keeps_its_unsigned_pack_voltage_hint(hass):
     private_key = _trusted_key(hass)
     executor = _RelayingExecutor()
