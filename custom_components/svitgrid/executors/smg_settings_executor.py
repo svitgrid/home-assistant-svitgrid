@@ -105,7 +105,7 @@ async def write_register_verified(
     # cheap.
     try:
         current = await link.read_registers(address, 1, timeout_s=timeout_s)
-        if address in (679, 680) and (len(current) != 1 or current[0] not in (0, 1)):
+        if address in (305, 306, 679, 680) and (len(current) != 1 or current[0] not in (0, 1)):
             return VerifiedWrite(
                 ok=False, skipped=False, written=value, read_back=None,
                 message="invalid LCD mode",
@@ -119,7 +119,7 @@ async def write_register_verified(
                 message=f"register {address} already holds {value}",
             )
     except TransactionFailed:
-        if address in (679, 680):
+        if address in (305, 306, 679, 680):
             raise
         # Could not pre-read. Fall through and attempt the write anyway: the
         # read-back below is what decides the outcome.

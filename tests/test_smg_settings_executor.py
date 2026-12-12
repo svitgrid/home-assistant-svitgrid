@@ -564,8 +564,8 @@ async def test_the_read_carries_the_raw_sync_spans():
     assert result["settings"]["buzzerMode"] == 3, "the catalogue values are still answered"
 
 
-async def test_a_protocol_with_no_catalogue_still_carries_its_spans():
-    session = FakeLink({**_collector_registers(), 184: 1})
+async def test_protocol_one_carries_lcd_modes_and_full_spans():
+    session = FakeLink({**_collector_registers(), 184: 1, 305: 1, 306: 0})
     ex = EybondSmgSettingsExecutor(
         hub=FakeHub({"99432604107106": session}), inverter_serial="99432604107106"
     )
@@ -573,7 +573,7 @@ async def test_a_protocol_with_no_catalogue_still_carries_its_spans():
     result = await ex.dispatch("read_inverter_settings", {})
 
     assert result["protocolNumber"] == 1
-    assert result["settings"] == {}
+    assert result["settings"] == {"backlight": 1, "autoReturn": 0}
     assert [b["startRegister"] for b in result["blocks"]][:2] == [303, 313]
 
 

@@ -702,7 +702,7 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("socket_enabled")
-@pytest.mark.parametrize("protocol", [3, 4, 5, 6])
+@pytest.mark.parametrize("protocol", [1, 2, 3, 4, 5, 6])
 @pytest.mark.parametrize(("setting", "address"), [("backlight", 679), ("autoReturn", 680)])
 async def test_signed_display_reaches_eybond_once(hass, protocol, setting, address):
     from custom_components.svitgrid.executors.smg_settings_executor import EybondSmgSettingsExecutor
@@ -710,6 +710,8 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         CAPTURED_REGISTERS, FakeAnenji, connected_link, wait_for,
     )
 
+    if protocol in (1, 2):
+        address = {"backlight": 305, "autoReturn": 306}[setting]
     inverter = FakeAnenji({**CAPTURED_REGISTERS, 184: protocol, address: 0})
     hub = await connected_link(inverter)
     try:
