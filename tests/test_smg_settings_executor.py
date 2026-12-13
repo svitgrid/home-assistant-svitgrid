@@ -252,10 +252,23 @@ async def test_readall_reports_every_catalogued_setting_in_display_units():
 
 
 @pytest.mark.parametrize("protocol", [3, 4, 5, 6])
+async def test_missing_saving_keeps_display(protocol):
+    class NoDisplay(FakeLink):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            if address <= 681 and address + count > 681:
+                raise TimeoutError("no display")
+            return await super().read_registers(address, count, timeout_s)
+
+    ex = make_executor(link=NoDisplay({678: 2, 679: 1, 680: 0}), protocol_number=protocol, pack_voltage=48)
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert settings == {"buzzerModeA11": 2, "backlight": 1, "autoReturn": 0}
+
+
+@pytest.mark.parametrize("protocol", [3, 4, 5, 6])
 async def test_missing_optional_lcd_keeps_buzzer(protocol):
     class NoDisplay(FakeLink):
         async def read_registers(self, address, count, timeout_s=5.0):
-            if address <= 680 and address + count > 679:
+            if address <= 681 and address + count > 679:
                 raise TimeoutError("no display")
             return await super().read_registers(address, count, timeout_s)
 
@@ -442,32 +455,33 @@ async def test_unrecognised_protocol_publishes_nothing():
 
 
 @pytest.mark.parametrize("protocol", [3, 4, 5, 6])
-async def test_com_a11_buzzer(protocol):
+@pytest.mark.parametrize("key,address,target", [("buzzerModeA11", 678, 3), ("powerSavingA11", 681, 1)])
+async def test_com_a11_panel_modes(protocol, key, address, target):
     class LostReplyLink(FakeLink):
         async def write_register(self, address, value, timeout_s=5.0):
             await super().write_register(address, value, timeout_s)
             if not self.read_only:
                 raise TimeoutError("lost reply")
 
-    link = LostReplyLink({184: protocol, 678: 0})
+    link = LostReplyLink({184: protocol, address: 0})
     executor = EybondSmgSettingsExecutor(hub=FakeHub({"unit": link}), inverter_serial="unit")
 
     async def apply(value):
-        return await executor.dispatch("set_inverter_setting", {"setting": "buzzerModeA11", "value": value})
+        return await executor.dispatch("set_inverter_setting", {"setting": key, "value": value})
 
-    link.registers[678] = 4
-    assert not (await apply(3))["ok"]
+    link.registers[address] = target + 1
+    assert not (await apply(target))["ok"]
     assert not link.writes
-    link.registers[678] = 0
+    link.registers[address] = 0
     assert not (await apply(0.5))["ok"]
-    assert (await apply(3))["readBack"] == 3
-    assert (await apply(3))["ok"]
-    assert link.writes == [(678, 3)]
-    link.read_only.add(678)
+    assert (await apply(target))["readBack"] == target
+    assert (await apply(target))["ok"]
+    assert link.writes == [(address, target)]
+    link.read_only.add(address)
     assert not (await apply(0))["ok"]
     link.registers[184] = 11
     assert not (await apply(0))["ok"]
-    assert link.writes == [(678, 3), (678, 0)]
+    assert link.writes == [(address, target), (address, 0)]
 
 
 @pytest.mark.parametrize("protocol", [3, 4, 5, 6])

@@ -76,8 +76,8 @@ class VerifiedWrite:
     refusal: str | None = None
 
 
-_PANEL_MODES = {"backlight", "autoReturn", "buzzerModeA11"}
-_PANEL_MAX = {305: 1, 306: 1, 678: 3, 679: 1, 680: 1}
+_PANEL_MODES = {"backlight", "autoReturn", "buzzerModeA11", "powerSavingA11"}
+_PANEL_MAX = {305: 1, 306: 1, 678: 3, 679: 1, 680: 1, 681: 1}
 
 
 async def write_register_verified(
@@ -290,7 +290,7 @@ class SmgSettingsExecutor(BaseExecutor):
         if not self.settings:
             return {}
         display = sorted(s.address for s in self.settings if s.key in ("backlight", "autoReturn"))
-        addresses = sorted({s.address for s in self.settings} - set(display))
+        addresses = sorted({s.address for s in self.settings} - set(display) - {681})
         values: dict[int, int] = {}
         if include_display and display:
             try:
@@ -299,6 +299,14 @@ class SmgSettingsExecutor(BaseExecutor):
             except (TransactionFailed, TimeoutError):
                 if not addresses:
                     raise
+        if include_display and any(s.address == 681 for s in self.settings):
+            try:
+                words = await self._link.read_registers(681, 1, timeout_s=self._timeout_s)
+                if len(words) == 1:
+                    values[681] = words[0]
+            except (TransactionFailed, TimeoutError):
+                # A refusal at 681 must not hide the LCD modes at 679 and 680.
+                pass
         if not addresses:
             return values
         start = previous = addresses[0]

@@ -187,7 +187,7 @@ async def test_unsigned_read_command_is_allowed(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("setting", ["backlight", "autoReturn", "buzzerModeA11"])
+@pytest.mark.parametrize("setting", ["backlight", "autoReturn", "buzzerModeA11", "powerSavingA11"])
 @pytest.mark.parametrize("version", [None, "unknown", "2.193.0", "2.193.99"])
 async def test_lcd_rejects_unsupported_board_before_enqueue(tmp_path, setting, version):
     class Store:

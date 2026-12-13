@@ -706,8 +706,8 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
 @pytest.mark.parametrize(("protocol", "setting", "address"), [
     (protocol, key, address)
     for protocol in (1, 2, 3, 4, 5, 6, 11)
-    for key, address in (("backlight", 679), ("autoReturn", 680), ("buzzerModeA11", 678))
-    if address != 678 or protocol in (3, 4, 5, 6)
+    for key, address in (("backlight", 679), ("autoReturn", 680), ("buzzerModeA11", 678), ("powerSavingA11", 681))
+    if address not in (678, 681) or protocol in (3, 4, 5, 6)
 ])
 async def test_signed_display_reaches_eybond_once(hass, protocol, setting, address):
     from custom_components.svitgrid.executors.smg_settings_executor import EybondSmgSettingsExecutor
@@ -753,7 +753,7 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("setting", ["backlight", "autoReturn", "buzzerModeA11"])
+@pytest.mark.parametrize("setting", ["backlight", "autoReturn", "buzzerModeA11", "powerSavingA11"])
 async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, setting):
     from custom_components.svitgrid.edge_command_queue import EdgeCommandQueue
     from custom_components.svitgrid.executors.edge_box import EdgeBoxExecutor

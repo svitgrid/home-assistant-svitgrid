@@ -350,6 +350,7 @@ def smg_settings_for(*, protocol_number: int, nominal_pack_voltage: int) -> list
             SmgSetting("buzzerModeA11", 678, 1, "", 0, 0, 3),
             SmgSetting("backlight", 679, 1, "", 0, 0, 1),
             SmgSetting("autoReturn", 680, 1, "", 0, 0, 1),
+            SmgSetting("powerSavingA11", 681, 1, "", 0, 0, 1),
         ]
     if protocol_number != smg_ii_protocol_number:
         return []
