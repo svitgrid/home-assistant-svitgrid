@@ -202,3 +202,44 @@ async def test_lcd_rejects_unsupported_board_before_enqueue(tmp_path, setting, v
             "set_inverter_setting", {"setting": setting, "value": 1}, signing=SIGNING
         )
     assert await queue.async_pending_count("EC-1") == 0
+
+
+@pytest.mark.parametrize("number", [1, 2, 3, 4, 5, 6, 7, "11", None])
+async def test_unsupported_smg_map_never_queues_a_signed_priority_apply(tmp_path, number):
+    queue = await _queue(tmp_path)
+
+    async def settings_for(inverter_id):
+        assert inverter_id == "inv-1"
+        return {"kind": "smg", "model_id": "anenji_anj_11kw", "body": {"protocolNumber": number}}
+
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        inverter={"modelId": "anenji_anj_11kw", "protocolId": "eybond_at"},
+        settings_for=settings_for,
+        ack_timeout_s=0.05,
+    )
+    with pytest.raises(NotImplementedError, match="unsupported_priority_profile"):
+        await executor.dispatch("apply_priority_profile", {"profile": "grid_charge"}, signing=SIGNING)
+    assert await queue.async_pending_count("EC-1") == 0
+
+
+@pytest.mark.parametrize("prev", [{"protocol": "srne"}, {}, None])
+async def test_smartess_restore_requires_a_matching_saved_driver(tmp_path, prev):
+    queue = await _queue(tmp_path)
+
+    async def settings_for(_):
+        return {"kind": "smg", "model_id": "anenji_anj_4200", "body": {"protocolNumber": 11}}
+
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        inverter={"modelId": "anenji_anj_4200", "protocolId": "eybond_at"},
+        settings_for=settings_for,
+        ack_timeout_s=0.05,
+    )
+    with pytest.raises(NotImplementedError, match="unsupported_priority_profile"):
+        await executor.dispatch("restore_priority_profile", {"prev": prev}, signing=SIGNING)
+    assert await queue.async_pending_count("EC-1") == 0

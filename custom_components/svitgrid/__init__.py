@@ -1600,7 +1600,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         for box in edge_boxes:
             for inverter_id in box.inverter_ids:
                 executors_by_inverter[inverter_id] = EdgeBoxExecutor(
-                    edge_queue, box.device_id, inverter_id, store=store
+                    edge_queue,
+                    box.device_id,
+                    inverter_id,
+                    store=store,
+                    inverter=edge_inverter([box], inverter_id),
+                    settings_for=lambda key: _edge_settings(hass, key),
                 )
         _LOGGER.info(
             "Edge queue started for %d adopted edge box(es) with %d inverter(s)",

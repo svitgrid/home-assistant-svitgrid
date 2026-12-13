@@ -12,9 +12,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ..bms_roster import parse_semver
+from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
 from .base import BaseExecutor
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from ..edge_command_queue import EdgeCommandQueue
     from ..reading_store import ReadingStore
 
@@ -80,7 +83,11 @@ class EdgeBoxExecutor(BaseExecutor):
         *,
         ack_timeout_s: float = 90,
         store: ReadingStore | None = None,
+        inverter: dict | None = None,
+        settings_for: Callable[[str], Awaitable[dict | None]] | None = None,
     ) -> None:
+        self._inverter = inverter
+        self._settings_for = settings_for
         self._store = store
         self._queue = queue
         self._device_id = device_id
@@ -109,6 +116,21 @@ class EdgeBoxExecutor(BaseExecutor):
         """
         if signing is None and command_name in EDGE_SIGNED_COMMANDS:
             raise PermissionError("unsigned_write")
+        # Cancelling an event restores the priorities without running the
+        # scheduler's capability check. Recheck the latest map before queuing.
+        if (
+            command_name in ("apply_priority_profile", "restore_priority_profile")
+            and self._inverter is not None
+            and is_smg_priority_inverter(self._inverter)
+            and self._settings_for is not None
+        ):
+            if command_name == "restore_priority_profile":
+                prev = payload.get("prev")
+                if not isinstance(prev, dict) or prev.get("protocol") != "smg2":
+                    raise NotImplementedError("unsupported_priority_profile")
+            settings = await self._settings_for(self._inverter_id)
+            if brand_kind(self._inverter, settings) != "priority":
+                raise NotImplementedError("unsupported_priority_profile")
         if command_name == "set_inverter_setting" and payload.get("setting") in (
             "backlight", "autoReturn", "buzzerModeA11", "powerSavingA11"
         ):
