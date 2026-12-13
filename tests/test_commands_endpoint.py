@@ -754,13 +754,19 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("setting", ["backlight", "autoReturn", "buzzerModeA11", "powerSavingA11"])
-async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, setting):
+@pytest.mark.parametrize("read_back", [1, 0, None], ids=["verified", "mismatch", "unavailable"])
+async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, setting, read_back):
+    from custom_components.svitgrid.edge_api import EdgeCommandAckView
     from custom_components.svitgrid.edge_command_queue import EdgeCommandQueue
     from custom_components.svitgrid.executors.edge_box import EdgeBoxExecutor
+    from tests.test_edge_api import BOX_KEY, _box, _call, _keystore, _poll
 
-    private_key = _trusted_key(hass)
+    private_key, pub_hex = generate_keypair()
     body = _app_set_inverter_setting_body(private_key, "admin-key-1", setting=setting, value=1)
     board = body["signedEventData"]["deviceId"]
+    box = _box(board, inverters={INVERTER_ID: {"modelId": "anenji_anj_11kw", "protocolId": "eybond_at"}})
+    keystore = _keystore(box, trusted={"admin-key-1": pub_hex})
+    keystore._store.data["island_key"] = ISLAND_KEY
     queue = EdgeCommandQueue(str(tmp_path / "display.db"), None)
 
     class Store:
@@ -768,42 +774,61 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
             assert device_id == board
             return {"version": "2.194.0"}
 
-    executor = EdgeBoxExecutor(queue, board, INVERTER_ID, ack_timeout_s=5, store=Store())
+    store = Store()
+    executor = EdgeBoxExecutor(queue, board, INVERTER_ID, ack_timeout_s=5, store=store)
     _install_executor(hass, INVERTER_ID, executor)
+    hass.data[DOMAIN]["keystore"] = keystore
+    hass.data[DOMAIN]["__test_entry__"].update(store=store, edge_queue=queue, true_island=True)
     view = SvitgridCommandsView()
 
-    async def post():
-        return await view.post(_FakeRequest(hass, island_key_header=ISLAND_KEY, body=body))
+    async def post(request_body):
+        return await view.post(_FakeRequest(hass, island_key_header=ISLAND_KEY, body=request_body))
+
+    unsigned = {key: body[key] for key in ("command", "payload", "commandId")}
+    assert (await post(unsigned)).status == 400
+    assert await queue.async_pending_count(board) == 0
+
+    # The S3 acknowledges the command even when the readback fails.
+    result = {
+        "ok": read_back == 1,
+        "readBack": read_back,
+        "message": None if read_back == 1 else "readback failed",
+    }
 
     async def board_ack():
-        # Poll the real queue. Only the physical board reply is simulated.
         for _ in range(300):
-            row = await queue.async_next_pending(board)
-            if row is not None:
+            poll = await _poll(hass)
+            assert poll.status == 200, poll.body
+            commands = json.loads(poll.body)["commands"]
+            if commands:
                 break
             await asyncio.sleep(0.01)
         else:
             pytest.fail("The board never received the display command")
-        assert row["command"] == "set_inverter_setting"
-        assert row["inverter_id"] == INVERTER_ID
-        assert row["payload"] == body["payload"]
-        assert row["signing"]["signedEventData"] == body["signedEventData"]
-        assert row["signing"]["signature"] == body["signature"]
-        await queue.async_ack(
-            row["id"], success=True, result={"ok": True, "readBack": 1},
-            rejected=False, reason=None,
+        [row] = commands
+        assert row["inverterId"] == INVERTER_ID
+        for key in ("command", "payload", "signedEventData", "signature", "signingKeyId"):
+            assert row[key] == body[key]
+        ack = await _call(
+            EdgeCommandAckView,
+            "post",
+            hass,
+            api_key=BOX_KEY,
+            match_info={"command_id": row["id"]},
+            body={"success": True, "result": result},
         )
+        assert ack.status == 200 and json.loads(ack.body)["success"]
         return row["id"]
 
     async with asyncio.timeout(8):
         async with asyncio.TaskGroup() as group:
-            posted = group.create_task(post())
+            posted = group.create_task(post(body))
             queued = group.create_task(board_ack())
     response = posted.result()
     assert response.status == 200, response.body
-    result = json.loads(response.body)["result"]
-    assert result == {"commandId": queued.result(), "ok": True, "readBack": 1}
-    assert json.loads((await post()).body)["deduped"]
+    assert json.loads(response.body)["result"] == {"commandId": queued.result(), **result}
+    assert json.loads((await post(body)).body)["deduped"]
+    assert json.loads((await _poll(hass)).body)["commands"] == []
     assert await queue.async_pending_count(board) == 0
 
 
