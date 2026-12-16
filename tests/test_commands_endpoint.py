@@ -772,7 +772,7 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
     class Store:
         async def get_edge_box_state(self, device_id):
             assert device_id == board
-            return {"version": "2.194.0"}
+            return {"version": "2.195.0"}
 
     store = Store()
     executor = EdgeBoxExecutor(queue, board, INVERTER_ID, ack_timeout_s=5, store=store)

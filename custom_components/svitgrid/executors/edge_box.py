@@ -22,7 +22,8 @@ if TYPE_CHECKING:
     from ..reading_store import ReadingStore
 
 # Keep in sync with the API when the first LCD firmware is assigned.
-SMG_DISPLAY_MIN_S3 = (2, 194, 0)
+# Provisional test version. The main 2.194.0 build lacks panel commands.
+SMG_DISPLAY_MIN_S3 = (2, 195, 0)
 
 # The commands the box refuses without a phone signature
 # (`command_requires_signature`, firmware `command_auth.c`), vendored from the
