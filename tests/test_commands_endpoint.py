@@ -775,7 +775,9 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
             return {"version": "2.195.0"}
 
     store = Store()
-    executor = EdgeBoxExecutor(queue, board, INVERTER_ID, ack_timeout_s=5, store=store)
+    executor = EdgeBoxExecutor(
+        queue, board, INVERTER_ID, ack_timeout_s=5, store=store, inverter=box.inverters[INVERTER_ID]
+    )
     _install_executor(hass, INVERTER_ID, executor)
     hass.data[DOMAIN]["keystore"] = keystore
     hass.data[DOMAIN]["__test_entry__"].update(store=store, edge_queue=queue, true_island=True)

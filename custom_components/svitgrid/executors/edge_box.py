@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..bms_roster import parse_semver
 from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
+from ..settings_read_plan import ANENJI_MODELS
 from .base import BaseExecutor
 
 if TYPE_CHECKING:
@@ -142,6 +143,20 @@ class EdgeBoxExecutor(BaseExecutor):
             version = parse_semver(state.get("version")) if isinstance(state, dict) else None
             if version is None or version < SMG_DISPLAY_MIN_S3:
                 raise NotImplementedError("unsupported_lcd_firmware")
+            # The queue adds the adopted inverter ID. Never redirect a signed
+            # panel command to a different inverter or a replacement board.
+            event = signing.get("signedEventData") if signing else None
+            model = self._inverter.get("modelId") if self._inverter else None
+            if (
+                not isinstance(model, str)
+                or model not in ANENJI_MODELS
+                or not self._inverter_id
+                or payload.get("inverterId") != self._inverter_id
+                or not isinstance(event, dict)
+                or event.get("inverterId") != self._inverter_id
+                or event.get("deviceId") != self._device_id
+            ):
+                raise NotImplementedError("unsupported_panel_target")
         command_id = await self._queue.async_enqueue(
             self._device_id,
             command_name,

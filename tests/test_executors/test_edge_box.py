@@ -204,6 +204,38 @@ async def test_lcd_rejects_unsupported_board_before_enqueue(tmp_path, setting, v
     assert await queue.async_pending_count("EC-1") == 0
 
 
+@pytest.mark.parametrize(
+    ("model", "requested", "signed", "board"),
+    [
+        (None, "inv-1", "inv-1", "EC-1"),
+        ("srne_anenji_12k", "inv-1", "inv-1", "EC-1"),
+        ("anenji_anj_11kw", None, "inv-1", "EC-1"),
+        ("anenji_anj_11kw", "inv-2", "inv-1", "EC-1"),
+        ("anenji_anj_11kw", "inv-1", "inv-2", "EC-1"),
+        ("anenji_anj_11kw", "inv-1", "inv-1", "EC-2"),
+    ],
+)
+async def test_panel_relay_rejects_a_missing_or_different_target(tmp_path, model, requested, signed, board):
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            return {"version": "2.195.0"}
+
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue, "EC-1", "inv-1", ack_timeout_s=0.05, store=Store(),
+        inverter={"modelId": model, "protocolId": "eybond_at"},
+    )
+    payload = {"setting": "backlight", "value": 1}
+    if requested is not None:
+        payload["inverterId"] = requested
+    event = {**payload, "inverterId": signed, "deviceId": board, "command": "set_inverter_setting"}
+    with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+        await executor.dispatch(
+            "set_inverter_setting", payload, signing={**SIGNING, "signedEventData": event}
+        )
+    assert await queue.async_pending_count("EC-1") == 0
+
+
 @pytest.mark.parametrize("number", [1, 2, 3, 4, 5, 6, 7, "11", None])
 async def test_unsupported_smg_map_never_queues_a_signed_priority_apply(tmp_path, number):
     queue = await _queue(tmp_path)
