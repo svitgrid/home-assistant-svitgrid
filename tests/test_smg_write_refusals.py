@@ -135,11 +135,7 @@ async def test_a_locally_rejected_write_reports_no_refusal_and_sends_nothing():
 
 
 @pytest.mark.parametrize("protocol", [1, 2, 3, 4, 5, 6])
-async def test_a_protocol_with_no_verified_catalogue_refuses_every_write(protocol):
-    """The add-on now reads the menus of protocols 1-6, but reading a register
-    is not knowing its bounds. Protocol 4 stays unverified; 1, 2, 3, 5 and 6
-    have no catalogue at all (svitgrid #1536). The write is refused before
-    anything reaches the device, as for an unknown key."""
+async def test_other_protocols_refuse_protocol_11_buzzer(protocol):
     link = FakeLink(bench_registers())
     executor = SmgSettingsExecutor(link=link, protocol_number=protocol, nominal_pack_voltage=24)
 
@@ -149,7 +145,7 @@ async def test_a_protocol_with_no_verified_catalogue_refuses_every_write(protoco
     assert result["refusal"] is None
     assert link.writes == []
     listed = await executor.dispatch("read_inverter_settings", {})
-    assert listed["settings"] == {}
+    assert "buzzerMode" not in listed["settings"]
 
 
 async def test_protocol_11_still_writes():

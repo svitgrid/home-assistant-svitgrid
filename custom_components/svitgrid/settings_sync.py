@@ -122,6 +122,11 @@ async def find_edge_settings_snapshot(hass, inverter_id: str) -> tuple[dict | No
     model_id = (box.inverters.get(inverter_id) or {}).get("modelId")
     if model_id is not None and settings_snapshot_kind_for(model_id) is None:
         return None, "nothing_to_configure"
+    # A box updates the cache before persistence. Use the same map for the
+    # settings view and scheduler even if the store is still catching up.
+    cached = (data.get(EDGE_SETTINGS_SNAPSHOTS) or {}).get(inverter_id)
+    if cached is not None and model_id in (None, cached.get("model_id")):
+        return cached, None
     for store in _entry_stores(hass):
         try:
             snapshot = await store.get_settings_snapshot(inverter_id)

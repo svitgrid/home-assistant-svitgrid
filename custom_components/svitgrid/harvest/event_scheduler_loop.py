@@ -73,6 +73,7 @@ from ..operations_journal import SOURCE_INVERTER, now_iso, record_safely
 from ..zigbee_devices import zigbee_signal_from_doc
 from . import priority_profile as pp
 from . import socket_actions as sa
+from .brand_commands import is_smg_priority_inverter
 from .event_evaluator import (
     BMS_TEMPERATURE_KEY,
     INGEST_GRID_PRESENT_KEY,
@@ -687,6 +688,7 @@ async def _tick(
     # 2. Live reading per inverter
     snapshot = await store.live_snapshot()
     reading_by_inverter = {r["inverterId"]: r for r in snapshot}
+    smg_settings: dict[str, dict | None] = {}
 
     bms_temperature = await _bms_temperature(enabled_events, bms_states_for, now_utc)
     zigbee = await _zigbee_signals(enabled_events, zigbee_docs_for, now_utc)
@@ -723,8 +725,14 @@ async def _tick(
         model_id = model_for(inverter_id) if model_for is not None else None
         if model_id is not None:
             brand["model_id"] = model_id
-        if inverter is not None and settings_for is not None and needs_settings(event):
-            brand["settings"] = await settings_for(inverter_id)
+        if inverter is not None and settings_for is not None:
+            if is_smg_priority_inverter(inverter):
+                # All rules for this inverter use the same map for one tick.
+                if inverter_id not in smg_settings:
+                    smg_settings[inverter_id] = await settings_for(inverter_id)
+                brand["settings"] = smg_settings[inverter_id]
+            elif needs_settings(event):
+                brand["settings"] = await settings_for(inverter_id)
         if socket_control:
             brand["socket_control"] = True
         if event.get("mode") == MAINTENANCE_MODE:

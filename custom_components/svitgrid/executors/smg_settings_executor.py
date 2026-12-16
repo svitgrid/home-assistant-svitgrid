@@ -76,8 +76,17 @@ class VerifiedWrite:
     refusal: str | None = None
 
 
+_PANEL_MODES = {"backlight", "autoReturn", "buzzerModeA11", "powerSavingA11"}
+_PANEL_MAX = {305: 1, 306: 1, 678: 3, 679: 1, 680: 1, 681: 1}
+
+
 async def write_register_verified(
-    link: RegisterLink, *, address: int, value: int, timeout_s: float = 5.0
+    link: RegisterLink,
+    *,
+    address: int,
+    value: int,
+    timeout_s: float = 5.0,
+    reconcile_lost_reply: bool = False,
 ) -> VerifiedWrite:
     """Writes `value` to `address` and proves it stuck.
 
@@ -104,6 +113,16 @@ async def write_register_verified(
     # cheap.
     try:
         current = await link.read_registers(address, 1, timeout_s=timeout_s)
+        if address in _PANEL_MAX and (
+            len(current) != 1 or current[0] not in range(_PANEL_MAX[address] + 1)
+        ):
+            return VerifiedWrite(
+                ok=False,
+                skipped=False,
+                written=value,
+                read_back=None,
+                message="invalid LCD mode",
+            )
         if current and current[0] == value:
             return VerifiedWrite(
                 ok=True,
@@ -113,6 +132,8 @@ async def write_register_verified(
                 message=f"register {address} already holds {value}",
             )
     except TransactionFailed:
+        if address in _PANEL_MAX:
+            raise
         # Could not pre-read. Fall through and attempt the write anyway: the
         # read-back below is what decides the outcome.
         pass
@@ -133,11 +154,15 @@ async def write_register_verified(
             message=str(err),
             refusal=err.reason,
         )
+    except (TransactionFailed, TimeoutError):
+        # Recover a lost acknowledgement by reading the same session once.
+        if not reconcile_lost_reply:
+            raise
 
     try:
         words = await link.read_registers(address, 1, timeout_s=timeout_s)
         read_back = words[0] if words else None
-    except TransactionFailed as err:
+    except (TransactionFailed, TimeoutError) as err:
         return VerifiedWrite(
             ok=False,
             skipped=False,
@@ -253,7 +278,7 @@ class SmgSettingsExecutor(BaseExecutor):
     async def read(self) -> SmgReadResult:
         """Every catalogued setting, in display units, plus which derived
         bounds the device has just contradicted."""
-        raw = await self._read_raw()
+        raw = await self._read_raw(include_display=True)
         values: dict[str, float | int] = {}
         for s in self.settings:
             if s.address in raw:
@@ -264,7 +289,7 @@ class SmgSettingsExecutor(BaseExecutor):
         """Every catalogued setting, in display units, keyed by setting name."""
         return (await self.read()).values
 
-    async def _read_raw(self) -> dict[int, int]:
+    async def _read_raw(self, *, include_display: bool = False) -> dict[int, int]:
         """Raw register values, read in contiguous blocks.
 
         One request is in flight at a time on this transport and there is no
@@ -273,9 +298,28 @@ class SmgSettingsExecutor(BaseExecutor):
         """
         if not self.settings:
             return {}
-        addresses = sorted({s.address for s in self.settings})
-
+        display = sorted(s.address for s in self.settings if s.key in ("backlight", "autoReturn"))
+        addresses = sorted({s.address for s in self.settings} - set(display) - {681})
         values: dict[int, int] = {}
+        if include_display and display:
+            try:
+                words = await self._link.read_registers(
+                    display[0], len(display), timeout_s=self._timeout_s
+                )
+                values.update(zip(display, words, strict=False))
+            except (TransactionFailed, TimeoutError):
+                if not addresses:
+                    raise
+        if include_display and any(s.address == 681 for s in self.settings):
+            try:
+                words = await self._link.read_registers(681, 1, timeout_s=self._timeout_s)
+                if len(words) == 1:
+                    values[681] = words[0]
+            except (TransactionFailed, TimeoutError):
+                # A refusal at 681 must not hide the LCD modes at 679 and 680.
+                pass
+        if not addresses:
+            return values
         start = previous = addresses[0]
         for address in [*addresses[1:], -1]:
             break_here = (
@@ -316,6 +360,17 @@ class SmgSettingsExecutor(BaseExecutor):
                 message=f'unknown setting "{key}"',
             )
 
+        if key in _PANEL_MODES and (
+            type(display_value) not in (int, float)
+            or display_value not in range(setting.raw_max + 1)
+        ):
+            return VerifiedWrite(
+                ok=False,
+                skipped=False,
+                written=0,
+                read_back=None,
+                message=f"Expected a mode from 0 to {setting.raw_max}.",
+            )
         raw = setting.to_raw(float(display_value))
         if not setting.contains(raw):
             return VerifiedWrite(
@@ -328,6 +383,15 @@ class SmgSettingsExecutor(BaseExecutor):
                     f"range {setting.to_display(setting.raw_min)}"
                     f"–{setting.to_display(setting.raw_max)}{setting.unit}"
                 ),
+            )
+
+        if key in _PANEL_MODES:
+            return await write_register_verified(
+                self._link,
+                address=setting.address,
+                value=raw,
+                timeout_s=self._timeout_s,
+                reconcile_lost_reply=True,
             )
 
         current = dict(await self._read_raw())
@@ -423,7 +487,10 @@ class SmgSettingsExecutor(BaseExecutor):
             )
 
         return await write_register_verified(
-            self._link, address=setting.address, value=raw, timeout_s=self._timeout_s
+            self._link,
+            address=setting.address,
+            value=raw,
+            timeout_s=self._timeout_s,
         )
 
     # ── BaseExecutor / dispatch contract ────────────────────────────────

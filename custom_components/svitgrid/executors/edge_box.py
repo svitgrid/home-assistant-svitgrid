@@ -11,10 +11,20 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ..bms_roster import parse_semver
+from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
+from ..settings_read_plan import ANENJI_MODELS
 from .base import BaseExecutor
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from ..edge_command_queue import EdgeCommandQueue
+    from ..reading_store import ReadingStore
+
+# Keep in sync with SMG_DISPLAY_MIN_S3 in the API. The first panel
+# candidate is 2.195.0. The 2.194 release line lacks panel commands.
+SMG_DISPLAY_MIN_S3 = (2, 195, 0)
 
 # The commands the box refuses without a phone signature
 # (`command_requires_signature`, firmware `command_auth.c`), vendored from the
@@ -74,7 +84,13 @@ class EdgeBoxExecutor(BaseExecutor):
         inverter_id: str,
         *,
         ack_timeout_s: float = 90,
+        store: ReadingStore | None = None,
+        inverter: dict | None = None,
+        settings_for: Callable[[str], Awaitable[dict | None]] | None = None,
     ) -> None:
+        self._inverter = inverter
+        self._settings_for = settings_for
+        self._store = store
         self._queue = queue
         self._device_id = device_id
         self._inverter_id = inverter_id
@@ -102,6 +118,49 @@ class EdgeBoxExecutor(BaseExecutor):
         """
         if signing is None and command_name in EDGE_SIGNED_COMMANDS:
             raise PermissionError("unsigned_write")
+        # Cancelling an event restores the priorities without running the
+        # scheduler's capability check. Recheck the latest map before queuing.
+        if (
+            command_name in ("apply_priority_profile", "restore_priority_profile")
+            and self._inverter is not None
+            and is_smg_priority_inverter(self._inverter)
+            and self._settings_for is not None
+        ):
+            if command_name == "restore_priority_profile":
+                prev = payload.get("prev")
+                if not isinstance(prev, dict) or prev.get("protocol") != "smg2":
+                    raise NotImplementedError("unsupported_priority_profile")
+            settings = await self._settings_for(self._inverter_id)
+            if brand_kind(self._inverter, settings) != "priority":
+                raise NotImplementedError("unsupported_priority_profile")
+        if command_name == "set_inverter_setting" and payload.get("setting") in (
+            "backlight",
+            "autoReturn",
+            "buzzerModeA11",
+            "powerSavingA11",
+        ):
+            state = (
+                await self._store.get_edge_box_state(self._device_id)
+                if self._store is not None
+                else None
+            )
+            version = parse_semver(state.get("version")) if isinstance(state, dict) else None
+            if version is None or version < SMG_DISPLAY_MIN_S3:
+                raise NotImplementedError("unsupported_lcd_firmware")
+            # The queue adds the adopted inverter ID. Never redirect a signed
+            # panel command to a different inverter or a replacement board.
+            event = signing.get("signedEventData") if signing else None
+            model = self._inverter.get("modelId") if self._inverter else None
+            if (
+                not isinstance(model, str)
+                or model not in ANENJI_MODELS
+                or not self._inverter_id
+                or payload.get("inverterId") != self._inverter_id
+                or not isinstance(event, dict)
+                or event.get("inverterId") != self._inverter_id
+                or event.get("deviceId") != self._device_id
+            ):
+                raise NotImplementedError("unsupported_panel_target")
         command_id = await self._queue.async_enqueue(
             self._device_id,
             command_name,

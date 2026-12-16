@@ -164,5 +164,7 @@ def test_decodes_the_protocol_2_capture(field, expected):
 
 
 @pytest.mark.parametrize("pack", [24, 48])
-def test_protocol_2_stays_read_only(pack):
-    assert smg_settings_for(protocol_number=2, nominal_pack_voltage=pack) == []
+@pytest.mark.parametrize("protocol", [1, 2])
+def test_classic_protocols_offer_only_lcd_modes(pack, protocol):
+    settings = smg_settings_for(protocol_number=protocol, nominal_pack_voltage=pack)
+    assert {s.key: s.address for s in settings} == {"backlight": 305, "autoReturn": 306}

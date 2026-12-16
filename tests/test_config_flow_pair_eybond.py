@@ -305,3 +305,91 @@ class TestTheModelIsNotAskedTwice:
             result = await flow.async_step_pair_finalize()
 
         assert "model_id" in {str(k) for k in result["data_schema"].schema}
+
+
+@pytest.mark.usefixtures("socket_enabled")
+@pytest.mark.parametrize(("protocol", "pv", "load"), [(3, 1240, 341), (5, 430, 341), (6, 430, 901)])
+async def test_com_a11_pair_poll_and_refresh_after_reconnect(hass, protocol, pv, load):
+    """Route the first poll and both settings snapshots by the serial HA saves."""
+    from custom_components.svitgrid.executors.smg_settings_executor import (
+        EybondSmgSettingsExecutor,
+        NoCollectorConnected,
+    )
+    from custom_components.svitgrid.eybond_at.harvest import poll_once
+    from custom_components.svitgrid.eybond_at.reader import EybondAtReader
+    from custom_components.svitgrid.eybond_at.setup import snapshot_collectors
+    from tests.test_eybond_at_end_to_end import (
+        CAPTURED_REGISTERS,
+        FakeAnenji,
+        connected_link,
+        wait_for,
+    )
+
+    # Reuse only the serial. Protocols 5 and 6 have no confirmed model fingerprint.
+    registers = {
+        **{r: CAPTURED_REGISTERS[r] for r in range(186, 193)},
+        171: 0x7300 if protocol == 3 else 0,
+        184: protocol,
+        254: 901,
+        277: 532,
+        279: 0xFDEC,
+        280: 77,
+        340: 0xFF9C,
+        348: 341,
+        353: 430,
+        391: 810,
+        679: 0,
+    }
+    first = FakeAnenji(registers)
+    second = FakeAnenji({**registers, 679: 1})
+    hub = await connected_link(first)
+    try:
+        assert await wait_for(lambda: hub.session_for(SERIAL) is not None)
+        found = snapshot_collectors(hub)
+        assert [c.protocol_number for c in found] == [protocol]
+        flow = _make_flow(hass, preset_id=EYBOND_PRESET["id"])
+        preset_patch, _ = _mock_preset(EYBOND_PRESET)
+        with preset_patch, _on_lan(), _mock_discovery(found):
+            await flow.async_step_pair_finalize()
+            result = await flow.async_step_eybond_collector({"inverter_serial": found[0].serial})
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        inverter = result["data"]["inverters"][0]
+        serial = inverter["harvest_config"]["inverter_serial"]
+        assert serial == SERIAL
+        store = AsyncMock()
+        payload = await poll_once(
+            reader=EybondAtReader(hub.session_for(serial)),
+            inverter_id=inverter["inverter_id"],
+            store=store,
+        )
+        store.append.assert_awaited_once()
+        assert store.append.await_args.args[0] == payload
+        assert payload["pvPower"] == pv
+        assert payload["loadPower"] == load
+        assert payload["gridPower"] == -100
+        assert payload["batterySoc"] == 77
+        executor = EybondSmgSettingsExecutor(hub=hub, inverter_serial=serial)
+
+        async def backlight():
+            body = await executor.read_sync_body()
+            assert body["protocolNumber"] == protocol
+            words = {
+                block["startRegister"] + i: word
+                for block in body["blocks"]
+                for i, word in enumerate(block["registers"])
+            }
+            return words[679]
+
+        assert await backlight() == 0
+        await first.close()
+        assert await wait_for(lambda: hub.session_for(serial) is None)
+        with pytest.raises(NoCollectorConnected):
+            await executor.read_sync_body()
+        await second.connect(hub.listen_port)
+        assert await wait_for(lambda: hub.session_for(serial) is not None)
+        assert await backlight() == 1
+        assert first.writes == second.writes == []
+    finally:
+        await first.close()
+        await second.close()
+        await hub.stop()

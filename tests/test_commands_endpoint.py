@@ -12,6 +12,7 @@ Written BEFORE implementation (RED phase). Tests cover:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -698,6 +699,157 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             },
         )
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("socket_enabled")
+@pytest.mark.parametrize(
+    ("protocol", "setting", "address"),
+    [
+        (protocol, key, address)
+        for protocol in (1, 2, 3, 4, 5, 6, 11)
+        for key, address in (
+            ("backlight", 679),
+            ("autoReturn", 680),
+            ("buzzerModeA11", 678),
+            ("powerSavingA11", 681),
+        )
+        if address not in (678, 681) or protocol in (3, 4, 5, 6)
+    ],
+)
+async def test_signed_display_reaches_eybond_once(hass, protocol, setting, address):
+    from custom_components.svitgrid.executors.smg_settings_executor import EybondSmgSettingsExecutor
+    from tests.test_eybond_at_end_to_end import (
+        CAPTURED_REGISTERS,
+        FakeAnenji,
+        connected_link,
+        wait_for,
+    )
+
+    if protocol in (1, 2, 11):
+        address = {"backlight": 305, "autoReturn": 306}[setting]
+    inverter = FakeAnenji({**CAPTURED_REGISTERS, 184: protocol, address: 0})
+    hub = await connected_link(inverter)
+    try:
+        serial = "99432604107106"
+        assert await wait_for(lambda: hub.session_for(serial) is not None)
+        private_key = _trusted_key(hass)
+        executor = EybondSmgSettingsExecutor(hub=hub, inverter_serial=serial)
+        _install_executor(hass, INVERTER_ID, executor)
+        # Native HA receives the signed command and payload from IslandCommandSender.
+        payload = {
+            "inverterId": INVERTER_ID,
+            "setting": setting,
+            "value": 1,
+            "nominalPackVoltage": 48,
+        }
+        body = _make_signed_body(
+            private_key,
+            "admin-key-1",
+            "set_inverter_setting",
+            payload,
+            command_id=str(uuid.uuid4()),
+        )
+        event = body["signedEventData"]
+        event.update(nonce=str(uuid.uuid4()), ts=int(time.time() * 1000))
+        body["signature"] = sign_payload(event, private_key)
+        view = SvitgridCommandsView()
+        for attempt in range(2):
+            response = await view.post(_FakeRequest(hass, island_key_header=ISLAND_KEY, body=body))
+            assert response.status == 200, response.body
+            reply = json.loads(response.body)
+            if attempt == 0:
+                assert reply["result"]["ok"] and reply["result"]["readBack"] == 1
+            else:
+                assert reply["deduped"]
+        assert inverter.writes == [(address, 1)]
+    finally:
+        await inverter.close()
+        await hub.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["backlight", "autoReturn", "buzzerModeA11", "powerSavingA11"])
+@pytest.mark.parametrize("read_back", [1, 0, None], ids=["verified", "mismatch", "unavailable"])
+async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, setting, read_back):
+    from custom_components.svitgrid.edge_api import EdgeCommandAckView
+    from custom_components.svitgrid.edge_command_queue import EdgeCommandQueue
+    from custom_components.svitgrid.executors.edge_box import EdgeBoxExecutor
+    from tests.test_edge_api import BOX_KEY, _box, _call, _keystore, _poll
+
+    private_key, pub_hex = generate_keypair()
+    body = _app_set_inverter_setting_body(private_key, "admin-key-1", setting=setting, value=1)
+    board = body["signedEventData"]["deviceId"]
+    box = _box(
+        board, inverters={INVERTER_ID: {"modelId": "anenji_anj_11kw", "protocolId": "eybond_at"}}
+    )
+    keystore = _keystore(box, trusted={"admin-key-1": pub_hex})
+    keystore._store.data["island_key"] = ISLAND_KEY
+    queue = EdgeCommandQueue(str(tmp_path / "display.db"), None)
+
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            assert device_id == board
+            return {"version": "2.195.0"}
+
+    store = Store()
+    executor = EdgeBoxExecutor(
+        queue, board, INVERTER_ID, ack_timeout_s=5, store=store, inverter=box.inverters[INVERTER_ID]
+    )
+    _install_executor(hass, INVERTER_ID, executor)
+    hass.data[DOMAIN]["keystore"] = keystore
+    hass.data[DOMAIN]["__test_entry__"].update(store=store, edge_queue=queue, true_island=True)
+    view = SvitgridCommandsView()
+
+    async def post(request_body):
+        return await view.post(_FakeRequest(hass, island_key_header=ISLAND_KEY, body=request_body))
+
+    unsigned = {key: body[key] for key in ("command", "payload", "commandId")}
+    assert (await post(unsigned)).status == 400
+    assert await queue.async_pending_count(board) == 0
+
+    # The S3 acknowledges the command even when the readback fails.
+    result = {
+        "ok": read_back == 1,
+        "readBack": read_back,
+        "message": None if read_back == 1 else "readback failed",
+    }
+
+    async def board_ack():
+        for _ in range(300):
+            poll = await _poll(hass)
+            assert poll.status == 200, poll.body
+            commands = json.loads(poll.body)["commands"]
+            if commands:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            pytest.fail("The board never received the display command")
+        [row] = commands
+        assert row["inverterId"] == INVERTER_ID
+        for key in ("command", "payload", "signedEventData", "signature", "signingKeyId"):
+            assert row[key] == body[key]
+        ack = await _call(
+            EdgeCommandAckView,
+            "post",
+            hass,
+            api_key=BOX_KEY,
+            match_info={"command_id": row["id"]},
+            body={"success": True, "result": result},
+        )
+        assert ack.status == 200 and json.loads(ack.body)["success"]
+        return row["id"]
+
+    async with asyncio.timeout(8):
+        async with asyncio.TaskGroup() as group:
+            posted = group.create_task(post(body))
+            queued = group.create_task(board_ack())
+    response = posted.result()
+    assert response.status == 200, response.body
+    assert json.loads(response.body)["result"] == {"commandId": queued.result(), **result}
+    assert json.loads((await post(body)).body)["deduped"]
+    assert json.loads((await _poll(hass)).body)["commands"] == []
+    assert await queue.async_pending_count(board) == 0
 
 
 @pytest.mark.asyncio

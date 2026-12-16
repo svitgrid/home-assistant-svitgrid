@@ -180,12 +180,12 @@ class TestCatalogue:
 
 class TestCatalogueGatedOnProtocolNumber:
     def test_unrecognised_protocol_publishes_nothing(self):
-        assert smg_settings_for(protocol_number=3, nominal_pack_voltage=24) == []
+        assert smg_settings_for(protocol_number=7, nominal_pack_voltage=24) == []
         assert smg_settings_for(protocol_number=0, nominal_pack_voltage=48) == []
 
     def test_protocol_11_at_24v_publishes_the_full_measured_catalogue(self):
         settings = smg_settings_for(protocol_number=smg_ii_protocol_number, nominal_pack_voltage=24)
-        assert len(settings) == 18
+        assert len(settings) == 20
         assert all(not s.bounds_derived for s in settings), (
             "24 V bounds were measured on the bench unit"
         )
@@ -206,8 +206,10 @@ class TestCatalogueGatedOnProtocolNumber:
             "outputVoltage",
             "outputFrequency",
             "buzzerMode",
+            "backlight",
+            "autoReturn",
         }
-        assert len(settings) == 12
+        assert len(settings) == 14
         assert not any(s.address == 324 for s in settings), "maxChargeVoltage is pack-dependent"
 
 
@@ -235,10 +237,10 @@ class TestFortyEightVoltBoundsAreDerived:
             assert b.bounds_derived is True, f"{address} at 48 V is derived"
             assert a.bounds_derived is False, f"{address} at 24 V is measured"
 
-    def test_48v_publishes_all_eighteen_settings(self):
+    def test_48v_publishes_all_twenty_settings(self):
         assert (
             len(smg_settings_for(protocol_number=smg_ii_protocol_number, nominal_pack_voltage=48))
-            == 18
+            == 20
         )
 
     def test_cross_field_constraints_still_hold_at_48v_bounds(self):

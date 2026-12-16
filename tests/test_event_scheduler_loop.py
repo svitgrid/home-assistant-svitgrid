@@ -1055,6 +1055,37 @@ def _pi30_for(inv_id):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("number", [1, 2, 3, 4, 5, 6, 7, 11, "11", True, None])
+async def test_smg_map_limits_saved_priority_events(number):
+    from custom_components.svitgrid.harvest.event_scheduler_loop import _tick
+
+    inv = {"modelId": "anenji_anj_4200", "protocolId": "eybond_at"}
+    snapshot = {
+        "kind": "smg",
+        "model_id": inv["modelId"],
+        "inverter_id": "inv-1",
+        "body": {"protocolNumber": number},
+    }
+    events = FakeEventStore([_make_use_battery_event()])
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"prev": {"protocol": "smg2"}, "commandId": "c1"}
+    await _tick(
+        FakeStore([_reading_at()]),
+        events,
+        lambda _: executor,
+        "UTC",
+        _NOW_IN_WINDOW,
+        lambda _: inv,
+        settings_for=AsyncMock(return_value=snapshot),
+    )
+    if number == 11:
+        executor.dispatch.assert_awaited_once()
+        assert executor.dispatch.call_args.args[0] == "apply_priority_profile"
+    else:
+        executor.dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_edge_priority_brand_event_applies_the_profile():
     """A use_battery event on an adopted PI30 box applies battery_first until
     the window end plus the margin, once per occurrence (svitgrid#1254)."""
@@ -1922,3 +1953,116 @@ async def test_the_grid_returning_releases_the_outage_rule():
     assert event_store.state_calls[-1][1]["status"] == "active"
     await tick(_islanding("2026-06-29T10:30:00Z", relay=True))
     assert event_store.state_calls[-1][1]["status"] != "active"
+
+
+@pytest.mark.parametrize(
+    "model", ["anenji_anj_4200", "anenji_anj_5kw", "anenji_anj_6200", "anenji_anj_11kw"]
+)
+async def test_smg_relay_restores_once_on_the_supported_map_after_restart(model):
+    """Reload the saved event and check the map again before sending its restore."""
+    import json
+
+    from custom_components.svitgrid.executors.edge_box import EdgeBoxExecutor
+    from custom_components.svitgrid.harvest.event_scheduler_loop import _tick
+
+    inv = {"modelId": model, "protocolId": "eybond_at"}
+    prev = {"protocol": "smg2", "outputPriority": 1, "chargerPriority": 2}
+    queue = AsyncMock()
+    queue.async_enqueue.side_effect = ["apply-id", "restore-id"]
+    queue.async_wait.side_effect = [
+        {"state": "success", "result": {"prev": prev}},
+        {"state": "success", "result": {}},
+    ]
+    events = FakeEventStore([{**_make_use_battery_event(), "signing": _SIGNING}])
+
+    async def tick(now, number):
+        snapshot = {
+            "kind": "smg",
+            "model_id": model,
+            "inverter_id": "inv-1",
+            "body": {"protocolNumber": number},
+        }
+        await _tick(
+            FakeStore([_reading_at()]),
+            events,
+            lambda key: EdgeBoxExecutor(queue, "edge-a", key),
+            "UTC",
+            now,
+            lambda _: inv,
+            settings_for=AsyncMock(return_value=snapshot),
+        )
+
+    await tick(_NOW_IN_WINDOW, 11)
+    apply = queue.async_enqueue.await_args
+    assert apply.args[:2] == ("edge-a", "apply_priority_profile")
+    assert apply.args[2]["profile"] == "battery_first"
+    assert apply.kwargs["signing"] == _SIGNING
+
+    events = FakeEventStore(json.loads(json.dumps(await events.async_list_events())))
+    await tick(_NOW_IN_WINDOW, 11)
+    await tick(_NOW_OUT_WINDOW, 4)
+    queue.async_enqueue.assert_awaited_once()
+    held = events._events["evt-1"]["executionState"]
+    assert held["priorityProfilePrev"] == prev
+    assert held["priorityApplyCmdId"] == "apply-id"
+
+    await tick(_NOW_OUT_WINDOW, 11)
+    await tick(_NOW_OUT_WINDOW, 11)
+    assert queue.async_enqueue.await_count == 2
+    restore = queue.async_enqueue.await_args
+    assert restore.args == (
+        "edge-a",
+        "restore_priority_profile",
+        {"prev": prev, "cmdId": "apply-id", "inverterId": "inv-1"},
+    )
+    assert restore.kwargs["signing"] == _SIGNING
+    done = events._events["evt-1"]["executionState"]
+    assert done["status"] == "idle"
+    assert "priorityProfilePrev" not in done
+    assert "priorityApplyCmdId" not in done
+
+
+async def test_smg_cancel_rechecks_the_map_before_relaying_the_restore():
+    from custom_components.svitgrid.executors.edge_box import EdgeBoxExecutor
+    from custom_components.svitgrid.harvest.event_scheduler_loop import (
+        request_removal,
+        settle_removal,
+    )
+
+    prev = {"protocol": "smg2", "outputPriority": 1, "chargerPriority": 2}
+    state = {
+        "status": "active",
+        "priorityProfileControlled": True,
+        "priorityProfilePrev": prev,
+        "priorityApplyCmdId": "apply-id",
+    }
+    event = {**_make_use_battery_event(exec_state=state), "signing": _SIGNING}
+    events = FakeEventStore([event])
+    queue = AsyncMock()
+    queue.async_enqueue.return_value = "restore-id"
+    queue.async_wait.return_value = {"state": "success", "result": {}}
+    snapshot = {"kind": "smg", "model_id": "anenji_anj_4200", "body": {"protocolNumber": 4}}
+    settings = AsyncMock(return_value=snapshot)
+    executor = EdgeBoxExecutor(
+        queue,
+        "edge-a",
+        "inv-1",
+        inverter={"modelId": "anenji_anj_4200", "protocolId": "eybond_at"},
+        settings_for=settings,
+    )
+    assert await request_removal(events, "evt-1", "delete") == "pending"
+    await settle_removal(events, lambda _: executor, "evt-1", _NOW_IN_WINDOW)
+    queue.async_enqueue.assert_not_awaited()
+    held = events._events["evt-1"]["executionState"]
+    assert held["priorityProfilePrev"] == prev
+    assert held["lastCommandError"]["command"] == "restore_priority_profile"
+
+    snapshot["body"]["protocolNumber"] = 11
+    await settle_removal(events, lambda _: executor, "evt-1", _NOW_OUT_WINDOW)
+    queue.async_enqueue.assert_awaited_once()
+    assert queue.async_enqueue.await_args.args[2] == {
+        "prev": prev,
+        "cmdId": "apply-id",
+        "inverterId": "inv-1",
+    }
+    assert "evt-1" not in events._events

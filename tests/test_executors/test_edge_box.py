@@ -184,3 +184,102 @@ async def test_unsigned_read_command_is_allowed(tmp_path):
 
     assert result == {"settings": {}, "commandId": row["id"]}
     assert row["signing"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["backlight", "autoReturn", "buzzerModeA11", "powerSavingA11"])
+@pytest.mark.parametrize("version", [None, "unknown", "2.193.0", "2.193.99", "2.194.0", "2.194.99"])
+async def test_lcd_rejects_unsupported_board_before_enqueue(tmp_path, setting, version):
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            assert device_id == "EC-1"
+            return {"version": version}
+
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(queue, "EC-1", "inv-1", ack_timeout_s=0.05, store=Store())
+    with pytest.raises(NotImplementedError, match="unsupported_lcd_firmware"):
+        await executor.dispatch(
+            "set_inverter_setting", {"setting": setting, "value": 1}, signing=SIGNING
+        )
+    assert await queue.async_pending_count("EC-1") == 0
+
+
+@pytest.mark.parametrize(
+    ("model", "requested", "signed", "board"),
+    [
+        (None, "inv-1", "inv-1", "EC-1"),
+        ("srne_anenji_12k", "inv-1", "inv-1", "EC-1"),
+        ("anenji_anj_11kw", None, "inv-1", "EC-1"),
+        ("anenji_anj_11kw", "inv-2", "inv-1", "EC-1"),
+        ("anenji_anj_11kw", "inv-1", "inv-2", "EC-1"),
+        ("anenji_anj_11kw", "inv-1", "inv-1", "EC-2"),
+    ],
+)
+async def test_panel_relay_rejects_a_missing_or_different_target(
+    tmp_path, model, requested, signed, board
+):
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            return {"version": "2.195.0"}
+
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        ack_timeout_s=0.05,
+        store=Store(),
+        inverter={"modelId": model, "protocolId": "eybond_at"},
+    )
+    payload = {"setting": "backlight", "value": 1}
+    if requested is not None:
+        payload["inverterId"] = requested
+    event = {**payload, "inverterId": signed, "deviceId": board, "command": "set_inverter_setting"}
+    with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+        await executor.dispatch(
+            "set_inverter_setting", payload, signing={**SIGNING, "signedEventData": event}
+        )
+    assert await queue.async_pending_count("EC-1") == 0
+
+
+@pytest.mark.parametrize("number", [1, 2, 3, 4, 5, 6, 7, "11", None])
+async def test_unsupported_smg_map_never_queues_a_signed_priority_apply(tmp_path, number):
+    queue = await _queue(tmp_path)
+
+    async def settings_for(inverter_id):
+        assert inverter_id == "inv-1"
+        return {"kind": "smg", "model_id": "anenji_anj_11kw", "body": {"protocolNumber": number}}
+
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        inverter={"modelId": "anenji_anj_11kw", "protocolId": "eybond_at"},
+        settings_for=settings_for,
+        ack_timeout_s=0.05,
+    )
+    with pytest.raises(NotImplementedError, match="unsupported_priority_profile"):
+        await executor.dispatch(
+            "apply_priority_profile", {"profile": "grid_charge"}, signing=SIGNING
+        )
+    assert await queue.async_pending_count("EC-1") == 0
+
+
+@pytest.mark.parametrize("prev", [{"protocol": "srne"}, {}, None])
+async def test_smartess_restore_requires_a_matching_saved_driver(tmp_path, prev):
+    queue = await _queue(tmp_path)
+
+    async def settings_for(_):
+        return {"kind": "smg", "model_id": "anenji_anj_4200", "body": {"protocolNumber": 11}}
+
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        inverter={"modelId": "anenji_anj_4200", "protocolId": "eybond_at"},
+        settings_for=settings_for,
+        ack_timeout_s=0.05,
+    )
+    with pytest.raises(NotImplementedError, match="unsupported_priority_profile"):
+        await executor.dispatch("restore_priority_profile", {"prev": prev}, signing=SIGNING)
+    assert await queue.async_pending_count("EC-1") == 0

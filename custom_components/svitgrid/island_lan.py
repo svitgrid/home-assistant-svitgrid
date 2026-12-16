@@ -80,7 +80,7 @@ from .edge_api import (
 from .edge_api import _entry_state as _edge_poll_state
 from .entry_reload import update_entry_skipping_listener_reload
 from .file_log import LOG_SUBDIR
-from .harvest.brand_commands import island_writes
+from .harvest.brand_commands import is_smg_priority_inverter, island_writes
 from .harvest.event_evaluator import plausible_inverter_temperature
 from .harvest_config_apply import apply_read_source_change, probe_modbus_reachable
 from .inverter_entry import harvest_config_from_api
@@ -710,6 +710,12 @@ class SvitgridIslandStatusView(HomeAssistantView):
             ]
             body["pendingBoxKeys"] = await keystore.async_list_pending_box_keys()
         inverters = _inverter_adverts(hass, boxes)
+        for box in boxes:
+            for key in box.inverter_ids:
+                adopted = box.inverters.get(key) or {}
+                if is_smg_priority_inverter(adopted):
+                    snapshot, _ = await find_edge_settings_snapshot(hass, key)
+                    inverters[key].update(island_writes(adopted, snapshot))
         await _advertise_condition_types(hass, entry, inverters, edge_island=bool(boxes))
         if inverters:
             body["inverters"] = inverters

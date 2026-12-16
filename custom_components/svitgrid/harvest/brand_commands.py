@@ -123,6 +123,14 @@ def priority_profile_protocol(
     return None
 
 
+def is_smg_priority_inverter(inv: dict) -> bool:
+    """Whether the adopted transport would use the SmartESS priority driver."""
+    return (
+        priority_profile_protocol(inv.get("modelId"), inv.get("transport"), inv.get("protocolId"))
+        == "smg2"
+    )
+
+
 def profile_for_mode(mode: str) -> str | None:
     """The priority profile a calendar mode applies, or None (profileForMode)."""
     if mode in ("battery_charge", "battery_maintenance_charge"):
@@ -132,7 +140,7 @@ def profile_for_mode(mode: str) -> str | None:
     return None
 
 
-def brand_kind(inv: dict) -> BrandKind:
+def brand_kind(inv: dict, settings: dict | None = None) -> BrandKind:
     """The write family of an adopted inverter (its adopt body's keys).
 
     A Solis string inverter (``solis_30k_5g``) has nothing to set and is
@@ -141,7 +149,20 @@ def brand_kind(inv: dict) -> BrandKind:
     model_id = inv.get("modelId")
     if model_id in DEYE_REGISTER_WRITABLE_MODELS:
         return "deye"
-    if priority_profile_protocol(model_id, inv.get("transport"), inv.get("protocolId")):
+    protocol = priority_profile_protocol(model_id, inv.get("transport"), inv.get("protocolId"))
+    if protocol == "smg2" and settings is not None:
+        # Older boxes send no settings. Once a box reports its map, only
+        # protocol 11 can drive priority registers 301 and 331.
+        body = settings.get("body")
+        number = body.get("protocolNumber") if isinstance(body, dict) else None
+        if (
+            settings.get("kind") != "smg"
+            or settings.get("model_id") not in (None, model_id)
+            or type(number) is not int
+            or number != 11
+        ):
+            return "none"
+    if protocol:
         return "priority"
     if isinstance(model_id, str) and model_id.startswith("solax_"):
         return "solax"
@@ -190,7 +211,7 @@ _EDGE_SOCKET_ACTIONS = ("smart_device", "smart_device_except")
 _EDGE_SOCKET_MODES = ("lower_consumption", "consume_from_sun")
 
 
-def island_writes(inv: dict) -> dict[str, list[str]]:
+def island_writes(inv: dict, settings: dict | None = None) -> dict[str, list[str]]:
     """The custom actions and writing modes the island writes for an adopted
     inverter: ``{"writableActions": [...], "modes": [...]}``.
 
@@ -199,19 +220,19 @@ def island_writes(inv: dict) -> dict[str, list[str]]:
     its own protocol (PI30 or MUST, svitgrid#1255). Every one lists the socket
     actions and modes too (``_EDGE_SOCKET_ACTIONS``, ``_EDGE_SOCKET_MODES``).
     """
-    writes = _brand_writes(inv)
+    writes = _brand_writes(inv, settings)
     writes["writableActions"] += _EDGE_SOCKET_ACTIONS
     writes["modes"] += _EDGE_SOCKET_MODES
     return writes
 
 
-def _brand_writes(inv: dict) -> dict[str, list[str]]:
+def _brand_writes(inv: dict, settings: dict | None) -> dict[str, list[str]]:
     """island_writes for the inverter itself: what its brand is written with."""
     # priority_profile and event_evaluator import this module.
     from .event_evaluator import _THRESHOLDS
     from .priority_profile import PROFILES_BY_PROTOCOL
 
-    kind = brand_kind(inv)
+    kind = brand_kind(inv, settings)
     if kind == "deye":
         # battery_charge_current only on a model whose register was measured.
         actions = [

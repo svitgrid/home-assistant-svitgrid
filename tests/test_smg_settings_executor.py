@@ -251,6 +251,51 @@ async def test_readall_reports_every_catalogued_setting_in_display_units():
     assert settings["outputFrequency"] == pytest.approx(50.0, abs=0.001)
 
 
+@pytest.mark.parametrize("protocol", [3, 4, 5, 6])
+async def test_missing_saving_keeps_display(protocol):
+    class NoDisplay(FakeLink):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            if address <= 681 and address + count > 681:
+                raise TimeoutError("no display")
+            return await super().read_registers(address, count, timeout_s)
+
+    ex = make_executor(
+        link=NoDisplay({678: 2, 679: 1, 680: 0}), protocol_number=protocol, pack_voltage=48
+    )
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert settings == {"buzzerModeA11": 2, "backlight": 1, "autoReturn": 0}
+
+
+@pytest.mark.parametrize("protocol", [3, 4, 5, 6])
+async def test_missing_optional_lcd_keeps_buzzer(protocol):
+    class NoDisplay(FakeLink):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            if address <= 681 and address + count > 679:
+                raise TimeoutError("no display")
+            return await super().read_registers(address, count, timeout_s)
+
+    ex = make_executor(link=NoDisplay({678: 2}), protocol_number=protocol, pack_voltage=48)
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert settings == {"buzzerModeA11": 2}
+
+
+async def test_missing_lcd_does_not_block_existing_protocol_11_settings():
+    class NoDisplay(FakeLink):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            if address <= 306 and address + count > 305:
+                raise TimeoutError("no display")
+            return await super().read_registers(address, count, timeout_s)
+
+    link = NoDisplay(bench_registers())
+    ex = make_executor(link=link, protocol_number=11, pack_voltage=24)
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert "backlight" not in settings and "autoReturn" not in settings
+    assert settings["buzzerMode"] == 3
+    assert settings["maxChargeVoltage"] == pytest.approx(28.2)
+    result = await ex.dispatch("set_inverter_setting", {"setting": "buzzerMode", "value": 2})
+    assert result["ok"] and link.writes == [(303, 2)]
+
+
 async def test_reads_in_blocks_rather_than_one_register_at_a_time():
     # One request is in flight at a time on this transport and there is no
     # transaction id, so each round trip costs a full turnaround. Eighteen
@@ -390,7 +435,7 @@ async def test_measured_24v_bounds_are_never_treated_as_unconfirmed():
 
 
 async def test_unrecognised_protocol_publishes_nothing():
-    ex = make_executor(registers=bench_registers(), protocol_number=3, pack_voltage=24)
+    ex = make_executor(registers=bench_registers(), protocol_number=7, pack_voltage=24)
     result = await ex.dispatch("read_inverter_settings", {})
     assert result["settings"] == {}
     assert result["unconfirmed"] == []
@@ -409,6 +454,69 @@ async def test_unrecognised_protocol_publishes_nothing():
 # NoCollectorConnected raise and hardcoding the protocol to 11 -- left the full
 # suite green, because the only coverage it had asserted isinstance and two
 # private attributes.
+
+
+@pytest.mark.parametrize("protocol", [3, 4, 5, 6])
+@pytest.mark.parametrize(
+    "key,address,target", [("buzzerModeA11", 678, 3), ("powerSavingA11", 681, 1)]
+)
+async def test_com_a11_panel_modes(protocol, key, address, target):
+    class LostReplyLink(FakeLink):
+        async def write_register(self, address, value, timeout_s=5.0):
+            await super().write_register(address, value, timeout_s)
+            if not self.read_only:
+                raise TimeoutError("lost reply")
+
+    link = LostReplyLink({184: protocol, address: 0})
+    executor = EybondSmgSettingsExecutor(hub=FakeHub({"unit": link}), inverter_serial="unit")
+
+    async def apply(value):
+        return await executor.dispatch("set_inverter_setting", {"setting": key, "value": value})
+
+    link.registers[address] = target + 1
+    assert not (await apply(target))["ok"]
+    assert not link.writes
+    link.registers[address] = 0
+    assert not (await apply(0.5))["ok"]
+    assert (await apply(target))["readBack"] == target
+    assert (await apply(target))["ok"]
+    assert link.writes == [(address, target)]
+    link.read_only.add(address)
+    assert not (await apply(0))["ok"]
+    link.registers[184] = 11
+    assert not (await apply(0))["ok"]
+    assert link.writes == [(address, target), (address, 0)]
+
+
+@pytest.mark.parametrize("protocol", [3, 4, 5, 6])
+async def test_com_a11_backlight(protocol):
+    class LostReplyLink(FakeLink):
+        async def write_register(self, address, value, timeout_s=5.0):
+            await super().write_register(address, value, timeout_s)
+            if not self.read_only:
+                raise TimeoutError("lost reply")
+
+    link = LostReplyLink({184: protocol, 679: 0})
+    executor = EybondSmgSettingsExecutor(hub=FakeHub({"unit": link}), inverter_serial="unit")
+
+    async def apply(value):
+        return await executor.dispatch(
+            "set_inverter_setting", {"setting": "backlight", "value": value}
+        )
+
+    link.registers[679] = 2
+    assert not (await apply(1))["ok"]
+    assert not link.writes
+    link.registers[679] = 0
+    assert not (await apply(0.5))["ok"]
+    assert (await apply(1))["readBack"] == 1
+    assert (await apply(1))["ok"]
+    assert link.writes == [(679, 1)]
+    link.read_only.add(679)
+    assert not (await apply(0))["ok"]
+    link.registers[184] = 11
+    assert not (await apply(0))["ok"]
+    assert link.writes == [(679, 1), (679, 0)]
 
 
 class FakeHub:
@@ -482,10 +590,10 @@ async def test_rereads_the_protocol_number_on_every_dispatch():
     assert first["settings"], "the SMG II catalogue publishes for protocol 11"
 
     # The collector is now talking to a unit on a different map.
-    link.registers[184] = 3
+    link.registers[184] = 7
 
     second = await ex.dispatch("read_inverter_settings", {})
-    assert second["protocolNumber"] == 3
+    assert second["protocolNumber"] == 7
     assert second["settings"] == {}, "an unrecognised protocol publishes nothing"
 
     write = await ex.dispatch(
@@ -535,8 +643,8 @@ async def test_the_read_carries_the_raw_sync_spans():
     assert result["settings"]["buzzerMode"] == 3, "the catalogue values are still answered"
 
 
-async def test_a_protocol_with_no_catalogue_still_carries_its_spans():
-    session = FakeLink({**_collector_registers(), 184: 1})
+async def test_protocol_one_carries_lcd_modes_and_full_spans():
+    session = FakeLink({**_collector_registers(), 184: 1, 305: 1, 306: 0})
     ex = EybondSmgSettingsExecutor(
         hub=FakeHub({"99432604107106": session}), inverter_serial="99432604107106"
     )
@@ -544,7 +652,7 @@ async def test_a_protocol_with_no_catalogue_still_carries_its_spans():
     result = await ex.dispatch("read_inverter_settings", {})
 
     assert result["protocolNumber"] == 1
-    assert result["settings"] == {}
+    assert result["settings"] == {"backlight": 1, "autoReturn": 0}
     assert [b["startRegister"] for b in result["blocks"]][:2] == [303, 313]
 
 

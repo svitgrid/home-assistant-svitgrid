@@ -21,6 +21,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from custom_components.svitgrid.executors.smg_settings_executor import EybondSmgSettingsExecutor
 from custom_components.svitgrid.eybond_at.demux import Direction, split_frames
 from custom_components.svitgrid.eybond_at.hub import EybondAtHub, HubConfig
 from custom_components.svitgrid.eybond_at.identity import UnknownPlatform
@@ -56,6 +57,7 @@ class FakeAnenji:
         self.registers = dict(CAPTURED_REGISTERS if registers is None else registers)
         self.slave = slave
         self.requests: list[tuple[int, int]] = []
+        self.writes: list[tuple[int, int]] = []
         self._task = None
         self._writer = None
         self._buf = b""
@@ -81,8 +83,17 @@ class FakeAnenji:
         address = int.from_bytes(request[2:4], "big")
         count = int.from_bytes(request[4:6], "big")
         self.requests.append((address, count))
-        words = [self.registers.get(address + i, 0) for i in range(count)]
-        body = bytes([self.slave, 0x03, count * 2]) + b"".join(w.to_bytes(2, "big") for w in words)
+        if request[1] == 0x10:
+            assert count == 1 and request[6] == 2
+            value = int.from_bytes(request[7:9], "big")
+            self.writes.append((address, value))
+            self.registers[address] = value
+            body = request[:6]
+        else:
+            words = [self.registers.get(address + i, 0) for i in range(count)]
+            body = bytes([self.slave, 0x03, count * 2]) + b"".join(
+                w.to_bytes(2, "big") for w in words
+            )
         self._writer.write(body + crc16(body).to_bytes(2, "little"))
         await self._writer.drain()
 
@@ -253,8 +264,17 @@ class TestEndToEnd:
         [(3, 341, 810), (5, 341, None), (6, 901, None)],
     )
     async def test_com_a11_protocols_read_through_the_collector(self, protocol, load, pv2):
-        registers = {**CAPTURED_REGISTERS, 184: protocol, 254: 901, 277: 532,
-                     338: 2315, 340: 0xFF9C, 348: 341, 353: 430, 391: 810}
+        registers = {
+            **CAPTURED_REGISTERS,
+            184: protocol,
+            254: 901,
+            277: 532,
+            338: 2315,
+            340: 0xFF9C,
+            348: 341,
+            353: 430,
+            391: 810,
+        }
         inverter = FakeAnenji(registers)
         link = await connected_link(inverter)
         try:
@@ -268,6 +288,25 @@ class TestEndToEnd:
         finally:
             await inverter.close()
             await link.stop()
+
+    @pytest.mark.parametrize("protocol", [3, 4, 5, 6])
+    async def test_com_a11_backlight_over_tcp(self, protocol):
+        inverter = FakeAnenji({**CAPTURED_REGISTERS, 184: protocol, 679: 0})
+        hub = await connected_link(inverter)
+        try:
+            serial = "99432604107106"
+            assert await wait_for(lambda: hub.session_for(serial) is not None)
+            executor = EybondSmgSettingsExecutor(hub=hub, inverter_serial=serial)
+            for _ in range(2):
+                result = await executor.dispatch(
+                    "set_inverter_setting", {"setting": "backlight", "value": 1}
+                )
+                assert result["ok"] and result["readBack"] == 1
+            assert inverter.writes == [(679, 1)]
+            assert inverter.requests[-1] == (679, 1)
+        finally:
+            await inverter.close()
+            await hub.stop()
 
     async def test_survives_a_reconnect_and_reidentifies(self):
         """A reconnect produces a NEW session, and the reader follows it.
