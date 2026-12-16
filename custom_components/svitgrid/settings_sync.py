@@ -23,6 +23,7 @@ from .const import DOMAIN
 from .harvest import transport
 from .harvest.device_lock import logger_lock
 from .settings_read_plan import (
+    ANENJI_MODELS,
     SettingsReadPlan,
     battery_mode_register_for_model,
     build_snapshot_body,
@@ -70,7 +71,9 @@ def find_settings_snapshot(hass, inverter_id: str) -> dict | None:
         snapshot = (state.get("settings_snapshots") or {}).get(inverter_id)
         if snapshot is not None:
             return snapshot
-    return (data.get(EDGE_SETTINGS_SNAPSHOTS) or {}).get(inverter_id)
+    cached = (data.get(EDGE_SETTINGS_SNAPSHOTS) or {}).get(inverter_id)
+    # The asynchronous lookup checks SmartESS against the adopted box.
+    return None if cached and cached.get("kind") == "smg" else cached
 
 
 def _entry_stores(hass) -> list:
@@ -98,6 +101,79 @@ async def store_edge_settings_snapshot(hass, snapshot: dict) -> None:
         )
 
 
+SMG_IDENTITY_CONFLICT = "smg_identity_conflict"
+
+
+def _smg_target(box, inverter_id: str) -> tuple | None:
+    if box is None or inverter_id not in box.inverter_ids:
+        return None
+    inv = box.inverters.get(inverter_id) or {}
+    if inv.get("modelId") not in ANENJI_MODELS:
+        return None
+    return (
+        box.device_id,
+        box.added_at,
+        inv["modelId"],
+        inv.get("protocolId"),
+        inv.get("transport"),
+    )
+
+
+def edge_executor_settings(hass, box, inverter_id: str):
+    """Bind the executor to this adoption, even if a reload is pending."""
+    target = _smg_target(box, inverter_id)
+
+    async def read(key: str) -> dict | None:
+        snapshot = await edge_control_settings(hass, key)
+        if target is not None:
+            # Recheck after the asynchronous snapshot read. The same ID
+            # can move to another box or to a different protocol.
+            keystore = hass.data.get(DOMAIN, {}).get("keystore")
+            state = await keystore.load() if keystore is not None else None
+            current = state.edge_boxes.get(target[0]) if state is not None else None
+            if key != inverter_id or _smg_target(current, key) != target:
+                return {"kind": SMG_IDENTITY_CONFLICT}
+        return snapshot
+
+    return read
+
+
+async def edge_control_settings(hass, inverter_id: str) -> dict | None:
+    """Keep a contradictory map distinct from an older box with no settings."""
+    snapshot, error = await find_edge_settings_snapshot(hass, inverter_id)
+    if snapshot is None and error != "not_read_yet":
+        return {"kind": SMG_IDENTITY_CONFLICT}
+    return snapshot
+
+
+def _smg_snapshot_matches(box, model_id, snapshot, report) -> bool:
+    """Check register 184 and distinguish current reads from legacy rows."""
+    if report is not None and report.get("addedAt") != box.added_at:
+        report = None
+    if snapshot is None:
+        return report is None or report.get("number") == 11
+    body = snapshot.get("body")
+    if (
+        snapshot.get("kind") != "smg"
+        or snapshot.get("model_id") != model_id
+        or not isinstance(body, dict)
+    ):
+        return False
+    number = body.get("protocolNumber")
+    if type(number) is not int or (report is not None and report.get("number") != number):
+        return False
+    if "edge_device_id" in snapshot or "edge_added_at" in snapshot:
+        return (
+            snapshot.get("edge_device_id") == box.device_id
+            and snapshot.get("edge_added_at") == box.added_at
+        )
+    # Before snapshots carried the box ID, native and Edge reads shared
+    # one storage key. Require a matching report and a read after adoption.
+    added = _parse_read_at(box.added_at)
+    read = _parse_read_at(snapshot.get("read_at"))
+    return report is not None and added is not None and read is not None and added < read
+
+
 async def find_edge_settings_snapshot(hass, inverter_id: str) -> tuple[dict | None, str | None]:
     """The settings an adopted edge box posted for ``inverter_id``, read back
     from the reading stores when none is cached.
@@ -122,21 +198,39 @@ async def find_edge_settings_snapshot(hass, inverter_id: str) -> tuple[dict | No
     model_id = (box.inverters.get(inverter_id) or {}).get("modelId")
     if model_id is not None and settings_snapshot_kind_for(model_id) is None:
         return None, "nothing_to_configure"
-    # A box updates the cache before persistence. Use the same map for the
-    # settings view and scheduler even if the store is still catching up.
-    cached = (data.get(EDGE_SETTINGS_SNAPSHOTS) or {}).get(inverter_id)
-    if cached is not None and model_id in (None, cached.get("model_id")):
-        return cached, None
-    for store in _entry_stores(hass):
-        try:
-            snapshot = await store.get_settings_snapshot(inverter_id)
-        except Exception:  # noqa: BLE001 — a missing read only delays the view
-            _LOGGER.exception("settings_sync: could not load the edge settings of %s", inverter_id)
-            continue
-        if snapshot is not None and model_id in (None, snapshot.get("model_id")):
-            hass.data[DOMAIN].setdefault(EDGE_SETTINGS_SNAPSHOTS, {})[inverter_id] = snapshot
-            return snapshot, None
-    return None, "not_read_yet"
+    # The box updates the cache before persistence. Check both sources
+    # against the same adoption and register 184 before serving either.
+    stores = _entry_stores(hass)
+    snapshot = (data.get(EDGE_SETTINGS_SNAPSHOTS) or {}).get(inverter_id)
+    smg = model_id is not None and settings_snapshot_kind_for(model_id) == "smg"
+    if smg and inverter_id not in box.inverter_ids:
+        return None, SMG_IDENTITY_CONFLICT
+    if snapshot is None or (not smg and model_id not in (None, snapshot.get("model_id"))):
+        for store in stores:
+            try:
+                snapshot = await store.get_settings_snapshot(inverter_id)
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception(
+                    "settings_sync: could not load the edge settings of %s", inverter_id
+                )
+                continue
+            if snapshot is not None and model_id in (None, snapshot.get("model_id")):
+                break
+    if smg:
+        report = None
+        if stores:
+            try:
+                state = await stores[0].get_edge_box_state(box.device_id) or {}
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("settings_sync: could not verify the protocol of %s", inverter_id)
+                return None, SMG_IDENTITY_CONFLICT
+            report = state.get("collectorProtocols", {}).get(inverter_id)
+        if not _smg_snapshot_matches(box, model_id, snapshot, report):
+            return None, SMG_IDENTITY_CONFLICT
+    if snapshot is None or model_id not in (None, snapshot.get("model_id")):
+        return None, "not_read_yet"
+    data.setdefault(EDGE_SETTINGS_SNAPSHOTS, {})[inverter_id] = snapshot
+    return snapshot, None
 
 
 def find_known_inverter(hass, inverter_id: str) -> dict | None:

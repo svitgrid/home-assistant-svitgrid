@@ -73,6 +73,7 @@ from .operations_journal import (
     record_safely,
 )
 from .settings_sync import (
+    SMG_IDENTITY_CONFLICT,
     find_edge_settings_snapshot,
     find_settings_snapshot,
     missing_snapshot_error,
@@ -364,10 +365,14 @@ class SvitgridSettingsView(_BaseView):
         if not inverter_id:
             return self.json({"error": "missing_inverter_id"}, status_code=400)
         hass = request.app["hass"]
-        snapshot = find_settings_snapshot(hass, inverter_id)
+        # Adoption takes precedence over any earlier native read, including
+        # a previous inverter of another brand with the same ID.
+        snapshot, error = await find_edge_settings_snapshot(hass, inverter_id)
+        if snapshot is None and error is None:
+            snapshot = find_settings_snapshot(hass, inverter_id)
         if snapshot is None:
-            snapshot, error = await find_edge_settings_snapshot(hass, inverter_id)
-        if snapshot is None:
+            if error == SMG_IDENTITY_CONFLICT:
+                error = "not_read_yet"
             error = error or missing_snapshot_error(hass, inverter_id)
             return self.json({"error": error}, status_code=404)
         return self.json(settings_snapshot_response(snapshot))

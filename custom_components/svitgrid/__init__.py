@@ -92,7 +92,7 @@ from .preset_refresh import refresh_entry_inverters
 from .reading_sender import Cadence, run_sender_loop
 from .reading_store import ReadingStore, history_box_inverters, history_keeps_inverters
 from .readings_publisher import run_loop as run_readings_loop
-from .settings_sync import find_edge_settings_snapshot
+from .settings_sync import edge_control_settings, edge_executor_settings
 from .settings_sync import settings_sync_loop as run_settings_sync_loop
 from .telegram.liveness_source import (
     entry_for_inverter,
@@ -200,8 +200,7 @@ async def _stop_telegram_if_last(hass: HomeAssistant) -> None:
 
 async def _edge_settings(hass: HomeAssistant, inverter_id: str) -> dict | None:
     """The settings an adopted edge box posted for ``inverter_id``, or None."""
-    snapshot, _ = await find_edge_settings_snapshot(hass, inverter_id)
-    return snapshot
+    return await edge_control_settings(hass, inverter_id)
 
 
 async def _bms_states(hass: HomeAssistant, entry_id: str) -> dict | None:
@@ -1605,7 +1604,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     inverter_id,
                     store=store,
                     inverter=edge_inverter([box], inverter_id),
-                    settings_for=lambda key: _edge_settings(hass, key),
+                    settings_for=edge_executor_settings(hass, box, inverter_id),
                 )
         _LOGGER.info(
             "Edge queue started for %d adopted edge box(es) with %d inverter(s)",

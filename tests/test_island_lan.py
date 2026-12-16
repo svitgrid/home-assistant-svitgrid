@@ -786,6 +786,18 @@ async def test_edge_adopt_twice_reissues_code_and_drops_binding(hass: HomeAssist
         assert state.edge_box_for_pair_code(first) == (None, "invalid")
 
 
+async def test_smg_readoption_changes_the_settings_epoch(hass):
+    admin = _Admin()
+    ks = await _keystore(hass, admin)
+    _entry(hass)
+    inv = _inv("inv-1", modelId="anenji_anj_4200", transport=None, protocolId="eybond_at")
+    await _adopt(hass, admin, "EC-1", inv)
+    await ks.async_bind_edge_box("EC-1", "box-api-key")
+    old = (await ks.load()).edge_boxes["EC-1"].added_at
+    assert (await _adopt(hass, admin, "EC-1", inv)).status == 200
+    assert (await ks.load()).edge_boxes["EC-1"].added_at != old
+
+
 async def test_edge_adopt_three_boxes(hass: HomeAssistant):
     admin = _Admin()
     ks = await _keystore(hass, admin)
@@ -2084,6 +2096,43 @@ async def test_island_status_advertises_each_edge_inverters_writes(hass: HomeAss
     }
 
 
+async def test_changed_smg_diag_revokes_stale_priority_modes(hass, tmp_path):
+    from custom_components.svitgrid.edge_api import _stamp_contact
+    from custom_components.svitgrid.edge_command_queue import EdgeCommandQueue
+
+    admin = _Admin()
+    await _keystore(hass, admin)
+    entry = _ha_entry(hass, "inv-ha")
+    store = _EdgeStore(
+        snapshots={
+            "i-1": {
+                "kind": "smg",
+                "inverter_id": "i-1",
+                "model_id": "anenji_anj_4200",
+                "body": {"protocolNumber": 11},
+            }
+        }
+    )
+    _entry_state(hass, entry, queue=EdgeCommandQueue(str(tmp_path / "q.db"), None), store=store)
+    await _adopt(
+        hass,
+        admin,
+        "EC-1",
+        _inv("i-1", modelId="anenji_anj_4200", transport=None, protocolId="eybond_at"),
+    )
+    box = (await hass.data[DOMAIN]["keystore"].load()).edge_boxes["EC-1"]
+    store.snapshots["i-1"].update(edge_device_id=box.device_id, edge_added_at=box.added_at)
+    before = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
+    assert "use_battery" in before["i-1"]["modes"]
+    await _stamp_contact(
+        store, box, {"inverterDiag": [{"inverterId": "i-1", "collectorProtocolNumber": 4}]}
+    )
+    after = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
+    assert "use_battery" not in after["i-1"]["modes"]
+    assert "battery_charge" not in after["i-1"]["modes"]
+    assert "lower_consumption" in after["i-1"]["modes"]
+
+
 async def test_smg_map_limits_island_modes_per_inverter(hass, tmp_path):
     from custom_components.svitgrid.edge_command_queue import EdgeCommandQueue
     from custom_components.svitgrid.settings_sync import store_edge_settings_snapshot
@@ -2103,10 +2152,13 @@ async def test_smg_map_limits_island_modes_per_inverter(hass, tmp_path):
         ],
     )
 
+    box = (await hass.data[DOMAIN]["keystore"].load()).edge_boxes["EC-1"]
+    binding = {"edge_device_id": box.device_id, "edge_added_at": box.added_at}
     for key, model in models.items():
         await store_edge_settings_snapshot(
             hass,
             {
+                **binding,
                 "kind": "smg",
                 "inverter_id": key,
                 "model_id": model,
@@ -2124,6 +2176,7 @@ async def test_smg_map_limits_island_modes_per_inverter(hass, tmp_path):
     await store_edge_settings_snapshot(
         hass,
         {
+            **binding,
             "kind": "smg",
             "inverter_id": "i-11",
             "model_id": models["i-11"],

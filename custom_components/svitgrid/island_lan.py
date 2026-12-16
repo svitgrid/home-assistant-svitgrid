@@ -88,7 +88,8 @@ from .island_auth import island_key_present_and_valid
 from .island_send import run_island_send
 from .keystore import EdgeBoxEntry, LastAdminKey
 from .log_upload import UPLOAD_LOCK
-from .settings_sync import find_edge_settings_snapshot
+from .settings_read_plan import ANENJI_MODELS
+from .settings_sync import edge_control_settings, find_edge_settings_snapshot
 from .signing import compute_key_id, public_key_from_hex
 from .solar_strings import solar_strings_store, valid_name, valid_strings
 from .zigbee_devices import ZigbeeDeviceStore, device_id_for_ieee
@@ -714,7 +715,7 @@ class SvitgridIslandStatusView(HomeAssistantView):
             for key in box.inverter_ids:
                 adopted = box.inverters.get(key) or {}
                 if is_smg_priority_inverter(adopted):
-                    snapshot, _ = await find_edge_settings_snapshot(hass, key)
+                    snapshot = await edge_control_settings(hass, key)
                     inverters[key].update(island_writes(adopted, snapshot))
         await _advertise_condition_types(hass, entry, inverters, edge_island=bool(boxes))
         if inverters:
@@ -1232,6 +1233,9 @@ class SvitgridEdgeAdoptView(HomeAssistantView):
             if zigbee_devices:
                 await _seed_zigbee_devices(hass, device_id, zigbee_devices)
             previous = state.edge_boxes.get(device_id)
+            # Re-adopting a SmartESS box replaces the binding even when the
+            # inverter ID and model stay the same. Retire its old settings.
+            smg = any(inv.get("modelId") in ANENJI_MODELS for inv in inverters)
             await keystore.async_add_edge_box(
                 EdgeBoxEntry(
                     device_id=device_id,
@@ -1239,7 +1243,7 @@ class SvitgridEdgeAdoptView(HomeAssistantView):
                     inverter_ids=inverter_ids,
                     inverters={i["inverterId"]: i for i in inverters},
                     added_at=previous.added_at
-                    if previous is not None and previous.added_at
+                    if not smg and previous is not None and previous.added_at
                     else datetime.now(UTC).isoformat(),
                     pair_code_hash=None,
                     pair_code_expires_at=None,
