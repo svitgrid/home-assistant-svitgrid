@@ -259,7 +259,9 @@ async def test_missing_saving_keeps_display(protocol):
                 raise TimeoutError("no display")
             return await super().read_registers(address, count, timeout_s)
 
-    ex = make_executor(link=NoDisplay({678: 2, 679: 1, 680: 0}), protocol_number=protocol, pack_voltage=48)
+    ex = make_executor(
+        link=NoDisplay({678: 2, 679: 1, 680: 0}), protocol_number=protocol, pack_voltage=48
+    )
     settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
     assert settings == {"buzzerModeA11": 2, "backlight": 1, "autoReturn": 0}
 
@@ -455,7 +457,9 @@ async def test_unrecognised_protocol_publishes_nothing():
 
 
 @pytest.mark.parametrize("protocol", [3, 4, 5, 6])
-@pytest.mark.parametrize("key,address,target", [("buzzerModeA11", 678, 3), ("powerSavingA11", 681, 1)])
+@pytest.mark.parametrize(
+    "key,address,target", [("buzzerModeA11", 678, 3), ("powerSavingA11", 681, 1)]
+)
 async def test_com_a11_panel_modes(protocol, key, address, target):
     class LostReplyLink(FakeLink):
         async def write_register(self, address, value, timeout_s=5.0):
@@ -496,7 +500,9 @@ async def test_com_a11_backlight(protocol):
     executor = EybondSmgSettingsExecutor(hub=FakeHub({"unit": link}), inverter_serial="unit")
 
     async def apply(value):
-        return await executor.dispatch("set_inverter_setting", {"setting": "backlight", "value": value})
+        return await executor.dispatch(
+            "set_inverter_setting", {"setting": "backlight", "value": value}
+        )
 
     link.registers[679] = 2
     assert not (await apply(1))["ok"]

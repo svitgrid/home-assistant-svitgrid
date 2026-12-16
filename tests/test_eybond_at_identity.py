@@ -153,16 +153,26 @@ class TestDispatch:
         with pytest.raises(UnknownPlatform, match="99"):
             resolve_map(identity)
 
-
     @pytest.mark.parametrize(
         ("protocol", "expected_load", "expected_pv2"),
         [(3, 341, 810), (5, 341, None), (6, 901, None)],
     )
-    def test_com_a11_protocols_use_their_own_load_and_pv(self, protocol, expected_load, expected_pv2):
-        identity = DeviceIdentity(protocol_number=protocol, device_type=0x7300, serial="x", firmware="")
+    def test_com_a11_protocols_use_their_own_load_and_pv(
+        self, protocol, expected_load, expected_pv2
+    ):
+        identity = DeviceIdentity(
+            protocol_number=protocol, device_type=0x7300, serial="x", firmware=""
+        )
         register_map = resolve_map(identity)
         words = [0] * 192
-        for address, value in [(254, 901), (338, 2315), (340, 0xFF9C), (348, 341), (353, 430), (391, 810)]:
+        for address, value in [
+            (254, 901),
+            (338, 2315),
+            (340, 0xFF9C),
+            (348, 341),
+            (353, 430),
+            (391, 810),
+        ]:
             words[address - 201] = value
         values = register_map.decode_block(201, words)
         assert values["gridVoltageL1"] == pytest.approx(231.5)

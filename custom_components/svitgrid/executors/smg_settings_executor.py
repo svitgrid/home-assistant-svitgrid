@@ -81,7 +81,11 @@ _PANEL_MAX = {305: 1, 306: 1, 678: 3, 679: 1, 680: 1, 681: 1}
 
 
 async def write_register_verified(
-    link: RegisterLink, *, address: int, value: int, timeout_s: float = 5.0,
+    link: RegisterLink,
+    *,
+    address: int,
+    value: int,
+    timeout_s: float = 5.0,
     reconcile_lost_reply: bool = False,
 ) -> VerifiedWrite:
     """Writes `value` to `address` and proves it stuck.
@@ -109,9 +113,14 @@ async def write_register_verified(
     # cheap.
     try:
         current = await link.read_registers(address, 1, timeout_s=timeout_s)
-        if address in _PANEL_MAX and (len(current) != 1 or current[0] not in range(_PANEL_MAX[address] + 1)):
+        if address in _PANEL_MAX and (
+            len(current) != 1 or current[0] not in range(_PANEL_MAX[address] + 1)
+        ):
             return VerifiedWrite(
-                ok=False, skipped=False, written=value, read_back=None,
+                ok=False,
+                skipped=False,
+                written=value,
+                read_back=None,
                 message="invalid LCD mode",
             )
         if current and current[0] == value:
@@ -294,7 +303,9 @@ class SmgSettingsExecutor(BaseExecutor):
         values: dict[int, int] = {}
         if include_display and display:
             try:
-                words = await self._link.read_registers(display[0], len(display), timeout_s=self._timeout_s)
+                words = await self._link.read_registers(
+                    display[0], len(display), timeout_s=self._timeout_s
+                )
                 values.update(zip(display, words, strict=False))
             except (TransactionFailed, TimeoutError):
                 if not addresses:
@@ -349,9 +360,15 @@ class SmgSettingsExecutor(BaseExecutor):
                 message=f'unknown setting "{key}"',
             )
 
-        if key in _PANEL_MODES and (type(display_value) not in (int, float) or display_value not in range(setting.raw_max + 1)):
+        if key in _PANEL_MODES and (
+            type(display_value) not in (int, float)
+            or display_value not in range(setting.raw_max + 1)
+        ):
             return VerifiedWrite(
-                ok=False, skipped=False, written=0, read_back=None,
+                ok=False,
+                skipped=False,
+                written=0,
+                read_back=None,
                 message=f"Expected a mode from 0 to {setting.raw_max}.",
             )
         raw = setting.to_raw(float(display_value))
@@ -370,8 +387,11 @@ class SmgSettingsExecutor(BaseExecutor):
 
         if key in _PANEL_MODES:
             return await write_register_verified(
-                self._link, address=setting.address, value=raw,
-                timeout_s=self._timeout_s, reconcile_lost_reply=True,
+                self._link,
+                address=setting.address,
+                value=raw,
+                timeout_s=self._timeout_s,
+                reconcile_lost_reply=True,
             )
 
         current = dict(await self._read_raw())
@@ -467,7 +487,10 @@ class SmgSettingsExecutor(BaseExecutor):
             )
 
         return await write_register_verified(
-            self._link, address=setting.address, value=raw, timeout_s=self._timeout_s,
+            self._link,
+            address=setting.address,
+            value=raw,
+            timeout_s=self._timeout_s,
         )
 
     # ── BaseExecutor / dispatch contract ────────────────────────────────

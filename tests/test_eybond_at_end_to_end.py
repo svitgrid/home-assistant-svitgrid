@@ -91,7 +91,9 @@ class FakeAnenji:
             body = request[:6]
         else:
             words = [self.registers.get(address + i, 0) for i in range(count)]
-            body = bytes([self.slave, 0x03, count * 2]) + b"".join(w.to_bytes(2, "big") for w in words)
+            body = bytes([self.slave, 0x03, count * 2]) + b"".join(
+                w.to_bytes(2, "big") for w in words
+            )
         self._writer.write(body + crc16(body).to_bytes(2, "little"))
         await self._writer.drain()
 
@@ -262,8 +264,17 @@ class TestEndToEnd:
         [(3, 341, 810), (5, 341, None), (6, 901, None)],
     )
     async def test_com_a11_protocols_read_through_the_collector(self, protocol, load, pv2):
-        registers = {**CAPTURED_REGISTERS, 184: protocol, 254: 901, 277: 532,
-                     338: 2315, 340: 0xFF9C, 348: 341, 353: 430, 391: 810}
+        registers = {
+            **CAPTURED_REGISTERS,
+            184: protocol,
+            254: 901,
+            277: 532,
+            338: 2315,
+            340: 0xFF9C,
+            348: 341,
+            353: 430,
+            391: 810,
+        }
         inverter = FakeAnenji(registers)
         link = await connected_link(inverter)
         try:

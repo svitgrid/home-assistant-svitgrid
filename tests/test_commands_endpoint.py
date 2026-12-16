@@ -703,12 +703,20 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("socket_enabled")
-@pytest.mark.parametrize(("protocol", "setting", "address"), [
-    (protocol, key, address)
-    for protocol in (1, 2, 3, 4, 5, 6, 11)
-    for key, address in (("backlight", 679), ("autoReturn", 680), ("buzzerModeA11", 678), ("powerSavingA11", 681))
-    if address not in (678, 681) or protocol in (3, 4, 5, 6)
-])
+@pytest.mark.parametrize(
+    ("protocol", "setting", "address"),
+    [
+        (protocol, key, address)
+        for protocol in (1, 2, 3, 4, 5, 6, 11)
+        for key, address in (
+            ("backlight", 679),
+            ("autoReturn", 680),
+            ("buzzerModeA11", 678),
+            ("powerSavingA11", 681),
+        )
+        if address not in (678, 681) or protocol in (3, 4, 5, 6)
+    ],
+)
 async def test_signed_display_reaches_eybond_once(hass, protocol, setting, address):
     from custom_components.svitgrid.executors.smg_settings_executor import EybondSmgSettingsExecutor
     from tests.test_eybond_at_end_to_end import (
@@ -729,9 +737,17 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         executor = EybondSmgSettingsExecutor(hub=hub, inverter_serial=serial)
         _install_executor(hass, INVERTER_ID, executor)
         # Native HA receives the signed command and payload from IslandCommandSender.
-        payload = {"inverterId": INVERTER_ID, "setting": setting, "value": 1, "nominalPackVoltage": 48}
+        payload = {
+            "inverterId": INVERTER_ID,
+            "setting": setting,
+            "value": 1,
+            "nominalPackVoltage": 48,
+        }
         body = _make_signed_body(
-            private_key, "admin-key-1", "set_inverter_setting", payload,
+            private_key,
+            "admin-key-1",
+            "set_inverter_setting",
+            payload,
             command_id=str(uuid.uuid4()),
         )
         event = body["signedEventData"]
@@ -764,7 +780,9 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
     private_key, pub_hex = generate_keypair()
     body = _app_set_inverter_setting_body(private_key, "admin-key-1", setting=setting, value=1)
     board = body["signedEventData"]["deviceId"]
-    box = _box(board, inverters={INVERTER_ID: {"modelId": "anenji_anj_11kw", "protocolId": "eybond_at"}})
+    box = _box(
+        board, inverters={INVERTER_ID: {"modelId": "anenji_anj_11kw", "protocolId": "eybond_at"}}
+    )
     keystore = _keystore(box, trusted={"admin-key-1": pub_hex})
     keystore._store.data["island_key"] = ISLAND_KEY
     queue = EdgeCommandQueue(str(tmp_path / "display.db"), None)

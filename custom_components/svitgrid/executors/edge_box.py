@@ -134,11 +134,15 @@ class EdgeBoxExecutor(BaseExecutor):
             if brand_kind(self._inverter, settings) != "priority":
                 raise NotImplementedError("unsupported_priority_profile")
         if command_name == "set_inverter_setting" and payload.get("setting") in (
-            "backlight", "autoReturn", "buzzerModeA11", "powerSavingA11"
+            "backlight",
+            "autoReturn",
+            "buzzerModeA11",
+            "powerSavingA11",
         ):
             state = (
                 await self._store.get_edge_box_state(self._device_id)
-                if self._store is not None else None
+                if self._store is not None
+                else None
             )
             version = parse_semver(state.get("version")) if isinstance(state, dict) else None
             if version is None or version < SMG_DISPLAY_MIN_S3:
