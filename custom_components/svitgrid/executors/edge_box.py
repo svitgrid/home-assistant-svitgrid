@@ -22,8 +22,8 @@ if TYPE_CHECKING:
     from ..edge_command_queue import EdgeCommandQueue
     from ..reading_store import ReadingStore
 
-# Keep in sync with the API when the first LCD firmware is assigned.
-# Provisional test version. The main 2.194.0 build lacks panel commands.
+# Keep in sync with SMG_DISPLAY_MIN_S3 in the API. The first panel
+# candidate is 2.195.0. The 2.194 release line lacks panel commands.
 SMG_DISPLAY_MIN_S3 = (2, 195, 0)
 
 # The commands the box refuses without a phone signature
