@@ -65,6 +65,17 @@ def test_a_hot_inverter_arms_the_rule():
     assert decision.new_state["status"] == "pending_condition"
 
 
+def test_inverter_temperature_needs_a_timestamp_in_the_allowed_window():
+    for timestamp in (None, "bad", _ago(-6), _ago(16)):
+        reading = _reading(timestamp=timestamp, inverterTemperature=62)
+        decision = evaluate_event(_rule(_HOT), reading, _IDLE, _NOW, TZ)
+        assert decision.new_state["status"] == "idle", timestamp
+    for timestamp in (_ago(15), _ago(-5)):
+        reading = _reading(timestamp=timestamp, inverterTemperature=62)
+        decision = evaluate_event(_rule(_HOT), reading, _IDLE, _NOW, TZ)
+        assert decision.new_state["status"] == "pending_condition", timestamp
+
+
 def test_a_cool_inverter_does_not_arm_it():
     decision = evaluate_event(_rule(_HOT), _reading(inverterTemperature=50), _IDLE, _NOW, TZ)
     assert decision.new_state["status"] == "idle"

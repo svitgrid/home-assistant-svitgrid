@@ -1034,6 +1034,24 @@ def test_an_always_rule_applies_for_at_most_six_hours():
     assert decision.new_state["priorityRevertAt"] == revert_at
 
 
+def test_smg_priority_renewal_requires_fresh_inverter_temperature():
+    inv = {"modelId": "anenji_anj_6200", "protocolId": "eybond_at"}
+    settings = {"kind": "smg", "body": {"protocolNumber": 11}}
+    state = {"status": "active", "priorityRevertAt": int(_NOW.timestamp()) + 25 * 60}
+    event = _priority_rule(state)
+    event["config"]["customConditions"] = [
+        {"type": "inverter_temperature", "op": "gte", "thresholdC": 60, "releaseThresholdC": 55}
+    ]
+    for age in (20, 0):
+        reading = {**_RULE_READING, "inverterTemperature": 62, "timestamp": _ago(age)}
+        decision = evaluate_event(event, reading, state, _NOW, TZ, inverter=inv, settings=settings)
+        if age == 0:
+            assert decision.commands[0][0] == "apply_priority_profile"
+        else:
+            assert decision.commands == []
+            assert decision.new_state["priorityRevertAt"] == state["priorityRevertAt"]
+
+
 def test_an_always_rule_renews_before_revert_at():
     """An always rule re-applies once less than 30 minutes of its hold remain,
     so the box never reverts it after six hours while the condition holds."""

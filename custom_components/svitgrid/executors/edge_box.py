@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from ..bms_roster import parse_semver
 from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
 from ..settings_read_plan import ANENJI_MODELS
+from ..settings_sync import SMG_IDENTITY_CONFLICT
 from .base import BaseExecutor
 
 if TYPE_CHECKING:
@@ -160,6 +161,15 @@ class EdgeBoxExecutor(BaseExecutor):
                 or event.get("inverterId") != self._inverter_id
                 or event.get("deviceId") != self._device_id
             ):
+                raise NotImplementedError("unsupported_panel_target")
+        if (
+            command_name == "set_inverter_setting"
+            and self._settings_for is not None
+            and self._inverter
+            and self._inverter.get("modelId") in ANENJI_MODELS
+        ):
+            settings = await self._settings_for(self._inverter_id)
+            if settings and settings.get("kind") == SMG_IDENTITY_CONFLICT:
                 raise NotImplementedError("unsupported_panel_target")
         command_id = await self._queue.async_enqueue(
             self._device_id,

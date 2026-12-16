@@ -959,6 +959,13 @@ class _FakeKeystore:
 class _FakeSnapshotStore:
     def __init__(self, snapshots=None):
         self.snapshots = dict(snapshots or {})
+        self.boards = {}
+
+    async def get_edge_box_state(self, device_id):
+        return self.boards.get(device_id)
+
+    async def set_edge_box_state(self, device_id, state):
+        self.boards[device_id] = state
 
     async def get_settings_snapshot(self, inverter_id):
         return self.snapshots.get(inverter_id)
@@ -1054,6 +1061,243 @@ def _smg_hub_blocks(layout) -> list[dict]:
         {"startRegister": start, "registers": list(range(start, start + count))}
         for start, count in layout
     ]
+
+
+@pytest.mark.parametrize("source", ["cache", "persisted", "previous_native"])
+async def test_changed_smg_protocol_hides_old_map_until_matching_sync(source):
+    from custom_components.svitgrid import _edge_settings
+    from custom_components.svitgrid.edge_api import _stamp_contact
+    from custom_components.svitgrid.harvest.brand_commands import brand_kind
+
+    store = _FakeSnapshotStore()
+    inv = {"modelId": "anenji_anj_6200", "protocolId": "eybond_at"}
+    hass = _edge_hass(store, {"inv-e": inv})
+    box = (await hass.data[DOMAIN]["keystore"].load()).edge_boxes["EC-1"]
+    view = SvitgridSettingsView(store=None)
+    request = _Req(hass, {"inverter_id": "inv-e"})
+    body = {
+        "inverterId": "inv-e",
+        "modelId": inv["modelId"],
+        "protocolNumber": 11,
+        "blocks": _smg_hub_blocks([(303, 1), (313, 31)]),
+    }
+    assert await _post_edge_settings(hass, body) == {"ok": True}
+    assert (await view.get(request)).status == 200
+    assert brand_kind(inv, await _edge_settings(hass, "inv-e")) == "priority"
+    await _stamp_contact(
+        store,
+        box,
+        {
+            "inverterDiag": [
+                {"inverterId": "inv-e", "collectorProtocolNumber": 4},
+                {"inverterId": "another", "collectorProtocolNumber": 11},
+            ]
+        },
+    )
+    await _stamp_contact(store, box, {"uptime": 123})
+    if source == "previous_native":
+        hass.data[DOMAIN]["entry-1"]["settings_snapshots"]["inv-e"] = store.snapshots["inv-e"]
+    if source == "persisted":
+        hass = _edge_hass(store, {"inv-e": inv})
+        request = _Req(hass, {"inverter_id": "inv-e"})
+    response = await view.get(request)
+    assert response.status == 404
+    assert json.loads(response.body) == {"error": "not_read_yet"}
+    assert brand_kind(inv, await _edge_settings(hass, "inv-e")) == "none"
+    current = {
+        **body,
+        "protocolNumber": 4,
+        "blocks": _smg_hub_blocks([(600, 10), (630, 27), (677, 2)]),
+    }
+    assert await _post_edge_settings(hass, current) == {"ok": True}
+    assert json.loads((await view.get(request)).body)["protocolNumber"] == 4
+    assert brand_kind(inv, await _edge_settings(hass, "inv-e")) == "none"
+
+
+async def test_conflicting_smg_map_blocks_signed_panel_command(tmp_path):
+    from custom_components.svitgrid import _edge_settings
+    from custom_components.svitgrid.edge_api import _stamp_contact
+    from custom_components.svitgrid.edge_command_queue import EdgeCommandQueue
+    from custom_components.svitgrid.executors.edge_box import EdgeBoxExecutor
+
+    inv = {"modelId": "anenji_anj_6200", "protocolId": "eybond_at"}
+    store = _FakeSnapshotStore(
+        {
+            "inv-e": {
+                "inverter_id": "inv-e",
+                "model_id": inv["modelId"],
+                "kind": "smg",
+                "body": {"protocolNumber": 11},
+            }
+        }
+    )
+    hass = _edge_hass(store, {"inv-e": inv})
+    box = (await hass.data[DOMAIN]["keystore"].load()).edge_boxes["EC-1"]
+    await _stamp_contact(
+        store,
+        box,
+        {
+            "version": "2.195.0",
+            "inverterDiag": [{"inverterId": "inv-e", "collectorProtocolNumber": 4}],
+        },
+    )
+    queue = EdgeCommandQueue(str(tmp_path / "q.db"), None)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-e",
+        ack_timeout_s=0.01,
+        store=store,
+        inverter=inv,
+        settings_for=lambda key: _edge_settings(hass, key),
+    )
+    payload = {"setting": "backlight", "value": 1, "inverterId": "inv-e"}
+    signing = {"signedEventData": {**payload, "deviceId": "EC-1"}, "signature": "signed"}
+    with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+        await executor.dispatch("set_inverter_setting", payload, signing=signing)
+    assert await queue.async_pending_count("EC-1") == 0
+
+
+@pytest.mark.parametrize(
+    "change", ["missing_store", "removed", "unlisted", "moved", "readopted", "model", "transport"]
+)
+@pytest.mark.parametrize(
+    "command", ["set_inverter_setting", "apply_priority_profile", "restore_priority_profile"]
+)
+async def test_stale_smg_executor_cannot_use_another_adoption(tmp_path, change, command):
+    from custom_components.svitgrid.edge_command_queue import EdgeCommandQueue
+    from custom_components.svitgrid.executors.edge_box import EdgeBoxExecutor
+    from custom_components.svitgrid.harvest.brand_commands import brand_kind
+
+    inv = {"modelId": "anenji_anj_6200", "protocolId": "eybond_at"}
+    store = _FakeSnapshotStore()
+    store.boards["EC-1"] = {"version": "2.195.0"}
+    hass = _edge_hass(store, {"inv-e": inv})
+    original = (await hass.data[DOMAIN]["keystore"].load()).edge_boxes["EC-1"]
+    queue = EdgeCommandQueue(str(tmp_path / "q.db"), None)
+    settings_for = settings_sync.edge_executor_settings(hass, original, "inv-e")
+    # A matching older board with no settings retains its legacy capabilities.
+    assert brand_kind(inv, await settings_for("inv-e")) == "priority"
+    executor = EdgeBoxExecutor(
+        queue,
+        original.device_id,
+        "inv-e",
+        ack_timeout_s=0.01,
+        store=store,
+        inverter=inv,
+        settings_for=settings_for,
+    )
+    current = _edge_box({"inv-e": dict(inv)})
+    hass.data[DOMAIN]["keystore"] = _FakeKeystore([current])
+    if change == "missing_store":
+        del hass.data[DOMAIN]["keystore"]
+    elif change == "removed":
+        hass.data[DOMAIN]["keystore"] = _FakeKeystore([])
+    elif change == "unlisted":
+        current.inverter_ids.clear()
+    elif change == "moved":
+        current.device_id = "EC-2"
+        hass.data[DOMAIN]["keystore"] = _FakeKeystore([current])
+        assert await _post_edge_settings(
+            hass,
+            {
+                "inverterId": "inv-e",
+                "modelId": inv["modelId"],
+                "protocolNumber": 11,
+                "blocks": _smg_hub_blocks([(303, 1), (313, 31)]),
+            },
+        ) == {"ok": True}
+    elif change == "readopted":
+        current.added_at = "2026-11-20T12:00:00Z"
+    elif change == "model":
+        current.inverters["inv-e"]["modelId"] = "anenji_anj_4200"
+    elif change == "transport":
+        current.inverters["inv-e"]["protocolId"] = "smg"
+    payload = {"inverterId": "inv-e"}
+    if command == "set_inverter_setting":
+        payload.update(setting="backlight", value=1)
+    elif command == "restore_priority_profile":
+        payload["prev"] = {"protocol": "smg2"}
+    else:
+        payload["profile"] = "grid_charge"
+    signing = {"signedEventData": {**payload, "deviceId": "EC-1"}, "signature": "signed"}
+    with pytest.raises(
+        NotImplementedError, match="unsupported_panel_target|unsupported_priority_profile"
+    ):
+        await executor.dispatch(command, payload, signing=signing)
+    assert await queue.async_pending_count("EC-1") == 0
+
+
+@pytest.mark.parametrize("read_at", ["2026-10-27T10:00:00Z", "2026-10-29T10:00:00Z", None])
+async def test_unbound_smg_snapshot_needs_current_adoption_and_protocol(read_at):
+    from custom_components.svitgrid import _edge_settings
+    from custom_components.svitgrid.edge_api import _stamp_contact
+    from custom_components.svitgrid.harvest.brand_commands import brand_kind
+
+    inv = {"modelId": "anenji_anj_6200", "protocolId": "eybond_at"}
+    unbound = {
+        "kind": "smg",
+        "inverter_id": "inv-e",
+        "model_id": inv["modelId"],
+        "read_at": read_at,
+        "body": {"protocolNumber": 11, "blocks": _smg_hub_blocks([(303, 1), (313, 31)])},
+    }
+    store = _FakeSnapshotStore({"inv-e": unbound})
+    hass = _edge_hass(store, {"inv-e": inv})
+    view = SvitgridSettingsView(store=None)
+    request = _Req(hass, {"inverter_id": "inv-e"})
+    assert (await view.get(request)).status == 404
+    assert brand_kind(inv, await _edge_settings(hass, "inv-e")) == "none"
+    box = (await hass.data[DOMAIN]["keystore"].load()).edge_boxes["EC-1"]
+    await _stamp_contact(
+        store, box, {"inverterDiag": [{"inverterId": "inv-e", "collectorProtocolNumber": 11}]}
+    )
+    # The box was adopted October 28. Only a later legacy read can qualify.
+    expected = read_at == "2026-10-29T10:00:00Z"
+    assert (await view.get(request)).status == (200 if expected else 404)
+    assert brand_kind(inv, await _edge_settings(hass, "inv-e")) == (
+        "priority" if expected else "none"
+    )
+
+
+async def test_previous_native_brand_never_masks_an_adopted_smg_inverter():
+    store = _FakeSnapshotStore()
+    inv = {"modelId": "anenji_anj_6200", "protocolId": "eybond_at"}
+    hass = _edge_hass(store, {"inv-e": inv})
+    hass.data[DOMAIN]["entry-1"]["settings_snapshots"]["inv-e"] = _EDGE_SNAPSHOT
+    view = SvitgridSettingsView(store=None)
+    request = _Req(hass, {"inverter_id": "inv-e"})
+    assert (await view.get(request)).status == 404
+    body = {
+        "inverterId": "inv-e",
+        "modelId": inv["modelId"],
+        "protocolNumber": 4,
+        "blocks": _smg_hub_blocks([(600, 10), (630, 27), (677, 2)]),
+    }
+    assert await _post_edge_settings(hass, body) == {"ok": True}
+    assert json.loads((await view.get(request)).body)["protocolNumber"] == 4
+
+
+async def test_replacement_smg_board_does_not_inherit_settings():
+    from custom_components.svitgrid import _edge_settings
+    from custom_components.svitgrid.harvest.brand_commands import brand_kind
+
+    store = _FakeSnapshotStore()
+    inv = {"modelId": "anenji_anj_6200", "protocolId": "eybond_at"}
+    hass = _edge_hass(store, {"inv-e": inv})
+    body = {
+        "inverterId": "inv-e",
+        "modelId": inv["modelId"],
+        "protocolNumber": 11,
+        "blocks": _smg_hub_blocks([(303, 1), (313, 31)]),
+    }
+    assert await _post_edge_settings(hass, body) == {"ok": True}
+    other = _edge_box({"inv-e": inv})
+    other.device_id = "EC-2"
+    hass.data[DOMAIN]["keystore"] = _FakeKeystore([other])
+    response = await SvitgridSettingsView(store=None).get(_Req(hass, {"inverter_id": "inv-e"}))
+    assert response.status == 404
+    assert brand_kind(inv, await _edge_settings(hass, "inv-e")) == "none"
 
 
 async def test_edge_island_serves_a_protocol_11_hub_body_with_optional_blocks():

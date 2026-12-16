@@ -81,14 +81,15 @@ from .edge_api import _entry_state as _edge_poll_state
 from .entry_reload import update_entry_skipping_listener_reload
 from .file_log import LOG_SUBDIR
 from .harvest.brand_commands import is_smg_priority_inverter, island_writes
-from .harvest.event_evaluator import plausible_inverter_temperature
+from .harvest.event_evaluator import fresh_temperature_reading, plausible_inverter_temperature
 from .harvest_config_apply import apply_read_source_change, probe_modbus_reachable
 from .inverter_entry import harvest_config_from_api
 from .island_auth import island_key_present_and_valid
 from .island_send import run_island_send
 from .keystore import EdgeBoxEntry, LastAdminKey
 from .log_upload import UPLOAD_LOCK
-from .settings_sync import find_edge_settings_snapshot
+from .settings_read_plan import ANENJI_MODELS
+from .settings_sync import edge_control_settings, find_edge_settings_snapshot
 from .signing import compute_key_id, public_key_from_hex
 from .solar_strings import solar_strings_store, valid_name, valid_strings
 from .zigbee_devices import ZigbeeDeviceStore, device_id_for_ieee
@@ -714,7 +715,7 @@ class SvitgridIslandStatusView(HomeAssistantView):
             for key in box.inverter_ids:
                 adopted = box.inverters.get(key) or {}
                 if is_smg_priority_inverter(adopted):
-                    snapshot, _ = await find_edge_settings_snapshot(hass, key)
+                    snapshot = await edge_control_settings(hass, key)
                     inverters[key].update(island_writes(adopted, snapshot))
         await _advertise_condition_types(hass, entry, inverters, edge_island=bool(boxes))
         if inverters:
@@ -767,7 +768,7 @@ async def _advertise_condition_types(
     them, so each is named only where it can fire, as the API decides
     `hasInverterTemperature` and `hasBmsTemperature`:
 
-    - `inverter_temperature` for an inverter whose latest reading holds a
+    - `inverter_temperature` for an inverter whose latest fresh reading holds a
       plausible temperature (-40..120 degC);
     - `bms_temperature` for every inverter once an adopted box, or a phone
       over `POST /api/svitgrid/island/bms`, reports a pack with a labelled
@@ -787,8 +788,11 @@ async def _advertise_condition_types(
     store = state.get("store")
     if store is not None:
         try:
+            now = datetime.now(UTC)
             for row in await store.live_snapshot():
                 payload = row.get("payload") or {}
+                if not fresh_temperature_reading(payload, now):
+                    continue
                 if plausible_inverter_temperature(payload.get("inverterTemperature")) is not None:
                     hot.add(row.get("inverterId"))
         except Exception:  # noqa: BLE001
@@ -1229,6 +1233,9 @@ class SvitgridEdgeAdoptView(HomeAssistantView):
             if zigbee_devices:
                 await _seed_zigbee_devices(hass, device_id, zigbee_devices)
             previous = state.edge_boxes.get(device_id)
+            # Re-adopting a SmartESS box replaces the binding even when the
+            # inverter ID and model stay the same. Retire its old settings.
+            smg = any(inv.get("modelId") in ANENJI_MODELS for inv in inverters)
             await keystore.async_add_edge_box(
                 EdgeBoxEntry(
                     device_id=device_id,
@@ -1236,7 +1243,7 @@ class SvitgridEdgeAdoptView(HomeAssistantView):
                     inverter_ids=inverter_ids,
                     inverters={i["inverterId"]: i for i in inverters},
                     added_at=previous.added_at
-                    if previous is not None and previous.added_at
+                    if not smg and previous is not None and previous.added_at
                     else datetime.now(UTC).isoformat(),
                     pair_code_hash=None,
                     pair_code_expires_at=None,

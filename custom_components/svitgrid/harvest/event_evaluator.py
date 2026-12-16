@@ -473,6 +473,21 @@ def _finite_or_none(v) -> float | None:
     return float(v) if math.isfinite(v) else None
 
 
+def fresh_temperature_reading(reading: dict, now_utc: datetime) -> bool:
+    """Use the cloud reading window, allowing five minutes of clock skew."""
+    try:
+        ts = _iso_to_ms(reading.get("timestamp"))
+    except (OverflowError, OSError):
+        return False
+    return ts is not None and -5 * 60_000 <= _now_ms(now_utc) - ts <= _STALE_READING_MS
+
+
+def _temperature_deferred(conditions: list, reading: dict, now_utc: datetime) -> bool:
+    return any(
+        isinstance(c, dict) and c.get("type") == "inverter_temperature" for c in conditions
+    ) and not fresh_temperature_reading(reading, now_utc)
+
+
 def plausible_inverter_temperature(v) -> float | None:
     """Port of plausibleInverterTemperatureC: None when missing or outside -40..120."""
     t = _finite_or_none(v)
@@ -2518,7 +2533,10 @@ def _eval_custom(
     if not config.get("customActions") and config.get("notifyOnStartStop") is not True:
         return EvaluatorDecision(action="hold", commands=[], new_state=new_state)
 
-    # Stale-reading guard: no state change on a reading 15 minutes old.
+    if _temperature_deferred(conditions, reading, now_utc):
+        return EvaluatorDecision(action="hold", commands=[], new_state=new_state)
+
+    # Other reading conditions defer on readings older than 15 minutes.
     if any(isinstance(c, dict) and c.get("type") in _READING_CONDITION_TYPES for c in conditions):
         reading_ms = _iso_to_ms(reading.get("timestamp"))
         if reading_ms is not None and now_ms - reading_ms > _STALE_READING_MS:
@@ -2838,6 +2856,10 @@ def _eval_priority_rule(
         return _priority_restore(event, exec_state, decision.new_state, now_utc)
 
     conditions = (event.get("config") or {}).get("customConditions") or []
+    # A hold can mean the temperature was stale. Do not extend the write
+    # until a fresh reading confirms the rule still applies.
+    if _temperature_deferred(conditions, reading, now_utc):
+        return decision
     still_met = exec_state.get("status") == "active" and _evaluate_conditions(
         conditions, _custom_signals(reading), held=True
     )

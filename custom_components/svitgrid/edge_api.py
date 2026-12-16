@@ -366,6 +366,11 @@ def _snapshot_from_settings_body(box: EdgeBoxEntry, body) -> tuple[dict | None, 
         "inverter_id": inverter_id,
         "model_id": model_id,
         "kind": kind,
+        **(
+            {"edge_device_id": box.device_id, "edge_added_at": box.added_at}
+            if kind == "smg"
+            else {}
+        ),
         "body": brand_body,
         "read_at": read_at,
     }, None
@@ -614,6 +619,21 @@ async def _stamp_contact(store, box: EdgeBoxEntry, telemetry=None) -> None:
     if isinstance(telemetry, dict):
         state.update({k: telemetry[k] for k in _TELEMETRY_STATE_KEYS if k in telemetry})
         state.update(board_state_of(telemetry))
+        # EyBond reports register 184 independently of the settings sweep.
+        # Keep the last report for each inverter across partial heartbeats.
+        diagnostics = telemetry.get("inverterDiag")
+        if isinstance(diagnostics, list):
+            for diag in diagnostics:
+                if not isinstance(diag, dict) or "collectorProtocolNumber" not in diag:
+                    continue
+                key = diag.get("inverterId")
+                if not isinstance(key, str) or key not in box.inverter_ids:
+                    continue
+                number = diag["collectorProtocolNumber"]
+                state.setdefault("collectorProtocols", {})[key] = {
+                    "addedAt": box.added_at,
+                    "number": number if type(number) is int and 0 <= number <= 65535 else None,
+                }
         if "uptime" in telemetry:
             # When the uptime was true, so the app can grow it (svitgrid
             # D-2325): a paused box stamps contact without telemetry.
