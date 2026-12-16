@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
@@ -3911,7 +3911,29 @@ _JBD_PACK = {"id": "aaaaaaaaaa01", "driver": "jbd", "result": "ok", "ageMs": 0, 
 
 
 def _live(inverter_id, **payload) -> dict:
-    return {"inverterId": inverter_id, "payload": {"batterySoc": 50, **payload}}
+    ts = payload.setdefault("timestamp", datetime.now(UTC).isoformat())
+    return {"inverterId": inverter_id, "ts": ts, "payload": {"batterySoc": 50, **payload}}
+
+
+async def test_inverter_temperature_advert_needs_a_fresh_reading_per_inverter(hass: HomeAssistant):
+    await _keystore(hass, _Admin())
+    now = datetime.now(UTC)
+    times = {
+        "fresh": now.isoformat(),
+        "old": (now - timedelta(minutes=16)).isoformat(),
+        "future": (now + timedelta(minutes=6)).isoformat(),
+        "invalid": "bad",
+        "missing": None,
+    }
+    entry = _ha_entry(hass, *times)
+    live = [_live(key, inverterTemperature=42, timestamp=ts) for key, ts in times.items()]
+    _entry_state(hass, entry, store=_EdgeStore(live=live))
+
+    advert = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
+
+    assert {
+        key for key in times if "inverter_temperature" in advert[key].get("conditionTypes", [])
+    } == {"fresh"}
 
 
 async def test_island_status_advertises_inverter_temperature_it_has_read(hass: HomeAssistant):
