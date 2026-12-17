@@ -1004,3 +1004,55 @@ async def test_loop_hands_the_polls_envelope_switch_to_each_command(
     api.poll_commands = AsyncMock(return_value=resp)
     await _run_poller_capture_sleep(monkeypatch, _hass_one_iter(), api)
     assert seen == [expected]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["op2OutputA11", "op2OnHourA11", "op2OffHourA11"])
+@pytest.mark.parametrize("signed_setting", [None, "backlight"])
+async def test_cloud_poller_never_dispatches_op2(setting, signed_setting):
+    admin_priv, admin_pub = generate_keypair()
+    our_priv, our_pub = generate_keypair()
+    payload = {
+        "inverterId": "inv",
+        "setting": setting,
+        "value": 1,
+        "protocolNumber": 4,
+        "deviceType": 0x8401,
+    }
+    event = {
+        "command": "set_inverter_setting",
+        "commandId": "cmd",
+        "inverterId": "inv",
+        "payload": {**payload, "setting": signed_setting or setting},
+    }
+    command = {
+        "commandId": "cmd",
+        "command": "set_inverter_setting",
+        "payload": payload,
+        "signature": sign_payload(event, admin_priv),
+        "signingKeyId": "admin",
+        "signedEventData": event,
+    }
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"ok": True}
+    api_client = AsyncMock()
+    await process_command(
+        command=command,
+        api_client=api_client,
+        api_key="api-key",
+        trusted_public_keys_hex={"admin": admin_pub},
+        our_private_key=our_priv,
+        our_signing_key_id="our-key",
+        executor_version="0.1.0",
+        keystore=AsyncMock(),
+        executors_by_inverter={"inv": executor},
+        envelope_enforce=False,
+    )
+    executor.dispatch.assert_not_awaited()
+    ack = api_client.ack_command.call_args.kwargs["body"]
+    assert ack["rejected"] and not ack["success"] and ack["reason"] == "unsupported"
+    signed = {
+        "commandId": "cmd",
+        **{k: v for k, v in ack.items() if k not in ("signature", "signingKeyId", "envelopeCheck")},
+    }
+    assert verify_payload(signed, ack["signature"], our_pub)

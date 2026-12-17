@@ -2152,3 +2152,26 @@ async def test_reading_value_uses_current_target_and_keeps_profile_gate(number):
         assert executor.dispatch.call_args.args[0] == "apply_priority_profile"
     else:
         executor.dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["op2OutputA11", "op2OnHourA11", "op2OffHourA11"])
+@pytest.mark.parametrize("relay", [False, True])
+async def test_legacy_action_cannot_dispatch_manual_op2(setting, relay):
+    from custom_components.svitgrid.harvest.event_scheduler_loop import _dispatch_all
+
+    executor = AsyncMock()
+    executor.relays_signature = relay
+    payload = {
+        "inverterId": "inv",
+        "setting": setting,
+        "value": 1,
+        "protocolNumber": 4,
+        "deviceType": 0x8401,
+    }
+    failure, results = await _dispatch_all(
+        executor, [("set_inverter_setting", payload)], signing={"signedEventData": payload}
+    )
+    executor.dispatch.assert_not_awaited()
+    assert failure.reason == "unsupported_field"
+    assert results == []
