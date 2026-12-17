@@ -21,6 +21,7 @@ from custom_components.svitgrid.executors.smg_settings_executor import (
     NoCollectorConnected,
     SmgSettingsExecutor,
 )
+from custom_components.svitgrid.eybond_at.identity import DeviceIdentity
 from custom_components.svitgrid.eybond_at.smg_settings import smg_ii_protocol_number
 
 
@@ -535,6 +536,51 @@ def _collector_registers(**overrides: int) -> dict[int, int]:
     """A bench unit reachable over a collector: the config block plus the
     protocol number at register 184."""
     return {**bench_registers(), 184: smg_ii_protocol_number, **overrides}
+
+
+@pytest.mark.parametrize(
+    ("identity", "expected"),
+    [
+        (
+            DeviceIdentity(11, 0x7803, "unit", "7803_A6260126v1"),
+            {"deviceType": 0x7803, "firmware": "7803_A6260126v1"},
+        ),
+        (DeviceIdentity(11, 0x7804, "unit", ""), {"deviceType": 0x7804}),
+        (DeviceIdentity(4, 0x8401, "unit", "8401"), {}),
+        (DeviceIdentity(11, 0x7803, "other", "7803"), {}),
+        (None, {}),
+    ],
+)
+async def test_reads_and_snapshots_carry_only_matching_session_identity(identity, expected):
+    class Session(FakeLink):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            assert address not in (171, 186, 626)
+            return await super().read_registers(address, count, timeout_s)
+
+    session = Session(_collector_registers())
+    session.identity = identity
+    ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
+
+    for body in (await ex.dispatch("read_inverter_settings", {}), await ex.read_sync_body()):
+        assert body["protocolNumber"] == 11
+        assert body["blocks"]
+        assert {k: body[k] for k in ("deviceType", "firmware", "serial") if k in body} == expected
+
+
+@pytest.mark.parametrize("new_protocol", [1, 7])
+async def test_read_rejects_a_protocol_change_before_returning_the_first_menu(new_protocol):
+    class Session(FakeLink):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            words = await super().read_registers(address, count, timeout_s)
+            if address == 184:
+                self.registers[184] = new_protocol
+            return words
+
+    session = Session(_collector_registers())
+    session.identity = DeviceIdentity(11, 0x7803, "unit", "7803_A6260126v1")
+    ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
+    with pytest.raises(ValueError, match=f"protocol changed from 11 to {new_protocol}"):
+        await ex.dispatch("read_inverter_settings", {})
 
 
 async def test_reads_and_writes_over_the_session_the_hub_holds_for_its_own_serial():

@@ -25,7 +25,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from ..eybond_at.identity import REG_PROTOCOL
+from ..eybond_at.identity import REG_PROTOCOL, DeviceIdentity
 from ..eybond_at.register_map import MAX_BLOCK_GAP, MAX_BLOCK_REGISTERS
 from ..eybond_at.session import TransactionFailed, WriteRefused
 from ..eybond_at.smg_settings import (
@@ -539,7 +539,13 @@ class SmgSettingsExecutor(BaseExecutor):
         raise NotImplementedError(f"SmgSettingsExecutor does not support command {command_name!r}")
 
 
-async def read_smg_sync_body(link: RegisterLink, timeout_s: float = 5.0) -> dict | None:
+class SmgProtocolChanged(ValueError):
+    """The raw sweep found a different inverter layout after the catalogue read."""
+
+
+async def read_smg_sync_body(
+    link: RegisterLink, timeout_s: float = 5.0, *, expected_protocol: int | None = None
+) -> dict | None:
     """The SMG II settings snapshot body: ``{"protocolNumber", "blocks"}``.
 
     The body the edge firmware posts to the cloud's ``sync-settings`` route
@@ -560,6 +566,14 @@ async def read_smg_sync_body(link: RegisterLink, timeout_s: float = 5.0) -> dict
     """
     protocol_words = await link.read_registers(REG_PROTOCOL, 1, timeout_s=timeout_s)
     protocol_number = protocol_words[0] if protocol_words else None
+    if (
+        expected_protocol is not None
+        and protocol_number is not None
+        and protocol_number != expected_protocol
+    ):
+        raise SmgProtocolChanged(
+            f"SMG protocol changed from {expected_protocol} to {protocol_number}"
+        )
     spans = SMG_SYNC_SPANS.get(protocol_number)
     if spans is None:
         return None
@@ -627,6 +641,18 @@ class EybondSmgSettingsExecutor(BaseExecutor):
     async def set_battery_charge(self, payload: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError("EybondSmgSettingsExecutor does not support set_battery_charge")
 
+    def _add_session_identity(self, session: RegisterLink, body: dict) -> None:
+        """Use the hub's handshake only when the fresh protocol still matches."""
+        identity = getattr(session, "identity", None)
+        if (
+            isinstance(identity, DeviceIdentity)
+            and identity.serial == self._inverter_serial
+            and identity.protocol_number == body["protocolNumber"]
+        ):
+            body["deviceType"] = identity.device_type
+            if identity.firmware.strip():
+                body["firmware"] = identity.firmware
+
     async def read_sync_body(self) -> dict | None:
         """The settings snapshot body from the collector connected right now.
 
@@ -638,7 +664,10 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             raise NoCollectorConnected(
                 f"no collector connected for serial {self._inverter_serial!r}"
             )
-        return await read_smg_sync_body(session, timeout_s=self._timeout_s)
+        body = await read_smg_sync_body(session, timeout_s=self._timeout_s)
+        if body is not None:
+            self._add_session_identity(session, body)
+        return body
 
     async def dispatch(
         self,
@@ -667,9 +696,15 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             # the inverter's own screen, most of them outside the catalogue. A
             # span read that fails leaves them out; the settings still answer.
             try:
-                body = await read_smg_sync_body(session, timeout_s=self._timeout_s)
+                body = await read_smg_sync_body(
+                    session, timeout_s=self._timeout_s, expected_protocol=protocol_number
+                )
+            except SmgProtocolChanged:
+                # The catalogue also belongs to the previous layout.
+                raise
             except Exception:  # noqa: BLE001 — the catalogue answer stands on its own
                 body = None
+            self._add_session_identity(session, result)
             if body is not None:
                 result["blocks"] = body["blocks"]
         return result
