@@ -898,6 +898,11 @@ async def test_op2_needs_matching_handshake_and_a_successful_pre_read():
     [
         (608, "op2OverloadWarningA11", 10, 100, (4, 6)),
         (677, "acInputRangeA11", 0, 2, (3, 4, 5, 6)),
+        (682, "overloadRestartA11", 0, 1, (3, 4, 5, 6)),
+        (683, "overTempRestartA11", 0, 1, (3, 4, 5, 6)),
+        (684, "overloadBypassA11", 0, 1, (3, 4, 5, 6)),
+        (689, "dryContactModeA11", 0, 1, (3, 4, 5, 6)),
+        (690, "autoMainsOutputA11", 0, 1, (3, 4, 5, 6)),
     ],
 )
 @pytest.mark.parametrize("protocol", [1, 2, 3, 4, 5, 6, 11])
@@ -929,6 +934,9 @@ async def test_manual_a11_range_and_identity(address, key, low, high, maps, prot
         await refused({"value": value})
     for change in (
         {"deviceType": 0},
+        {"deviceType": None},
+        {"deviceType": 65535},
+        {"protocolNumber": 3 if protocol != 3 else 4},
         {"deviceType": 0x7803},
         {"protocolNumber": None},
         {"inverterId": "another"},
@@ -950,30 +958,53 @@ async def test_manual_a11_range_and_identity(address, key, low, high, maps, prot
 
 
 @pytest.mark.parametrize(
-    "missing,other", [(608, "acInputRangeA11"), (677, "op2OverloadWarningA11")]
+    "missing,key,other",
+    [
+        (608, "op2OverloadWarningA11", "acInputRangeA11"),
+        (677, "acInputRangeA11", "op2OverloadWarningA11"),
+        (682, "overloadRestartA11", "overTempRestartA11"),
+        (683, "overTempRestartA11", "overloadBypassA11"),
+        (684, "overloadBypassA11", "dryContactModeA11"),
+        (689, "dryContactModeA11", "autoMainsOutputA11"),
+        (690, "autoMainsOutputA11", "overloadRestartA11"),
+    ],
 )
-async def test_optional_a11_registers_read_independently(missing, other):
+async def test_optional_a11_registers_read_independently(missing, key, other):
     class MissingWord(FakeLink):
         async def read_registers(self, address, count, timeout_s=5.0):
             if address <= missing < address + count:
                 raise TransactionFailed("unsupported")
             return await super().read_registers(address, count, timeout_s)
 
-    session = MissingWord({184: 4, 608: 80, 677: 1, 678: 1, 609: 1, 610: 6, 611: 23})
+    session = MissingWord(
+        {
+            184: 4,
+            682: 1,
+            683: 1,
+            684: 1,
+            689: 1,
+            690: 1,
+            608: 80,
+            677: 1,
+            678: 1,
+            609: 1,
+            610: 6,
+            611: 23,
+        }
+    )
     session.identity = DeviceIdentity(4, 0x8401, "unit", "test")
     ex = EybondSmgSettingsExecutor(
         hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv"
     )
     settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
     assert other in settings and settings["buzzerModeA11"] == settings["op2OutputA11"] == 1
-    key = "acInputRangeA11" if missing == 677 else "op2OverloadWarningA11"
     assert key not in settings
     payload = {
         "inverterId": "inv",
         "protocolNumber": 4,
         "deviceType": 0x8401,
         "setting": key,
-        "value": 2 if missing == 677 else 40,
+        "value": 40 if missing == 608 else 0,
     }
     with pytest.raises(TransactionFailed):
         await ex.dispatch("set_inverter_setting", payload)

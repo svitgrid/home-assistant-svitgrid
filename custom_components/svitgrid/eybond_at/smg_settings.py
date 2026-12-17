@@ -337,8 +337,18 @@ OP2_SETTINGS = (
 # These words are independent of the 609–611 block and of each other.
 _OVERLOAD = SmgSetting("op2OverloadWarningA11", 608, 1, "%", 0, 10, 100, SmgRisk.PROTECTIVE)
 _INPUT = SmgSetting("acInputRangeA11", 677, 1, "", 0, 0, 2, SmgRisk.PROTECTIVE)
-OPTIONAL_A11_WORDS = {s.address: s for s in (_OVERLOAD, _INPUT)}
-MANUAL_A11_BY_KEY = {s.key: s for s in (*OP2_SETTINGS, _OVERLOAD, _INPUT)}
+# Com A11 defines these five independent switches on protocols 3 through 6.
+# Register 690 controls mains output with the power button off.
+PROTECTION_A11_SETTINGS = (
+    SmgSetting("overloadRestartA11", 682, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("overTempRestartA11", 683, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("overloadBypassA11", 684, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("dryContactModeA11", 689, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("autoMainsOutputA11", 690, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+)
+_SHARED_A11 = (_INPUT, *PROTECTION_A11_SETTINGS)
+OPTIONAL_A11_WORDS = {s.address: s for s in (_OVERLOAD, *_SHARED_A11)}
+MANUAL_A11_BY_KEY = {s.key: s for s in (*OP2_SETTINGS, *OPTIONAL_A11_WORDS.values())}
 
 
 def is_manual_a11_write(command: str, payload: dict) -> bool:
@@ -354,7 +364,7 @@ def valid_manual_a11_target(payload: dict) -> bool:
     setting = MANUAL_A11_BY_KEY[payload["setting"]]
     return (
         type(number) is int
-        and number in ((3, 4, 5, 6) if setting is _INPUT else (4, 6))
+        and number in ((3, 4, 5, 6) if setting in _SHARED_A11 else (4, 6))
         and type(device) is int
         and 0 < device < 65535
         and type(value) in (int, float)
@@ -382,7 +392,7 @@ def smg_settings_for(*, protocol_number: int, nominal_pack_voltage: int) -> list
     if protocol_number in (3, 4, 5, 6):
         return [
             *((_OVERLOAD, *OP2_SETTINGS) if protocol_number in (4, 6) else ()),
-            _INPUT,
+            *_SHARED_A11,
             SmgSetting("buzzerModeA11", 678, 1, "", 0, 0, 3),
             SmgSetting("backlight", 679, 1, "", 0, 0, 1),
             SmgSetting("autoReturn", 680, 1, "", 0, 0, 1),

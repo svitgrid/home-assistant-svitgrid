@@ -2157,7 +2157,18 @@ async def test_reading_value_uses_current_target_and_keeps_profile_gate(number):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "setting",
-    ["op2OutputA11", "op2OnHourA11", "op2OffHourA11", "op2OverloadWarningA11", "acInputRangeA11"],
+    [
+        "op2OutputA11",
+        "op2OnHourA11",
+        "op2OffHourA11",
+        "op2OverloadWarningA11",
+        "acInputRangeA11",
+        "overloadRestartA11",
+        "overTempRestartA11",
+        "overloadBypassA11",
+        "dryContactModeA11",
+        "autoMainsOutputA11",
+    ],
 )
 @pytest.mark.parametrize("relay", [False, True])
 async def test_legacy_action_cannot_dispatch_manual_op2(setting, relay):

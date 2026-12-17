@@ -1278,6 +1278,36 @@ async def test_previous_native_brand_never_masks_an_adopted_smg_inverter():
     assert json.loads((await view.get(request)).body)["protocolNumber"] == 4
 
 
+@pytest.mark.parametrize(
+    "device_type,firmware",
+    [(0x8401, "bench"), (65535, "bench"), (0, "bench"), (True, "bench"), (0x8401, "bad\nfirmware")],
+)
+async def test_edge_smg_snapshot_retains_only_valid_identity(device_type, firmware):
+    store = _FakeSnapshotStore()
+    inv = {"modelId": "anenji_anj_11kw", "protocolId": "eybond_at"}
+    hass = _edge_hass(store, {"inv-e": inv})
+    body = {
+        "inverterId": "inv-e",
+        "modelId": inv["modelId"],
+        "protocolNumber": 4,
+        "deviceType": device_type,
+        "firmware": firmware,
+        "blocks": _smg_hub_blocks([(600, 10), (630, 27), (677, 2), (679, 12)]),
+    }
+    assert await _post_edge_settings(hass, body) == {"ok": True}
+    response = await SvitgridSettingsView(store=None).get(_Req(hass, {"inverter_id": "inv-e"}))
+    assert response.status == 200
+    served = json.loads(response.body)
+    if device_type == 0x8401:
+        assert served["deviceType"] == device_type
+        if firmware == "bench":
+            assert served["firmware"] == firmware
+        else:
+            assert "firmware" not in served
+    else:
+        assert "deviceType" not in served and "firmware" not in served
+
+
 async def test_replacement_smg_board_does_not_inherit_settings():
     from custom_components.svitgrid import _edge_settings
     from custom_components.svitgrid.harvest.brand_commands import brand_kind

@@ -12,7 +12,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ..bms_roster import parse_semver
-from ..eybond_at.smg_settings import MANUAL_A11_BY_KEY, OPTIONAL_A11_WORDS, valid_manual_a11_target
+from ..eybond_at.smg_settings import (
+    MANUAL_A11_BY_KEY,
+    OPTIONAL_A11_WORDS,
+    PROTECTION_A11_SETTINGS,
+    valid_manual_a11_target,
+)
 from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
 from ..settings_read_plan import ANENJI_MODELS
 from ..settings_sync import SMG_IDENTITY_CONFLICT
@@ -29,6 +34,7 @@ if TYPE_CHECKING:
 SMG_DISPLAY_MIN_S3 = (2, 195, 0)
 SMG_OP2_MIN_S3 = (2, 196, 0)
 SMG_RANGE_MIN_S3 = (2, 197, 0)
+SMG_PROTECTION_MIN_S3 = (2, 199, 0)
 
 # The commands the box refuses without a phone signature
 # (`command_requires_signature`, firmware `command_auth.c`), vendored from the
@@ -137,6 +143,7 @@ class EdgeBoxExecutor(BaseExecutor):
             settings = await self._settings_for(self._inverter_id)
             if brand_kind(self._inverter, settings) != "priority":
                 raise NotImplementedError("unsupported_priority_profile")
+        protection = False
         if command_name == "set_inverter_setting" and payload.get("setting") in (
             "backlight",
             "autoReturn",
@@ -152,7 +159,10 @@ class EdgeBoxExecutor(BaseExecutor):
             version = parse_semver(state.get("version")) if isinstance(state, dict) else None
             manual = MANUAL_A11_BY_KEY.get(payload["setting"])
             minimum = SMG_DISPLAY_MIN_S3
-            if manual:
+            protection = manual in PROTECTION_A11_SETTINGS
+            if protection:
+                minimum = SMG_PROTECTION_MIN_S3
+            elif manual:
                 minimum = (
                     SMG_RANGE_MIN_S3 if manual.address in OPTIONAL_A11_WORDS else SMG_OP2_MIN_S3
                 )
@@ -182,6 +192,20 @@ class EdgeBoxExecutor(BaseExecutor):
             settings = await self._settings_for(self._inverter_id)
             if settings and settings.get("kind") == SMG_IDENTITY_CONFLICT:
                 raise NotImplementedError("unsupported_panel_target")
+            if protection:
+                identity = (
+                    settings.get("body") if settings and settings.get("kind") == "smg" else None
+                )
+                if not isinstance(identity, dict) or any(
+                    field not in identity
+                    or type(identity[field]) is not type(payload[field])
+                    or identity[field] != payload[field]
+                    for field in ("protocolNumber", "deviceType", "firmware")
+                    if field in payload
+                ):
+                    raise NotImplementedError("unsupported_panel_target")
+        elif protection:
+            raise NotImplementedError("unsupported_panel_target")
         command_id = await self._queue.async_enqueue(
             self._device_id,
             command_name,
