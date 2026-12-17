@@ -651,7 +651,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         ):
             body["deviceType"] = identity.device_type
             if identity.firmware.strip():
-                body["firmware"] = identity.firmware
+                body["firmware"] = identity.firmware.strip()
 
     async def read_sync_body(self) -> dict | None:
         """The settings snapshot body from the collector connected right now.
@@ -683,6 +683,28 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             )
         protocol_words = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
         protocol_number = protocol_words[0] if protocol_words else 0
+        if command_name == "set_inverter_setting":
+            current: dict[str, Any] = {"protocolNumber": protocol_number}
+            self._add_session_identity(session, current)
+            # Compare with the session used below. Older clients omit these
+            # fields. A supplied identity must be verifiable on this link.
+            for field in ("protocolNumber", "deviceType", "firmware"):
+                if field in payload and (
+                    field not in current
+                    or type(payload[field]) is not type(current[field])
+                    or payload[field] != current[field]
+                ):
+                    return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
+            # EyeBond 1972 lists discrete ratings for this device only.
+            if protocol_number == 11 and current.get("deviceType") == 0x7804:
+                ratings = {"outputVoltage": (220, 230, 240), "outputFrequency": (50, 60)}
+                choices = ratings.get(payload.get("setting"))
+                if choices and payload.get("value") not in choices:
+                    return {
+                        "ok": False,
+                        "readBack": None,
+                        "message": "writeRefusedOutOfRange:unsupported rating",
+                    }
         inner = SmgSettingsExecutor(
             link=session,
             protocol_number=protocol_number,
