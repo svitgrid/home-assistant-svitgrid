@@ -43,6 +43,7 @@ from .charge_cap_guard import (
     bcc_renewal_due,
     bcc_revert_at_ms,
 )
+from .reading_metrics import reading_metrics, valid_metric_condition
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -434,7 +435,15 @@ def _usable_grid_voltages(reading: dict) -> list[float]:
 # nothing on a reading older than _STALE_READING_MS (evaluator.ts
 # hasReadingDependentCondition): acting on a stale SOC risks a false start.
 _READING_CONDITION_TYPES = frozenset(
-    {"battery_soc", "pv_power", "load_power", "grid", "grid_voltage", "inverter_temperature"}
+    {
+        "battery_soc",
+        "pv_power",
+        "load_power",
+        "grid",
+        "grid_voltage",
+        "reading_value",
+        "inverter_temperature",
+    }
 )
 _STALE_READING_MS = 15 * 60_000.0
 
@@ -495,7 +504,7 @@ def _measurement_deferred(
     if (
         not renewal
         and "timestamp" not in reading
-        and not measured.intersection({"grid", "inverter_temperature"})
+        and not measured.intersection({"grid", "reading_value", "inverter_temperature"})
     ):
         return False
     return not fresh_inverter_reading(reading, now_utc)
@@ -525,6 +534,13 @@ def _numeric_holds(
 
 def _one_holds(condition: dict, signals: dict, held: bool) -> bool:
     ctype = condition.get("type")
+    if ctype == "reading_value":
+        if not valid_metric_condition(condition):
+            return False
+        value = signals["readingValues"].get(condition["metric"])
+        return value is not None and _numeric_holds(
+            condition["op"], value, condition["threshold"], condition.get("releaseThreshold"), held
+        )
     if ctype == "battery_soc":
         soc = signals.get("batterySoc")
         if soc is None:
@@ -2647,6 +2663,7 @@ def _custom_signals(reading: dict) -> dict:
         "gridPresent": grid_present,
         "gridVoltageMinV": min(voltages) if voltages else None,
         "gridVoltageMaxV": max(voltages) if voltages else None,
+        "readingValues": reading_metrics(reading),
         "inverterTemperatureC": plausible_inverter_temperature(reading.get("inverterTemperature")),
         "bmsTemperatureC": _finite_or_none(reading.get(BMS_TEMPERATURE_KEY)),
         ZIGBEE_SIGNALS_KEY: reading.get(ZIGBEE_SIGNALS_KEY) or {},

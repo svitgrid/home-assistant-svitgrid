@@ -336,3 +336,81 @@ async def test_the_scheduler_runs_a_rule():
     [stored] = await event_store.async_list_events()
     assert stored["executionState"]["status"] == "active"
     assert stored["executionState"]["lastActivatedAt"] == _NOW.isoformat()
+
+
+def test_reading_metrics_match_cloud_units_and_signs():
+    from custom_components.svitgrid.harvest.reading_metrics import reading_metrics
+
+    values = reading_metrics(
+        dict(
+            gridPower=-310,
+            batteryPower=80,
+            batteryVoltage=51.5,
+            batteryTemperature=27,
+            gridFrequency=49.9,
+            generatorPower=-100,
+            dailyPvEnergy=12.5,
+            dailyExportEnergy=4,
+            dailyImportEnergy=1.2,
+        )
+    )
+    assert values == dict(
+        grid_export_w=310,
+        grid_import_w=0,
+        battery_charge_w=80,
+        battery_discharge_w=0,
+        battery_temperature_c=27,
+        battery_voltage_v=51.5,
+        grid_frequency_hz=49.9,
+        generator_power_w=0,
+        pv_energy_today_kwh=12.5,
+        export_energy_today_kwh=4,
+        import_energy_today_kwh=1.2,
+    )
+    assert reading_metrics(dict(gridPower=210, batteryPower=-100, batterySoc=0)) == dict(
+        grid_export_w=0, grid_import_w=210, battery_charge_w=0, battery_discharge_w=100
+    )
+    assert (
+        reading_metrics(
+            dict(
+                gridPower=True,
+                batteryPower=0,
+                batteryVoltage=0,
+                batteryTemperature=-100,
+                gridFrequency=0,
+                generatorPower="500",
+                dailyPvEnergy=-1,
+                dailyExportEnergy=float("nan"),
+                dailyImportEnergy=2001,
+            )
+        )
+        == {}
+    )
+
+
+def test_reading_value_hysteresis_and_freshness_on_rule_and_scheduled_event():
+    for schedule in (_ALWAYS, _ALL_DAY):
+        rule = _rule(
+            [
+                dict(
+                    type="reading_value",
+                    metric="battery_voltage_v",
+                    op="lte",
+                    threshold=48,
+                    releaseThreshold=50,
+                )
+            ],
+            schedule=schedule,
+        )
+        idle = {"status": "idle"}
+        active = {"status": "active", "previousTimerEnabled": False}
+        for ts in (None, _ago(16), _ago(-6), "bad"):
+            for state in (idle, active):
+                d = evaluate_event(rule, _reading(timestamp=ts, batteryVoltage=47), state, _NOW, TZ)
+                assert d.new_state == state and not d.commands
+        armed = evaluate_event(rule, _reading(batteryVoltage=48), idle, _NOW, TZ)
+        fired = evaluate_event(rule, _reading(batteryVoltage=48), armed.new_state, _NOW, TZ)
+        assert fired.action == "activate"
+        assert evaluate_event(rule, _reading(batteryVoltage=49), active, _NOW, TZ).action == "hold"
+        for row in (_reading(batteryVoltage=51), _reading()):
+            assert evaluate_event(rule, row, active, _NOW, TZ).action == "deactivate"

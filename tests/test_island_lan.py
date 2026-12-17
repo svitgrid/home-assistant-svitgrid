@@ -4544,3 +4544,30 @@ async def test_zigbee_usage_month_takes_a_day_of_the_month_too(hass: HomeAssista
     [plug] = _body(by_day)["devices"]
     assert [b["energyWh"] for b in plug["series"]] == [50, 400]
     assert bad.status == 400
+
+
+async def test_reading_value_adverts_are_fresh_and_per_inverter(hass):
+    await _keystore(hass, _Admin())
+    entry = _ha_entry(hass, "smg", "srne", "old", "missing")
+    live = [
+        _live("smg", batteryVoltage=52),
+        _live("srne", gridPower=250),
+        _live(
+            "old",
+            batteryVoltage=50,
+            timestamp=(datetime.now(UTC) - timedelta(minutes=16)).isoformat(),
+        ),
+        _live("missing", timestamp=None, batteryVoltage=52),
+    ]
+    _entry_state(hass, entry, store=_EdgeStore(live=live))
+    advert = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
+    assert advert["smg"]["conditionTypes"] == ["reading_value"]
+    assert advert["smg"]["readingConditions"] == {"metrics": ["battery_voltage_v"]}
+    assert advert["srne"]["readingConditions"] == {"metrics": ["grid_export_w", "grid_import_w"]}
+    from custom_components.svitgrid.harvest.reading_metrics import BOUNDS
+
+    assert list(BOUNDS) == _VOCAB["readingValueMetrics"]
+    assert "reading_value" in _VOCAB["conditionTypes"]
+    for key in ("old", "missing"):
+        assert "conditionTypes" not in advert[key]
+        assert "readingConditions" not in advert[key]
