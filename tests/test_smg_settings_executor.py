@@ -567,19 +567,20 @@ async def test_reads_and_snapshots_carry_only_matching_session_identity(identity
         assert {k: body[k] for k in ("deviceType", "firmware", "serial") if k in body} == expected
 
 
-async def test_read_drops_raw_blocks_from_a_different_protocol():
+@pytest.mark.parametrize("new_protocol", [1, 7])
+async def test_read_rejects_a_protocol_change_before_returning_the_first_menu(new_protocol):
     class Session(FakeLink):
         async def read_registers(self, address, count, timeout_s=5.0):
             words = await super().read_registers(address, count, timeout_s)
             if address == 184:
-                self.registers[184] = 1
+                self.registers[184] = new_protocol
             return words
 
     session = Session(_collector_registers())
+    session.identity = DeviceIdentity(11, 0x7803, "unit", "7803_A6260126v1")
     ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
-    result = await ex.dispatch("read_inverter_settings", {})
-    assert result["protocolNumber"] == 11
-    assert "blocks" not in result
+    with pytest.raises(ValueError, match=f"protocol changed from 11 to {new_protocol}"):
+        await ex.dispatch("read_inverter_settings", {})
 
 
 async def test_reads_and_writes_over_the_session_the_hub_holds_for_its_own_serial():
