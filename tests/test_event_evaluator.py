@@ -799,6 +799,7 @@ def test_custom_grid_condition_activates_when_grid_up():
         },
     }
     reading = {
+        "timestamp": _NOW.isoformat(),
         "batterySoc": 70,
         "pvPower": 0,
         "loadPower": 1000,
@@ -1032,6 +1033,46 @@ def test_an_always_rule_applies_for_at_most_six_hours():
         ("apply_priority_profile", {"profile": "grid_charge", "revertAt": revert_at})
     ]
     assert decision.new_state["priorityRevertAt"] == revert_at
+
+
+def test_smg_priority_waits_for_current_measurements_before_renewal():
+    inv = {"modelId": "anenji_anj_6200", "protocolId": "eybond_at"}
+    settings = {"kind": "smg", "body": {"protocolNumber": 11}}
+    state = {"status": "active", "priorityRevertAt": int(_NOW.timestamp()) + 25 * 60}
+    for condition in (
+        {"type": "battery_soc", "op": "lte", "threshold": 60},
+        {"type": "pv_power", "op": "lte", "thresholdW": 500},
+        {"type": "load_power", "op": "lte", "thresholdW": 500},
+        {"type": "grid_voltage", "op": "lte", "thresholdV": 240},
+    ):
+        event = _priority_rule(state)
+        event["config"]["customConditions"] = [condition]
+        for ts in (_ago(16), None, "bad", _ago(-6), _ago(0)):
+            reading = {**_RULE_READING, "phaseVoltages": [230.0], "timestamp": ts}
+            decision = evaluate_event(
+                event, reading, state, _NOW, TZ, inverter=inv, settings=settings
+            )
+            if ts == _ago(0):
+                assert decision.commands[0][0] == "apply_priority_profile", condition
+            else:
+                assert decision.commands == [], (condition, ts)
+                assert decision.new_state["priorityRevertAt"] == state["priorityRevertAt"]
+
+
+def test_smg_priority_cannot_renew_from_an_old_grid_verdict():
+    inv = {"modelId": "anenji_anj_6200", "protocolId": "eybond_at"}
+    settings = {"kind": "smg", "body": {"protocolNumber": 11}}
+    state = {"status": "active", "priorityRevertAt": int(_NOW.timestamp()) + 25 * 60}
+    event = _priority_rule(state)
+    event["config"]["customConditions"] = [{"type": "grid", "state": "up"}]
+    for age in (16, 0):
+        reading = {**_RULE_READING, "gridRelayClosed": True, "timestamp": _ago(age)}
+        decision = evaluate_event(event, reading, state, _NOW, TZ, inverter=inv, settings=settings)
+        if age:
+            assert decision.commands == []
+            assert decision.new_state["priorityRevertAt"] == state["priorityRevertAt"]
+        else:
+            assert decision.commands[0][0] == "apply_priority_profile"
 
 
 def test_smg_priority_renewal_requires_fresh_inverter_temperature():

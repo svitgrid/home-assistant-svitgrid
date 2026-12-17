@@ -81,7 +81,7 @@ from .edge_api import _entry_state as _edge_poll_state
 from .entry_reload import update_entry_skipping_listener_reload
 from .file_log import LOG_SUBDIR
 from .harvest.brand_commands import is_smg_priority_inverter, island_writes
-from .harvest.event_evaluator import fresh_temperature_reading, plausible_inverter_temperature
+from .harvest.event_evaluator import fresh_inverter_reading, plausible_inverter_temperature
 from .harvest_config_apply import apply_read_source_change, probe_modbus_reachable
 from .inverter_entry import harvest_config_from_api
 from .island_auth import island_key_present_and_valid
@@ -791,7 +791,7 @@ async def _advertise_condition_types(
             now = datetime.now(UTC)
             for row in await store.live_snapshot():
                 payload = row.get("payload") or {}
-                if not fresh_temperature_reading(payload, now):
+                if not fresh_inverter_reading(payload, now):
                     continue
                 if plausible_inverter_temperature(payload.get("inverterTemperature")) is not None:
                     hot.add(row.get("inverterId"))

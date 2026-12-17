@@ -95,13 +95,19 @@ def test_a_stale_reading_does_not_release_an_active_rule():
     assert decision.new_state["status"] == "active"
 
 
-def test_a_stale_reading_still_runs_a_grid_only_rule():
-    """Only soc, pv, load and voltage conditions read the reading's numbers."""
+def test_grid_rules_wait_for_a_fresh_measurement_before_start_or_release():
     rule = _rule([{"type": "grid", "state": "up"}])
-    decision = evaluate_event(
-        rule, _reading(timestamp=_ago(30), gridRelayClosed=True), {"status": "idle"}, _NOW, TZ
-    )
-    assert decision.new_state["status"] == "pending_condition"
+    for ts in (None, "bad", _ago(16), _ago(-6)):
+        for status in ("idle", "pending_condition", "active"):
+            state = {"status": status}
+            reading = _reading(timestamp=ts, gridRelayClosed=status != "active")
+            decision = evaluate_event(rule, reading, state, _NOW, TZ)
+            assert decision.commands == []
+            assert decision.new_state == state
+    for ts in (_ago(15), _ago(-5)):
+        reading = _reading(timestamp=ts, gridRelayClosed=True)
+        decision = evaluate_event(rule, reading, {"status": "idle"}, _NOW, TZ)
+        assert decision.new_state["status"] == "pending_condition"
 
 
 # ── A rule with nothing to do ─────────────────────────────────────────────────
