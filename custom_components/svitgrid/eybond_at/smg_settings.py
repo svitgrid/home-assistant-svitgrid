@@ -328,6 +328,30 @@ def _pack_dependent_for(nominal_pack_voltage: int) -> tuple[SmgSetting, ...]:
     return ()
 
 
+# Com A11 lists these three words only on maps 4 and 6.
+OP2_SETTINGS = (
+    SmgSetting("op2OutputA11", 609, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("op2OnHourA11", 610, 1, "h", 0, 0, 23, SmgRisk.PROTECTIVE),
+    SmgSetting("op2OffHourA11", 611, 1, "h", 0, 0, 23, SmgRisk.PROTECTIVE),
+)
+OP2_BY_KEY = {s.key: s for s in OP2_SETTINGS}
+
+
+def valid_op2_target(payload: dict) -> bool:
+    number = payload.get("protocolNumber")
+    device = payload.get("deviceType")
+    value = payload.get("value")
+    setting = OP2_BY_KEY[payload["setting"]]
+    return (
+        type(number) is int
+        and number in (4, 6)
+        and type(device) is int
+        and 0 < device < 65535
+        and type(value) in (int, float)
+        and value in range(setting.raw_max + 1)
+    )
+
+
 def smg_settings_for(*, protocol_number: int, nominal_pack_voltage: int) -> list[SmgSetting]:
     """The writable catalogue for a device, or an empty list when we cannot say.
 
@@ -347,6 +371,7 @@ def smg_settings_for(*, protocol_number: int, nominal_pack_voltage: int) -> list
     # Com A11 lists only 0 (timed off) and 1 (always on) for register 679.
     if protocol_number in (3, 4, 5, 6):
         return [
+            *(OP2_SETTINGS if protocol_number in (4, 6) else ()),
             SmgSetting("buzzerModeA11", 678, 1, "", 0, 0, 3),
             SmgSetting("backlight", 679, 1, "", 0, 0, 1),
             SmgSetting("autoReturn", 680, 1, "", 0, 0, 1),

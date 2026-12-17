@@ -143,6 +143,7 @@ async def test_eybond_inverter_gets_smg_settings_executor(hass, enable_custom_in
     smg_exec = executors["ha-anenji"]
     assert isinstance(smg_exec, EybondSmgSettingsExecutor)
     assert smg_exec._hub is fake_hub
+    assert smg_exec._inverter_id == "ha-anenji"
     assert smg_exec._inverter_serial == "99432604107106"
 
     # The relay inverter is untouched: still its usual YamlDispatcher, never

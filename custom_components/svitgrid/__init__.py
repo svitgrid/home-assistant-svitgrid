@@ -1563,6 +1563,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             for inv in eybond_inverters:
                 executors_by_inverter[inv["inverter_id"]] = EybondSmgSettingsExecutor(
                     hub=eybond_hub,
+                    inverter_id=inv["inverter_id"],
                     inverter_serial=inv["harvest_config"].get("inverter_serial"),
                     nominal_pack_voltage=int(
                         inv["harvest_config"].get("battery_nominal_voltage", 24)

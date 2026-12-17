@@ -22,6 +22,7 @@ from custom_components.svitgrid.executors.smg_settings_executor import (
     SmgSettingsExecutor,
 )
 from custom_components.svitgrid.eybond_at.identity import DeviceIdentity
+from custom_components.svitgrid.eybond_at.session import TransactionFailed
 from custom_components.svitgrid.eybond_at.smg_settings import smg_ii_protocol_number
 
 
@@ -781,4 +782,112 @@ async def test_7804_refuses_non_string_setting_without_writing():
     ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
     result = await ex.dispatch("set_inverter_setting", {"setting": ["outputVoltage"], "value": 220})
     assert not result["ok"]
+    assert not session.writes
+
+
+@pytest.mark.parametrize("protocol", [4, 6])
+@pytest.mark.parametrize(
+    "key,address,value",
+    [("op2OutputA11", 609, 1), ("op2OnHourA11", 610, 0), ("op2OffHourA11", 611, 23)],
+)
+async def test_op2_verified_and_available_on_complete_map(protocol, key, address, value):
+    session = FakeLink({184: protocol, 609: 0, 610: 6, 611: 20, 678: 1})
+    session.identity = DeviceIdentity(protocol, 0x8401, "unit", "test")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv"
+    )
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert settings[key] == session.registers[address]
+    payload = {
+        "setting": key,
+        "value": value,
+        "protocolNumber": protocol,
+        "deviceType": 0x8401,
+        "inverterId": "inv",
+    }
+    for change in [
+        {"value": True},
+        {"value": -1},
+        {"value": 0.5},
+        {"value": 2 if address == 609 else 24},
+        {"value": "1"},
+        {"deviceType": 1},
+        {"protocolNumber": 5},
+        {"firmware": "old"},
+        {"inverterId": "other"},
+    ]:
+        assert not (await ex.dispatch("set_inverter_setting", payload | change))["ok"]
+    for missing in ("inverterId", "protocolNumber", "deviceType"):
+        assert not (
+            await ex.dispatch(
+                "set_inverter_setting", {k: v for k, v in payload.items() if k != missing}
+            )
+        )["ok"]
+    assert not session.writes
+    for _ in range(2):
+        assert (await ex.dispatch("set_inverter_setting", payload))["readBack"] == value
+    assert session.writes == [(address, value)]
+    session.read_only = {address}
+    result = await ex.dispatch(
+        "set_inverter_setting", payload | {"value": 1 if address != 609 else 0}
+    )
+    assert not result["ok"] and result["readBack"] == value
+
+
+@pytest.mark.parametrize(
+    "protocol,words",
+    [
+        (3, [0, 0, 23]),
+        (5, [0, 0, 23]),
+        (11, [0, 0, 23]),
+        (4, [0, 0]),
+        (6, [2, 0, 23]),
+        (4, [0, 0, 24]),
+        (6, [0, 65535, 23]),
+    ],
+)
+async def test_op2_absent_or_invalid_on_this_map(protocol, words):
+    session = FakeLink({184: protocol, **dict(enumerate(words, 609)), 678: 1})
+    session.identity = DeviceIdentity(protocol, 0x8401, "unit", "test")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv"
+    )
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert "op2OutputA11" not in settings
+    if protocol != 11:
+        assert settings["buzzerModeA11"] == 1
+    payload = {
+        "setting": "op2OutputA11",
+        "value": 1,
+        "inverterId": "inv",
+        "protocolNumber": protocol,
+        "deviceType": 0x8401,
+    }
+    assert not (await ex.dispatch("set_inverter_setting", payload))["ok"]
+    assert not session.writes
+
+
+async def test_op2_needs_matching_handshake_and_a_successful_pre_read():
+    class MissingBlock(FakeLink):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            if address == 609:
+                raise TransactionFailed("OP2 unavailable")
+            return await super().read_registers(address, count, timeout_s)
+
+    session = MissingBlock({184: 4, 678: 1})
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv"
+    )
+    payload = {
+        "setting": "op2OutputA11",
+        "value": 1,
+        "inverterId": "inv",
+        "protocolNumber": 4,
+        "deviceType": 0x8401,
+    }
+    assert not (await ex.dispatch("set_inverter_setting", payload))["ok"]
+    session.identity = DeviceIdentity(4, 0x8401, "unit", "test")
+    assert (await ex.dispatch("read_inverter_settings", {}))["settings"] == {"buzzerModeA11": 1}
+    with pytest.raises(TransactionFailed):
+        await ex.dispatch("set_inverter_setting", payload)
     assert not session.writes

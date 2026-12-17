@@ -22,6 +22,7 @@ unit -- between polls.
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -29,9 +30,12 @@ from ..eybond_at.identity import REG_PROTOCOL, DeviceIdentity
 from ..eybond_at.register_map import MAX_BLOCK_GAP, MAX_BLOCK_REGISTERS
 from ..eybond_at.session import TransactionFailed, WriteRefused
 from ..eybond_at.smg_settings import (
+    OP2_BY_KEY,
+    OP2_SETTINGS,
     SmgSetting,
     smg_settings_for,
     unevaluatable_constraints_for,
+    valid_op2_target,
     validate_smg_settings,
 )
 from ..settings_read_plan import SMG_SYNC_SPANS, blocks_body
@@ -80,6 +84,21 @@ _PANEL_MODES = {"backlight", "autoReturn", "buzzerModeA11", "powerSavingA11"}
 _PANEL_MAX = {305: 1, 306: 1, 678: 3, 679: 1, 680: 1, 681: 1}
 
 
+_OP2_ADDRESSES = {s.address for s in OP2_SETTINGS}
+
+
+async def _read_op2(link: RegisterLink, timeout_s: float) -> dict[int, int]:
+    words = await link.read_registers(609, 3, timeout_s=timeout_s)
+    if len(words) != len(OP2_SETTINGS):
+        return {}
+    result = {}
+    for setting, word in zip(OP2_SETTINGS, words, strict=True):
+        if type(word) is not int or not setting.contains(word):
+            return {}
+        result[setting.address] = word
+    return result
+
+
 async def write_register_verified(
     link: RegisterLink,
     *,
@@ -112,7 +131,19 @@ async def write_register_verified(
     # path is strictly better, and it makes an idempotent "apply settings"
     # cheap.
     try:
-        current = await link.read_registers(address, 1, timeout_s=timeout_s)
+        if address in _OP2_ADDRESSES:
+            op2 = await _read_op2(link, timeout_s)
+            if not op2:
+                return VerifiedWrite(
+                    ok=False,
+                    skipped=False,
+                    written=value,
+                    read_back=None,
+                    message="Incomplete or invalid OP2 settings",
+                )
+            current = [op2[address]]
+        else:
+            current = await link.read_registers(address, 1, timeout_s=timeout_s)
         if address in _PANEL_MAX and (
             len(current) != 1 or current[0] not in range(_PANEL_MAX[address] + 1)
         ):
@@ -132,7 +163,7 @@ async def write_register_verified(
                 message=f"register {address} already holds {value}",
             )
     except TransactionFailed:
-        if address in _PANEL_MAX:
+        if address in _PANEL_MAX or address in _OP2_ADDRESSES:
             raise
         # Could not pre-read. Fall through and attempt the write anyway: the
         # read-back below is what decides the outcome.
@@ -299,8 +330,14 @@ class SmgSettingsExecutor(BaseExecutor):
         if not self.settings:
             return {}
         display = sorted(s.address for s in self.settings if s.key in ("backlight", "autoReturn"))
-        addresses = sorted({s.address for s in self.settings} - set(display) - {681})
+        addresses = sorted(
+            {s.address for s in self.settings} - set(display) - {681} - _OP2_ADDRESSES
+        )
         values: dict[int, int] = {}
+        if include_display and self.protocol_number in (4, 6):
+            # A missing OP2 block must not hide the other settings.
+            with suppress(TransactionFailed, TimeoutError):
+                values.update(await _read_op2(self._link, self._timeout_s))
         if include_display and display:
             try:
                 words = await self._link.read_registers(
@@ -360,7 +397,7 @@ class SmgSettingsExecutor(BaseExecutor):
                 message=f'unknown setting "{key}"',
             )
 
-        if key in _PANEL_MODES and (
+        if (key in _PANEL_MODES or key in OP2_BY_KEY) and (
             type(display_value) not in (int, float)
             or display_value not in range(setting.raw_max + 1)
         ):
@@ -385,7 +422,7 @@ class SmgSettingsExecutor(BaseExecutor):
                 ),
             )
 
-        if key in _PANEL_MODES:
+        if key in _PANEL_MODES or key in OP2_BY_KEY:
             return await write_register_verified(
                 self._link,
                 address=setting.address,
@@ -630,10 +667,12 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         *,
         hub,
         inverter_serial: str | None,
+        inverter_id: str | None = None,
         nominal_pack_voltage: int = 24,
         timeout_s: float = 5.0,
     ) -> None:
         self._hub = hub
+        self._inverter_id = inverter_id
         self._inverter_serial = inverter_serial
         self._nominal_pack_voltage = nominal_pack_voltage
         self._timeout_s = timeout_s
@@ -686,6 +725,15 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         if command_name == "set_inverter_setting":
             current: dict[str, Any] = {"protocolNumber": protocol_number}
             self._add_session_identity(session, current)
+            key = payload.get("setting")
+            if not isinstance(key, str):
+                return {"ok": False, "readBack": None, "message": "Unknown setting"}
+            if key in OP2_BY_KEY and (
+                not self._inverter_id
+                or payload.get("inverterId") != self._inverter_id
+                or not valid_op2_target(payload)
+            ):
+                return {"ok": False, "readBack": None, "message": "Invalid OP2 setting or target"}
             # Compare with the session used below. Older clients omit these
             # fields. A supplied identity must be verifiable on this link.
             for field in ("protocolNumber", "deviceType", "firmware"):
@@ -698,9 +746,6 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             # EyeBond 1972 lists discrete ratings for this device only.
             if protocol_number == 11 and current.get("deviceType") == 0x7804:
                 ratings = {"outputVoltage": (220, 230, 240), "outputFrequency": (50, 60)}
-                key = payload.get("setting")
-                if not isinstance(key, str):
-                    return {"ok": False, "readBack": None, "message": "Unknown setting"}
                 choices = ratings.get(key)
                 if choices and payload.get("value") not in choices:
                     return {

@@ -716,7 +716,11 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("autoReturn", 680),
             ("buzzerModeA11", 678),
             ("powerSavingA11", 681),
+            ("op2OutputA11", 609),
+            ("op2OnHourA11", 610),
+            ("op2OffHourA11", 611),
         )
+        if address not in (609, 610, 611) or protocol in (4, 6)
         if address not in (678, 681) or protocol in (3, 4, 5, 6)
     ],
 )
@@ -731,13 +735,15 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
 
     if protocol in (1, 2, 11):
         address = {"backlight": 305, "autoReturn": 306}[setting]
-    inverter = FakeAnenji({**CAPTURED_REGISTERS, 184: protocol, address: 0})
+    inverter = FakeAnenji({**CAPTURED_REGISTERS, 184: protocol, 609: 0, 610: 0, 611: 0, address: 0})
     hub = await connected_link(inverter)
     try:
         serial = "99432604107106"
         assert await wait_for(lambda: hub.session_for(serial) is not None)
         private_key = _trusted_key(hass)
-        executor = EybondSmgSettingsExecutor(hub=hub, inverter_serial=serial)
+        executor = EybondSmgSettingsExecutor(
+            hub=hub, inverter_serial=serial, inverter_id=INVERTER_ID
+        )
         _install_executor(hass, INVERTER_ID, executor)
         # Native HA receives the signed command and payload from IslandCommandSender.
         payload = {
@@ -746,6 +752,8 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
             "value": 1,
             "nominalPackVoltage": 48,
         }
+        if setting.startswith("op2"):
+            payload.update(protocolNumber=protocol, deviceType=0x7803)
         body = _make_signed_body(
             private_key,
             "admin-key-1",
@@ -772,7 +780,18 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("setting", ["backlight", "autoReturn", "buzzerModeA11", "powerSavingA11"])
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "backlight",
+        "autoReturn",
+        "buzzerModeA11",
+        "powerSavingA11",
+        "op2OutputA11",
+        "op2OnHourA11",
+        "op2OffHourA11",
+    ],
+)
 @pytest.mark.parametrize("read_back", [1, 0, None], ids=["verified", "mismatch", "unavailable"])
 async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, setting, read_back):
     from custom_components.svitgrid.edge_api import EdgeCommandAckView
@@ -799,7 +818,7 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
     class Store:
         async def get_edge_box_state(self, device_id):
             assert device_id == board
-            return {"version": "2.195.0"}
+            return {"version": "2.196.0" if setting.startswith("op2") else "2.195.0"}
 
     store = Store()
     executor = EdgeBoxExecutor(

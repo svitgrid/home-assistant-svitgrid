@@ -187,7 +187,18 @@ async def test_unsigned_read_command_is_allowed(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("setting", ["backlight", "autoReturn", "buzzerModeA11", "powerSavingA11"])
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "backlight",
+        "autoReturn",
+        "buzzerModeA11",
+        "powerSavingA11",
+        "op2OutputA11",
+        "op2OnHourA11",
+        "op2OffHourA11",
+    ],
+)
 @pytest.mark.parametrize("version", [None, "unknown", "2.193.0", "2.193.99", "2.194.0", "2.194.99"])
 async def test_lcd_rejects_unsupported_board_before_enqueue(tmp_path, setting, version):
     class Store:
@@ -282,4 +293,50 @@ async def test_smartess_restore_requires_a_matching_saved_driver(tmp_path, prev)
     )
     with pytest.raises(NotImplementedError, match="unsupported_priority_profile"):
         await executor.dispatch("restore_priority_profile", {"prev": prev}, signing=SIGNING)
+    assert await queue.async_pending_count("EC-1") == 0
+
+
+async def test_op2_refuses_panel_only_firmware(tmp_path):
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            return {"version": "2.195.0"}
+
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(queue, "EC-1", "inv-1", ack_timeout_s=0.05, store=Store())
+    with pytest.raises(NotImplementedError, match="unsupported_lcd_firmware"):
+        await executor.dispatch(
+            "set_inverter_setting", {"setting": "op2OnHourA11", "value": 1}, signing=SIGNING
+        )
+    assert await queue.async_pending_count("EC-1") == 0
+
+
+@pytest.mark.parametrize(
+    "change", [{"deviceType": 0}, {"protocolNumber": 5}, {"value": 24}, {"value": 1.5}]
+)
+async def test_op2_relay_refuses_invalid_command_before_enqueue(tmp_path, change):
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            return {"version": "2.196.0"}
+
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        store=Store(),
+        ack_timeout_s=0.05,
+        inverter={"modelId": "anenji_anj_11kw", "protocolId": "eybond_at"},
+    )
+    payload = {
+        "inverterId": "inv-1",
+        "setting": "op2OnHourA11",
+        "value": 1,
+        "protocolNumber": 4,
+        "deviceType": 0x8401,
+    } | change
+    event = {**payload, "deviceId": "EC-1", "command": "set_inverter_setting"}
+    with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+        await executor.dispatch(
+            "set_inverter_setting", payload, signing={**SIGNING, "signedEventData": event}
+        )
     assert await queue.async_pending_count("EC-1") == 0
