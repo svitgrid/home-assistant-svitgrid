@@ -85,6 +85,7 @@ from .event_evaluator import (
     ZIGBEE_SIGNALS_KEY,
     EvaluatorDecision,
     evaluate_event,
+    fresh_inverter_reading,
     has_landed_writes,
     needs_cloud,
     needs_settings,
@@ -741,7 +742,8 @@ async def _tick(
             )
         try:
             reading = reading_entry["payload"]
-            if grid is not None:
+            # A delayed relay bit would otherwise carry into the next fresh sample.
+            if grid is not None and fresh_inverter_reading(reading, now_utc):
                 verdict = grid.observe(inverter_id, reading_entry.get("ts"), reading)
                 if verdict is not None:
                     reading = {**reading, INGEST_GRID_PRESENT_KEY: verdict}

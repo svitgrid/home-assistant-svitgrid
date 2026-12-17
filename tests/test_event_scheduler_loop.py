@@ -1892,6 +1892,29 @@ def _outage_rule() -> dict:
 
 
 @pytest.mark.asyncio
+async def test_delayed_relay_does_not_seed_the_next_grid_verdict():
+    from custom_components.svitgrid.harvest.event_scheduler_loop import GridPresenceTracker, _tick
+
+    grid = GridPresenceTracker()
+    sockets = _FakeSockets([_socket_row("boiler", on=True)])
+    events = FakeEventStore([_outage_rule()])
+    for row in (
+        _islanding("2026-06-29T09:30:00Z", False),
+        _islanding("2026-06-29T10:30:00Z", None),
+    ):
+        await _tick(
+            FakeStore([row]),
+            events,
+            lambda _i: _ok_executor(),
+            "UTC",
+            _NOW_IN_WINDOW,
+            sockets=sockets,
+            grid=grid,
+        )
+    assert sockets.switched == []
+
+
+@pytest.mark.asyncio
 async def test_an_outage_rule_holds_through_a_reading_without_the_relay_bit():
     from custom_components.svitgrid.harvest.event_scheduler_loop import (
         GridPresenceTracker,
