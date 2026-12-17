@@ -434,7 +434,7 @@ def _usable_grid_voltages(reading: dict) -> list[float]:
 # nothing on a reading older than _STALE_READING_MS (evaluator.ts
 # hasReadingDependentCondition): acting on a stale SOC risks a false start.
 _READING_CONDITION_TYPES = frozenset(
-    {"battery_soc", "pv_power", "load_power", "grid_voltage", "inverter_temperature"}
+    {"battery_soc", "pv_power", "load_power", "grid", "grid_voltage", "inverter_temperature"}
 )
 _STALE_READING_MS = 15 * 60_000.0
 
@@ -482,11 +482,23 @@ def fresh_inverter_reading(reading: dict, now_utc: datetime) -> bool:
     return ts is not None and -5 * 60_000 <= _now_ms(now_utc) - ts <= _STALE_READING_MS
 
 
-def _measurement_deferred(conditions: list, reading: dict, now_utc: datetime) -> bool:
-    return any(
-        isinstance(c, dict) and c.get("type") in {"grid", "inverter_temperature"}
-        for c in conditions
-    ) and not fresh_inverter_reading(reading, now_utc)
+def _measurement_deferred(
+    conditions: list, reading: dict, now_utc: datetime, *, renewal: bool = False
+) -> bool:
+    measured = {
+        c.get("type") for c in conditions if isinstance(c, dict) and isinstance(c.get("type"), str)
+    } & _READING_CONDITION_TYPES
+    if not measured:
+        return False
+    # Legacy SOC, load, PV and voltage events can start without a timestamp.
+    # Extending a timed write always requires a current measurement.
+    if (
+        not renewal
+        and "timestamp" not in reading
+        and not measured.intersection({"grid", "inverter_temperature"})
+    ):
+        return False
+    return not fresh_inverter_reading(reading, now_utc)
 
 
 def plausible_inverter_temperature(v) -> float | None:
@@ -2537,13 +2549,6 @@ def _eval_custom(
     if _measurement_deferred(conditions, reading, now_utc):
         return EvaluatorDecision(action="hold", commands=[], new_state=new_state)
 
-    # Other reading conditions defer on readings older than 15 minutes.
-    if any(isinstance(c, dict) and c.get("type") in _READING_CONDITION_TYPES for c in conditions):
-        reading_ms = _iso_to_ms(reading.get("timestamp"))
-        if reading_ms is not None and now_ms - reading_ms > _STALE_READING_MS:
-            _LOGGER.debug("Event %s: stale reading, deferring", event.get("id"))
-            return EvaluatorDecision(action="hold", commands=[], new_state=new_state)
-
     # Max A Charge is written only on the 19 LV models whose register was
     # measured; the API's capability gate is that same set. A model the
     # island does not know is refused, never capped to 0 A.
@@ -2857,9 +2862,8 @@ def _eval_priority_rule(
         return _priority_restore(event, exec_state, decision.new_state, now_utc)
 
     conditions = (event.get("config") or {}).get("customConditions") or []
-    # A hold can mean the grid or temperature reading was stale. Do not extend the write
-    # until a fresh reading confirms the rule still applies.
-    if _measurement_deferred(conditions, reading, now_utc):
+    # A hold can mean a stale reading. Wait for a fresh one before renewing.
+    if _measurement_deferred(conditions, reading, now_utc, renewal=True):
         return decision
     still_met = exec_state.get("status") == "active" and _evaluate_conditions(
         conditions, _custom_signals(reading), held=True
