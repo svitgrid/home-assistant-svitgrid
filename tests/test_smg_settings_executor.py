@@ -725,3 +725,60 @@ async def test_a_failed_span_read_leaves_the_blocks_out_but_answers_the_settings
 
     assert "blocks" not in result
     assert result["settings"]["buzzerMode"] == 3
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"protocolNumber": 6},
+        {"protocolNumber": 4.0},
+        {"deviceType": 0x8000},
+        {"deviceType": True},
+        {"firmware": "previous"},
+        {"firmware": None},
+    ],
+)
+async def test_panel_write_checks_the_viewed_identity_before_touching_a_register(change):
+    session = FakeLink({184: 4, 679: 0})
+    session.identity = DeviceIdentity(4, 0x8401, "unit", "8401_test")
+    ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
+    payload = {
+        "setting": "backlight",
+        "value": 1,
+        "protocolNumber": 4,
+        "deviceType": 0x8401,
+        "firmware": "8401_test",
+    }
+    result = await ex.dispatch("set_inverter_setting", payload | change)
+    assert not result["ok"]
+    assert not session.writes
+    assert (await ex.dispatch("set_inverter_setting", payload))["readBack"] == 1
+
+
+async def test_panel_write_cannot_confirm_a_type_missing_on_the_new_connection():
+    session = FakeLink({184: 4, 679: 0})
+    ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
+    result = await ex.dispatch(
+        "set_inverter_setting", {"setting": "backlight", "value": 1, "deviceType": 0x8401}
+    )
+    assert not result["ok"]
+    assert not session.writes
+
+
+@pytest.mark.parametrize(("key", "value"), [("outputVoltage", 225), ("outputFrequency", 55)])
+async def test_7804_does_not_accept_intermediate_output_ratings(key, value):
+    session = FakeLink(_collector_registers())
+    session.identity = DeviceIdentity(11, 0x7804, "unit", "7804_A6260126v1")
+    ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
+    result = await ex.dispatch("set_inverter_setting", {"setting": key, "value": value})
+    assert not result["ok"]
+    assert not session.writes
+
+
+async def test_7804_refuses_non_string_setting_without_writing():
+    session = FakeLink(_collector_registers())
+    session.identity = DeviceIdentity(11, 0x7804, "unit", "7804_A6260126v1")
+    ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
+    result = await ex.dispatch("set_inverter_setting", {"setting": ["outputVoltage"], "value": 220})
+    assert not result["ok"]
+    assert not session.writes

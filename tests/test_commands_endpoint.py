@@ -657,6 +657,9 @@ def _app_set_inverter_setting_body(
         **(payload_extra or {}),
         "validUntil": valid_until,
     }
+    for field in ("protocolNumber", "deviceType", "firmware"):
+        if field in payload:
+            event[field] = payload[field]
     payload.update(top_level_overrides or {})
     signature = sign_payload(event, private_key)
     return {
@@ -778,7 +781,13 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
     from tests.test_edge_api import BOX_KEY, _box, _call, _keystore, _poll
 
     private_key, pub_hex = generate_keypair()
-    body = _app_set_inverter_setting_body(private_key, "admin-key-1", setting=setting, value=1)
+    body = _app_set_inverter_setting_body(
+        private_key,
+        "admin-key-1",
+        setting=setting,
+        value=1,
+        payload_extra={"protocolNumber": 4, "deviceType": 0x8401, "firmware": "bench"},
+    )
     board = body["signedEventData"]["deviceId"]
     box = _box(
         board, inverters={INVERTER_ID: {"modelId": "anenji_anj_11kw", "protocolId": "eybond_at"}}
@@ -902,6 +911,30 @@ async def test_top_level_payload_that_disagrees_with_the_signed_event_is_refused
     assert resp.status == 403
     assert json.loads(resp.body)["error"] == "command_mismatch"
     assert executor.calls == [] and other.calls == []
+
+
+@pytest.mark.parametrize("field", ["protocolNumber", "deviceType", "firmware"])
+@pytest.mark.parametrize("mutation", ["drop", "replace", "unsigned"])
+async def test_relay_requires_exact_signed_panel_identity(hass, field, mutation):
+    private_key = _trusted_key(hass)
+    executor = _RelayingExecutor()
+    _install_executor(hass, INVERTER_ID, executor)
+    body = _app_set_inverter_setting_body(
+        private_key,
+        "admin-key-1",
+        setting="backlight",
+        value=1,
+        payload_extra={} if mutation == "unsigned" else {field: 1 if field != "firmware" else "v1"},
+    )
+    if mutation == "drop":
+        del body["payload"][field]
+    else:
+        body["payload"][field] = "v2" if field == "firmware" else True
+    resp = await SvitgridCommandsView().post(
+        _FakeRequest(hass, island_key_header=ISLAND_KEY, body=body)
+    )
+    assert resp.status == 403
+    assert executor.calls == []
 
 
 @pytest.mark.asyncio

@@ -727,6 +727,7 @@ RELAYED_EVENT_COMMANDS = frozenset({"set_inverter_setting"})
 # The board receives them unsigned on the cloud path too: the Anenji screen's
 # pack-voltage hint.
 UNSIGNED_SETTING_HINTS = frozenset({"nominalPackVoltage"})
+SIGNED_SETTING_IDENTITY = frozenset({"protocolNumber", "deviceType", "firmware"})
 
 
 class SvitgridCommandsView(HomeAssistantView):
@@ -790,7 +791,8 @@ class SvitgridCommandsView(HomeAssistantView):
         the board checks the same signature again. The payload must carry
         `inverterId`, `setting` and `value`, each equal (type included) to the
         event's, may carry `validUntil` only as the event signs it, and may
-        carry no other key but `UNSIGNED_SETTING_HINTS`, which the board also
+        carry optional inverter identity fields only when both maps agree.
+        The only unsigned keys are `UNSIGNED_SETTING_HINTS`, which the board also
         receives unsigned on the cloud path. Returns the payload to dispatch,
         or the refusal: `400 bad_request` for an event this path does not
         take, `403 command_mismatch` for a payload that disagrees with it.
@@ -811,10 +813,17 @@ class SvitgridCommandsView(HomeAssistantView):
         for key in ("inverterId", "setting", "value"):
             if key not in payload:
                 return self._json_error(403, "command_mismatch")
+        if (SIGNED_SETTING_IDENTITY & event.keys()) != (SIGNED_SETTING_IDENTITY & payload.keys()):
+            return self._json_error(403, "command_mismatch")
         for key, value in payload.items():
             if key in UNSIGNED_SETTING_HINTS:
                 continue
-            if key not in ("inverterId", "setting", "value", "validUntil") or key not in event:
+            if (
+                key not in ("inverterId", "setting", "value", "validUntil")
+                and key not in SIGNED_SETTING_IDENTITY
+            ):
+                return self._json_error(403, "command_mismatch")
+            if key not in event:
                 return self._json_error(403, "command_mismatch")
             signed = event[key]
             if type(value) is not type(signed) or value != signed:
