@@ -1007,7 +1007,10 @@ async def test_loop_hands_the_polls_envelope_switch_to_each_command(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("setting", ["op2OutputA11", "op2OnHourA11", "op2OffHourA11"])
+@pytest.mark.parametrize(
+    "setting",
+    ["op2OutputA11", "op2OnHourA11", "op2OffHourA11", "op2OverloadWarningA11", "acInputRangeA11"],
+)
 @pytest.mark.parametrize("signed_setting", [None, "backlight"])
 async def test_cloud_poller_never_dispatches_op2(setting, signed_setting):
     admin_priv, admin_pub = generate_keypair()

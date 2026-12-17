@@ -30,12 +30,13 @@ from ..eybond_at.identity import REG_PROTOCOL, DeviceIdentity
 from ..eybond_at.register_map import MAX_BLOCK_GAP, MAX_BLOCK_REGISTERS
 from ..eybond_at.session import TransactionFailed, WriteRefused
 from ..eybond_at.smg_settings import (
-    OP2_BY_KEY,
+    MANUAL_A11_BY_KEY,
     OP2_SETTINGS,
+    OPTIONAL_A11_WORDS,
     SmgSetting,
     smg_settings_for,
     unevaluatable_constraints_for,
-    valid_op2_target,
+    valid_manual_a11_target,
     validate_smg_settings,
 )
 from ..settings_read_plan import SMG_SYNC_SPANS, blocks_body
@@ -99,6 +100,15 @@ async def _read_op2(link: RegisterLink, timeout_s: float) -> dict[int, int]:
     return result
 
 
+async def _read_optional_word(
+    link: RegisterLink, setting: SmgSetting, timeout_s: float
+) -> list[int]:
+    words = await link.read_registers(setting.address, 1, timeout_s=timeout_s)
+    if len(words) == 1 and type(words[0]) is int and setting.contains(words[0]):
+        return words
+    return []
+
+
 async def write_register_verified(
     link: RegisterLink,
     *,
@@ -142,6 +152,16 @@ async def write_register_verified(
                     message="Incomplete or invalid OP2 settings",
                 )
             current = [op2[address]]
+        elif address in OPTIONAL_A11_WORDS:
+            current = await _read_optional_word(link, OPTIONAL_A11_WORDS[address], timeout_s)
+            if not current:
+                return VerifiedWrite(
+                    ok=False,
+                    skipped=False,
+                    written=value,
+                    read_back=None,
+                    message="Missing or invalid Com A11 word",
+                )
         else:
             current = await link.read_registers(address, 1, timeout_s=timeout_s)
         if address in _PANEL_MAX and (
@@ -163,7 +183,7 @@ async def write_register_verified(
                 message=f"register {address} already holds {value}",
             )
     except TransactionFailed:
-        if address in _PANEL_MAX or address in _OP2_ADDRESSES:
+        if address in _PANEL_MAX or address in _OP2_ADDRESSES or address in OPTIONAL_A11_WORDS:
             raise
         # Could not pre-read. Fall through and attempt the write anyway: the
         # read-back below is what decides the outcome.
@@ -331,9 +351,20 @@ class SmgSettingsExecutor(BaseExecutor):
             return {}
         display = sorted(s.address for s in self.settings if s.key in ("backlight", "autoReturn"))
         addresses = sorted(
-            {s.address for s in self.settings} - set(display) - {681} - _OP2_ADDRESSES
+            {s.address for s in self.settings}
+            - set(display)
+            - {681}
+            - _OP2_ADDRESSES
+            - OPTIONAL_A11_WORDS.keys()
         )
         values: dict[int, int] = {}
+        if include_display:
+            for setting in self.settings:
+                if setting.address in OPTIONAL_A11_WORDS:
+                    with suppress(TransactionFailed, TimeoutError):
+                        words = await _read_optional_word(self._link, setting, self._timeout_s)
+                        if words:
+                            values[setting.address] = words[0]
         if include_display and self.protocol_number in (4, 6):
             # A missing OP2 block must not hide the other settings.
             with suppress(TransactionFailed, TimeoutError):
@@ -397,16 +428,16 @@ class SmgSettingsExecutor(BaseExecutor):
                 message=f'unknown setting "{key}"',
             )
 
-        if (key in _PANEL_MODES or key in OP2_BY_KEY) and (
+        if (key in _PANEL_MODES or key in MANUAL_A11_BY_KEY) and (
             type(display_value) not in (int, float)
-            or display_value not in range(setting.raw_max + 1)
+            or display_value not in range(setting.raw_min, setting.raw_max + 1)
         ):
             return VerifiedWrite(
                 ok=False,
                 skipped=False,
                 written=0,
                 read_back=None,
-                message=f"Expected a mode from 0 to {setting.raw_max}.",
+                message=f"Expected a mode from {setting.raw_min} to {setting.raw_max}.",
             )
         raw = setting.to_raw(float(display_value))
         if not setting.contains(raw):
@@ -422,7 +453,7 @@ class SmgSettingsExecutor(BaseExecutor):
                 ),
             )
 
-        if key in _PANEL_MODES or key in OP2_BY_KEY:
+        if key in _PANEL_MODES or key in MANUAL_A11_BY_KEY:
             return await write_register_verified(
                 self._link,
                 address=setting.address,
@@ -728,12 +759,16 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             key = payload.get("setting")
             if not isinstance(key, str):
                 return {"ok": False, "readBack": None, "message": "Unknown setting"}
-            if key in OP2_BY_KEY and (
+            if key in MANUAL_A11_BY_KEY and (
                 not self._inverter_id
                 or payload.get("inverterId") != self._inverter_id
-                or not valid_op2_target(payload)
+                or not valid_manual_a11_target(payload)
             ):
-                return {"ok": False, "readBack": None, "message": "Invalid OP2 setting or target"}
+                return {
+                    "ok": False,
+                    "readBack": None,
+                    "message": "Invalid Com A11 setting or target",
+                }
             # Compare with the session used below. Older clients omit these
             # fields. A supplied identity must be verifiable on this link.
             for field in ("protocolNumber", "deviceType", "firmware"):

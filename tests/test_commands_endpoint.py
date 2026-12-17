@@ -716,12 +716,14 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("autoReturn", 680),
             ("buzzerModeA11", 678),
             ("powerSavingA11", 681),
+            ("op2OverloadWarningA11", 608),
+            ("acInputRangeA11", 677),
             ("op2OutputA11", 609),
             ("op2OnHourA11", 610),
             ("op2OffHourA11", 611),
         )
-        if address not in (609, 610, 611) or protocol in (4, 6)
-        if address not in (678, 681) or protocol in (3, 4, 5, 6)
+        if address not in (608, 609, 610, 611) or protocol in (4, 6)
+        if address not in (677, 678, 681) or protocol in (3, 4, 5, 6)
     ],
 )
 async def test_signed_display_reaches_eybond_once(hass, protocol, setting, address):
@@ -735,7 +737,17 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
 
     if protocol in (1, 2, 11):
         address = {"backlight": 305, "autoReturn": 306}[setting]
-    inverter = FakeAnenji({**CAPTURED_REGISTERS, 184: protocol, 609: 0, 610: 0, 611: 0, address: 0})
+    value = 100 if address == 608 else 1
+    inverter = FakeAnenji(
+        {
+            **CAPTURED_REGISTERS,
+            184: protocol,
+            609: 0,
+            610: 0,
+            611: 0,
+            address: 10 if address == 608 else 0,
+        }
+    )
     hub = await connected_link(inverter)
     try:
         serial = "99432604107106"
@@ -749,10 +761,10 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         payload = {
             "inverterId": INVERTER_ID,
             "setting": setting,
-            "value": 1,
+            "value": value,
             "nominalPackVoltage": 48,
         }
-        if setting.startswith("op2"):
+        if setting.startswith("op2") or address == 677:
             payload.update(protocolNumber=protocol, deviceType=0x7803)
         body = _make_signed_body(
             private_key,
@@ -770,10 +782,10 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
             assert response.status == 200, response.body
             reply = json.loads(response.body)
             if attempt == 0:
-                assert reply["result"]["ok"] and reply["result"]["readBack"] == 1
+                assert reply["result"]["ok"] and reply["result"]["readBack"] == value
             else:
                 assert reply["deduped"]
-        assert inverter.writes == [(address, 1)]
+        assert inverter.writes == [(address, value)]
     finally:
         await inverter.close()
         await hub.stop()
@@ -787,6 +799,8 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         "autoReturn",
         "buzzerModeA11",
         "powerSavingA11",
+        "op2OverloadWarningA11",
+        "acInputRangeA11",
         "op2OutputA11",
         "op2OnHourA11",
         "op2OffHourA11",
@@ -800,11 +814,14 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
     from tests.test_edge_api import BOX_KEY, _box, _call, _keystore, _poll
 
     private_key, pub_hex = generate_keypair()
+    value = 100 if setting == "op2OverloadWarningA11" else 1
+    if read_back == 1:
+        read_back = value
     body = _app_set_inverter_setting_body(
         private_key,
         "admin-key-1",
         setting=setting,
-        value=1,
+        value=value,
         payload_extra={"protocolNumber": 4, "deviceType": 0x8401, "firmware": "bench"},
     )
     board = body["signedEventData"]["deviceId"]
@@ -818,6 +835,8 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
     class Store:
         async def get_edge_box_state(self, device_id):
             assert device_id == board
+            if setting in ("acInputRangeA11", "op2OverloadWarningA11"):
+                return {"version": "2.197.0"}
             return {"version": "2.196.0" if setting.startswith("op2") else "2.195.0"}
 
     store = Store()
@@ -838,9 +857,9 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
 
     # The S3 acknowledges the command even when the readback fails.
     result = {
-        "ok": read_back == 1,
+        "ok": read_back == value,
         "readBack": read_back,
-        "message": None if read_back == 1 else "readback failed",
+        "message": None if read_back == value else "readback failed",
     }
 
     async def board_ack():

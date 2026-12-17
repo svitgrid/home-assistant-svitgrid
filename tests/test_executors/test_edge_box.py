@@ -340,3 +340,20 @@ async def test_op2_relay_refuses_invalid_command_before_enqueue(tmp_path, change
             "set_inverter_setting", payload, signing={**SIGNING, "signedEventData": event}
         )
     assert await queue.async_pending_count("EC-1") == 0
+
+
+@pytest.mark.parametrize("setting", ["op2OverloadWarningA11", "acInputRangeA11"])
+async def test_manual_a11_requires_new_firmware(tmp_path, setting):
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            return {"version": "2.196.99"}
+
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(queue, "EC-1", "inv-1", ack_timeout_s=0.05, store=Store())
+    with pytest.raises(NotImplementedError, match="unsupported_lcd_firmware"):
+        await executor.dispatch(
+            "set_inverter_setting",
+            {"setting": setting, "value": 10 if setting.startswith("op2") else 1},
+            signing=SIGNING,
+        )
+    assert await queue.async_pending_count("EC-1") == 0
