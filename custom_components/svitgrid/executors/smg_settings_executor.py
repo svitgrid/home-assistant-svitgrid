@@ -25,7 +25,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from ..eybond_at.identity import REG_PROTOCOL
+from ..eybond_at.identity import REG_PROTOCOL, DeviceIdentity
 from ..eybond_at.register_map import MAX_BLOCK_GAP, MAX_BLOCK_REGISTERS
 from ..eybond_at.session import TransactionFailed, WriteRefused
 from ..eybond_at.smg_settings import (
@@ -627,6 +627,18 @@ class EybondSmgSettingsExecutor(BaseExecutor):
     async def set_battery_charge(self, payload: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError("EybondSmgSettingsExecutor does not support set_battery_charge")
 
+    def _add_session_identity(self, session: RegisterLink, body: dict) -> None:
+        """Use the hub's handshake only when the fresh protocol still matches."""
+        identity = getattr(session, "identity", None)
+        if (
+            isinstance(identity, DeviceIdentity)
+            and identity.serial == self._inverter_serial
+            and identity.protocol_number == body["protocolNumber"]
+        ):
+            body["deviceType"] = identity.device_type
+            if identity.firmware.strip():
+                body["firmware"] = identity.firmware
+
     async def read_sync_body(self) -> dict | None:
         """The settings snapshot body from the collector connected right now.
 
@@ -638,7 +650,10 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             raise NoCollectorConnected(
                 f"no collector connected for serial {self._inverter_serial!r}"
             )
-        return await read_smg_sync_body(session, timeout_s=self._timeout_s)
+        body = await read_smg_sync_body(session, timeout_s=self._timeout_s)
+        if body is not None:
+            self._add_session_identity(session, body)
+        return body
 
     async def dispatch(
         self,
@@ -670,6 +685,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                 body = await read_smg_sync_body(session, timeout_s=self._timeout_s)
             except Exception:  # noqa: BLE001 — the catalogue answer stands on its own
                 body = None
-            if body is not None:
+            self._add_session_identity(session, result)
+            if body is not None and body["protocolNumber"] == protocol_number:
                 result["blocks"] = body["blocks"]
         return result
