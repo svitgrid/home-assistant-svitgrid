@@ -18,18 +18,33 @@
     "ev_charger",
     "pi30_thresholds",
     "p17_thresholds",
-    "must_thresholds"
+    "must_thresholds",
+    "bat_supply_grid_cut"
   ],
   "edgeActions": ["smart_device", "smart_device_except"],
   "edgeModes": ["lower_consumption", "consume_from_sun"],
   "writingModes": ["battery_charge", "use_battery", "sell_to_grid", "gen_force"],
   "conditionTypes": [
+    "reading_value",
     "inverter_temperature",
     "bms_temperature",
     "zigbee_temperature",
     "zigbee_humidity",
     "zigbee_socket_power",
     "zigbee_socket_on"
+  ],
+  "readingValueMetrics": [
+    "grid_export_w",
+    "grid_import_w",
+    "battery_charge_w",
+    "battery_discharge_w",
+    "battery_temperature_c",
+    "battery_voltage_v",
+    "grid_frequency_hz",
+    "generator_power_w",
+    "pv_energy_today_kwh",
+    "export_energy_today_kwh",
+    "import_energy_today_kwh"
   ],
   "brandKinds": {
     "deye": {

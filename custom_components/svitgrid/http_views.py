@@ -58,6 +58,7 @@ from .island_auth import island_key_present_and_valid, island_request_authorized
 from .island_lan import (
     ACTION_TRUST_KEY,
     ISLAND_LAN_VIEWS,
+    accepts_event_metrics,
     revoke_signed_key,
     signed_lan_request,
     signed_write_freshness_error,
@@ -1307,6 +1308,9 @@ class SvitgridEventsView(_IslandEventViewMixin, HomeAssistantView):
 
         # --- Store the signed copy (authoritative source) ---
 
+        if not await accepts_event_metrics(hass, signed_event_data, keystore):
+            return self._json_error(400, "invalid_reading_condition")
+
         # The phone's signature is kept untouched beside the event: on an edge
         # box the scheduler hands it on with the event's commands.
         await event_store.async_upsert_event(
@@ -1406,6 +1410,9 @@ class SvitgridEventDetailView(_IslandEventViewMixin, HomeAssistantView):
         stale = signed_write_freshness_error(hass, signed_event_data, "PUT /events/{id}")
         if stale is not None:
             return stale
+
+        if not await accepts_event_metrics(hass, signed_event_data, keystore):
+            return self._json_error(400, "invalid_reading_condition")
 
         # The phone's signature is kept untouched beside the event: on an edge
         # box the scheduler hands it on with the event's commands.

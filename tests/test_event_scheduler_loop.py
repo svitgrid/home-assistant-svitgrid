@@ -2089,3 +2089,66 @@ async def test_smg_cancel_rechecks_the_map_before_relaying_the_restore():
         "inverterId": "inv-1",
     }
     assert "evt-1" not in events._events
+
+
+@pytest.mark.parametrize("number", [4, 11])
+async def test_reading_value_uses_current_target_and_keeps_profile_gate(number):
+    from datetime import timedelta
+
+    from custom_components.svitgrid.harvest.event_scheduler_loop import _tick
+
+    inverter = {"modelId": "anenji_anj_4200", "protocolId": "eybond_at"}
+    settings = {
+        "kind": "smg",
+        "model_id": inverter["modelId"],
+        "inverter_id": "inv-1",
+        "body": {"protocolNumber": number},
+    }
+    event = _make_use_battery_event()
+    event.update(
+        mode="custom",
+        schedule={"recurrence": "always"},
+        config={
+            "customActions": [{"type": "priority_profile", "profile": "grid_charge"}],
+            "customConditions": [
+                {
+                    "type": "reading_value",
+                    "metric": "battery_voltage_v",
+                    "op": "lte",
+                    "threshold": 48,
+                }
+            ],
+        },
+    )
+    events = FakeEventStore([event])
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"prev": {"protocol": "smg2"}, "commandId": "c1"}
+
+    async def tick(voltage, age):
+        target = _reading_at()
+        other = _reading_at("inv-2")
+        target["payload"].update(
+            timestamp=(_NOW_IN_WINDOW - timedelta(minutes=age)).isoformat(), batteryVoltage=voltage
+        )
+        other["payload"].update(timestamp=_NOW_IN_WINDOW.isoformat(), batteryVoltage=45)
+        await _tick(
+            FakeStore([other, target]),
+            events,
+            lambda _: executor,
+            "UTC",
+            _NOW_IN_WINDOW,
+            lambda _: inverter,
+            settings_for=AsyncMock(return_value=settings),
+        )
+
+    for _ in range(2):
+        await tick(51, 0)
+        await tick(45, 16)
+    executor.dispatch.assert_not_awaited()
+    await tick(45, 0)
+    await tick(45, 0)
+    if number == 11:
+        executor.dispatch.assert_awaited_once()
+        assert executor.dispatch.call_args.args[0] == "apply_priority_profile"
+    else:
+        executor.dispatch.assert_not_awaited()

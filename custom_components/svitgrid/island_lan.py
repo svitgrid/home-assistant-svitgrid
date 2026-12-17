@@ -82,6 +82,7 @@ from .entry_reload import update_entry_skipping_listener_reload
 from .file_log import LOG_SUBDIR
 from .harvest.brand_commands import is_smg_priority_inverter, island_writes
 from .harvest.event_evaluator import fresh_inverter_reading, plausible_inverter_temperature
+from .harvest.reading_metrics import reading_metrics, valid_metric_condition
 from .harvest_config_apply import apply_read_source_change, probe_modbus_reachable
 from .inverter_entry import harvest_config_from_api
 from .island_auth import island_key_present_and_valid
@@ -761,7 +762,7 @@ _ZIGBEE_CONDITION_TYPES = (
 async def _advertise_condition_types(
     hass, entry, adverts: dict[str, dict], *, edge_island: bool = False
 ) -> None:
-    """Add `conditionTypes`, the temperature conditions the island scheduler
+    """Add `conditionTypes`, the measured conditions the island scheduler
     evaluates, to each inverter's advert (svitgrid#1328).
 
     The app hides both as cloud-only on a true island unless the advert names
@@ -785,6 +786,7 @@ async def _advertise_condition_types(
         return
     state = hass.data.get(DOMAIN, {}).get(entry.entry_id) or {}
     hot: set[str] = set()
+    metrics = {}
     store = state.get("store")
     if store is not None:
         try:
@@ -793,6 +795,7 @@ async def _advertise_condition_types(
                 payload = row.get("payload") or {}
                 if not fresh_inverter_reading(payload, now):
                     continue
+                metrics[row.get("inverterId")] = list(reading_metrics(payload))
                 if plausible_inverter_temperature(payload.get("inverterTemperature")) is not None:
                     hot.add(row.get("inverterId"))
         except Exception:  # noqa: BLE001
@@ -816,10 +819,53 @@ async def _advertise_condition_types(
             for t, has in (("inverter_temperature", inverter_id in hot), ("bms_temperature", bms))
             if has
         ]
+        if metrics.get(inverter_id):
+            types.insert(0, "reading_value")
+            advert["readingConditions"] = {"metrics": metrics[inverter_id]}
         if edge_island:
             types.extend(_ZIGBEE_CONDITION_TYPES)
         if types:
             advert["conditionTypes"] = types
+
+
+async def accepts_event_metrics(hass, event: dict, keystore) -> bool:
+    """Check the signed target against its own fresh reading at save time."""
+    config = event.get("config")
+    if not isinstance(config, dict):
+        return True
+    conditions = config.get("customConditions") or []
+    if not isinstance(conditions, list):
+        return False
+    measured = [c for c in conditions if isinstance(c, dict) and c.get("type") == "reading_value"]
+    if not measured:
+        return True
+    target = event.get("inverterId")
+    if not isinstance(target, str) or not target or not all(map(valid_metric_condition, measured)):
+        return False
+    # A missing measurement must never prevent disabling and restoring a rule.
+    if event.get("enabled", True) is False:
+        return True
+    entries = _entries(hass)
+    state = await keystore.load()
+    boxes = list(getattr(state, "edge_boxes", {}).values())
+    if not entries or target not in _inverter_adverts(hass, boxes):
+        return False
+    store = hass.data[DOMAIN].get(entries[0].entry_id, {}).get("store")
+    if store is None:
+        return False
+    try:
+        rows = await store.live_snapshot()
+    except Exception:  # noqa: BLE001
+        _LOGGER.warning("Could not read inverter measurements for event validation", exc_info=True)
+        return False
+    for row in rows:
+        if row.get("inverterId") == target:
+            reading = row.get("payload") or {}
+            if not fresh_inverter_reading(reading, datetime.now(UTC)):
+                return False
+            metrics = reading_metrics(reading)
+            return all(c["metric"] in metrics for c in measured)
+    return False
 
 
 def _valid_phone_report(value) -> dict | None:

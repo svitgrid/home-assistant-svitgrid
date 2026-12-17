@@ -1511,3 +1511,25 @@ def test_priority_maintenance_completion_marker_ends_with_the_window():
     decision = _maint(event, {"batterySoc": 80}, state, _MAINT, inverter=_PI30, model_id=None)
     assert decision.action == "hold"
     assert "completed" not in decision.new_state
+
+
+def test_reading_value_renews_smg_and_srne_priority_only_on_fresh_measurement():
+    for inv, settings in [
+        (
+            {"modelId": "anenji_anj_6200", "protocolId": "eybond_at"},
+            {"kind": "smg", "body": {"protocolNumber": 11}},
+        ),
+        ({"modelId": "srne_anenji_12k", "protocolId": "solarman"}, None),
+    ]:
+        state = {"status": "active", "priorityRevertAt": int(_NOW.timestamp()) + 25 * 60}
+        event = _priority_rule(state)
+        event["config"]["customConditions"] = [
+            dict(type="reading_value", metric="grid_import_w", op="gte", threshold=300)
+        ]
+        for ts in (None, _ago(16), _ago(0)):
+            reading = {**_RULE_READING, "gridPower": 400, "timestamp": ts}
+            d = evaluate_event(event, reading, state, _NOW, TZ, inverter=inv, settings=settings)
+            if ts == _ago(0):
+                assert d.commands[0][0] == "apply_priority_profile"
+            else:
+                assert d.commands == []

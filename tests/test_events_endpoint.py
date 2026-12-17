@@ -1009,3 +1009,69 @@ async def test_events_get_does_not_echo_signing(hass):
     events = json.loads(resp.body)["events"]
     assert [e["id"] for e in events] == [EVENT_ID]
     assert "signing" not in events[0]
+
+
+@pytest.mark.parametrize("method", ["post", "put"])
+async def test_reading_value_save_checks_metric_target_and_thresholds(hass, method):
+    from datetime import UTC, datetime, timedelta
+
+    from tests.test_island_lan import _EdgeStore, _entry_state, _ha_entry, _live
+
+    private_key, pub_hex = generate_keypair()
+    _install_keystore(hass, trusted_public_keys_hex={"key": pub_hex})
+    store = _install_event_store(hass)
+    entry = _ha_entry(hass, "inv-abc", "other", "old")
+    _entry_state(
+        hass,
+        entry,
+        store=_EdgeStore(
+            live=[
+                _live("inv-abc", batteryVoltage=52),
+                _live("other", gridPower=200),
+                _live(
+                    "old",
+                    batteryVoltage=51,
+                    timestamp=(datetime.now(UTC) - timedelta(minutes=20)).isoformat(),
+                ),
+                _live("removed", batteryVoltage=51),
+            ]
+        ),
+    )
+
+    async def save(target="inv-abc", **overrides):
+        c = {
+            "type": "reading_value",
+            "op": "lte",
+            "metric": "battery_voltage_v",
+            "threshold": 48,
+            "releaseThreshold": 50,
+            **overrides,
+        }
+        event = {
+            **_make_event(),
+            "mode": "custom",
+            "inverterId": target,
+            "config": {"customConditions": [c]},
+        }
+        body = _make_signed_write_body(private_key, "key", event)
+        req = _FakeRequest(hass, island_key_header=ISLAND_KEY, body=body)
+        if method == "put":
+            return await SvitgridEventDetailView().put(req, EVENT_ID)
+        return await SvitgridEventsView().post(req)
+
+    for key in ("other", "old", "removed", None):
+        assert (await save(key)).status == 400
+    for change in [
+        dict(metric="unknown"),
+        dict(threshold=-1),
+        dict(releaseThreshold=1001),
+        dict(threshold=True),
+        dict(op="gt"),
+        dict(releaseThreshold=47),
+        dict(op="gte"),
+        dict(releaseThreshold=None),
+    ]:
+        assert (await save(**change)).status == 400
+    assert not store.upsert_calls
+    assert (await save()).status == 200
+    assert len(store.upsert_calls) == 1
