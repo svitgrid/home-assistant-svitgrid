@@ -2155,7 +2155,10 @@ async def test_reading_value_uses_current_target_and_keeps_profile_gate(number):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("setting", ["op2OutputA11", "op2OnHourA11", "op2OffHourA11"])
+@pytest.mark.parametrize(
+    "setting",
+    ["op2OutputA11", "op2OnHourA11", "op2OffHourA11", "op2OverloadWarningA11", "acInputRangeA11"],
+)
 @pytest.mark.parametrize("relay", [False, True])
 async def test_legacy_action_cannot_dispatch_manual_op2(setting, relay):
     from custom_components.svitgrid.harvest.event_scheduler_loop import _dispatch_all

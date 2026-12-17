@@ -334,27 +334,31 @@ OP2_SETTINGS = (
     SmgSetting("op2OnHourA11", 610, 1, "h", 0, 0, 23, SmgRisk.PROTECTIVE),
     SmgSetting("op2OffHourA11", 611, 1, "h", 0, 0, 23, SmgRisk.PROTECTIVE),
 )
-OP2_BY_KEY = {s.key: s for s in OP2_SETTINGS}
+# These words are independent of the 609–611 block and of each other.
+_OVERLOAD = SmgSetting("op2OverloadWarningA11", 608, 1, "%", 0, 10, 100, SmgRisk.PROTECTIVE)
+_INPUT = SmgSetting("acInputRangeA11", 677, 1, "", 0, 0, 2, SmgRisk.PROTECTIVE)
+OPTIONAL_A11_WORDS = {s.address: s for s in (_OVERLOAD, _INPUT)}
+MANUAL_A11_BY_KEY = {s.key: s for s in (*OP2_SETTINGS, _OVERLOAD, _INPUT)}
 
 
-def is_manual_op2_write(command: str, payload: dict) -> bool:
+def is_manual_a11_write(command: str, payload: dict) -> bool:
     """Only the signed LAN settings route may dispatch these writes."""
     key = payload.get("setting")
-    return command == "set_inverter_setting" and isinstance(key, str) and key in OP2_BY_KEY
+    return command == "set_inverter_setting" and isinstance(key, str) and key in MANUAL_A11_BY_KEY
 
 
-def valid_op2_target(payload: dict) -> bool:
+def valid_manual_a11_target(payload: dict) -> bool:
     number = payload.get("protocolNumber")
     device = payload.get("deviceType")
     value = payload.get("value")
-    setting = OP2_BY_KEY[payload["setting"]]
+    setting = MANUAL_A11_BY_KEY[payload["setting"]]
     return (
         type(number) is int
-        and number in (4, 6)
+        and number in ((3, 4, 5, 6) if setting is _INPUT else (4, 6))
         and type(device) is int
         and 0 < device < 65535
         and type(value) in (int, float)
-        and value in range(setting.raw_max + 1)
+        and value in range(setting.raw_min, setting.raw_max + 1)
     )
 
 
@@ -377,7 +381,8 @@ def smg_settings_for(*, protocol_number: int, nominal_pack_voltage: int) -> list
     # Com A11 lists only 0 (timed off) and 1 (always on) for register 679.
     if protocol_number in (3, 4, 5, 6):
         return [
-            *(OP2_SETTINGS if protocol_number in (4, 6) else ()),
+            *((_OVERLOAD, *OP2_SETTINGS) if protocol_number in (4, 6) else ()),
+            _INPUT,
             SmgSetting("buzzerModeA11", 678, 1, "", 0, 0, 3),
             SmgSetting("backlight", 679, 1, "", 0, 0, 1),
             SmgSetting("autoReturn", 680, 1, "", 0, 0, 1),

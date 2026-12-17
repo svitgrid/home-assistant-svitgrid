@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ..bms_roster import parse_semver
-from ..eybond_at.smg_settings import OP2_BY_KEY, valid_op2_target
+from ..eybond_at.smg_settings import MANUAL_A11_BY_KEY, OPTIONAL_A11_WORDS, valid_manual_a11_target
 from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
 from ..settings_read_plan import ANENJI_MODELS
 from ..settings_sync import SMG_IDENTITY_CONFLICT
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 # candidate is 2.195.0. The 2.194 release line lacks panel commands.
 SMG_DISPLAY_MIN_S3 = (2, 195, 0)
 SMG_OP2_MIN_S3 = (2, 196, 0)
+SMG_RANGE_MIN_S3 = (2, 197, 0)
 
 # The commands the box refuses without a phone signature
 # (`command_requires_signature`, firmware `command_auth.c`), vendored from the
@@ -141,7 +142,7 @@ class EdgeBoxExecutor(BaseExecutor):
             "autoReturn",
             "buzzerModeA11",
             "powerSavingA11",
-            *OP2_BY_KEY,
+            *MANUAL_A11_BY_KEY,
         ):
             state = (
                 await self._store.get_edge_box_state(self._device_id)
@@ -149,8 +150,13 @@ class EdgeBoxExecutor(BaseExecutor):
                 else None
             )
             version = parse_semver(state.get("version")) if isinstance(state, dict) else None
-            op2 = payload.get("setting") in OP2_BY_KEY
-            if version is None or version < (SMG_OP2_MIN_S3 if op2 else SMG_DISPLAY_MIN_S3):
+            manual = MANUAL_A11_BY_KEY.get(payload["setting"])
+            minimum = SMG_DISPLAY_MIN_S3
+            if manual:
+                minimum = (
+                    SMG_RANGE_MIN_S3 if manual.address in OPTIONAL_A11_WORDS else SMG_OP2_MIN_S3
+                )
+            if version is None or version < minimum:
                 raise NotImplementedError("unsupported_lcd_firmware")
             # The queue adds the adopted inverter ID. Never redirect a signed
             # panel command to a different inverter or a replacement board.
@@ -158,7 +164,7 @@ class EdgeBoxExecutor(BaseExecutor):
             model = self._inverter.get("modelId") if self._inverter else None
             if (
                 not isinstance(model, str)
-                or (op2 and not valid_op2_target(payload))
+                or (manual and not valid_manual_a11_target(payload))
                 or model not in ANENJI_MODELS
                 or not self._inverter_id
                 or payload.get("inverterId") != self._inverter_id

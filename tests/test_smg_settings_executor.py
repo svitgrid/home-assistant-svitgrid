@@ -891,3 +891,90 @@ async def test_op2_needs_matching_handshake_and_a_successful_pre_read():
     with pytest.raises(TransactionFailed):
         await ex.dispatch("set_inverter_setting", payload)
     assert not session.writes
+
+
+@pytest.mark.parametrize(
+    "address,key,low,high,maps",
+    [
+        (608, "op2OverloadWarningA11", 10, 100, (4, 6)),
+        (677, "acInputRangeA11", 0, 2, (3, 4, 5, 6)),
+    ],
+)
+@pytest.mark.parametrize("protocol", [1, 2, 3, 4, 5, 6, 11])
+async def test_manual_a11_range_and_identity(address, key, low, high, maps, protocol):
+    session = FakeLink({184: protocol, address: low, 678: 1})
+    session.identity = DeviceIdentity(protocol, 0x8401, "unit", "test")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv"
+    )
+    payload = {
+        "inverterId": "inv",
+        "protocolNumber": protocol,
+        "deviceType": 0x8401,
+        "setting": key,
+        "value": high,
+    }
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+
+    async def refused(change):
+        assert not (await ex.dispatch("set_inverter_setting", payload | change))["ok"]
+        assert not session.writes
+
+    if protocol not in maps:
+        assert key not in settings
+        await refused({})
+        return
+    assert settings[key] == low
+    for value in (low - 1, high + 1, low + 0.5, str(low), True):
+        await refused({"value": value})
+    for change in (
+        {"deviceType": 0},
+        {"deviceType": 0x7803},
+        {"protocolNumber": None},
+        {"inverterId": "another"},
+        {"firmware": "other"},
+    ):
+        await refused(change)
+    for raw in (low - 1, high + 1, 65535, None):
+        session.registers[address] = raw
+        await refused({})
+        assert key not in (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    session.registers[address] = low
+    for value in [high, high, low]:
+        result = await ex.dispatch("set_inverter_setting", payload | {"value": value})
+        assert result["ok"] and result["readBack"] == value
+    assert session.writes == [(address, high), (address, low)]
+    session.read_only = {address}
+    result = await ex.dispatch("set_inverter_setting", payload)
+    assert not result["ok"] and result["readBack"] == low
+
+
+@pytest.mark.parametrize(
+    "missing,other", [(608, "acInputRangeA11"), (677, "op2OverloadWarningA11")]
+)
+async def test_optional_a11_registers_read_independently(missing, other):
+    class MissingWord(FakeLink):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            if address <= missing < address + count:
+                raise TransactionFailed("unsupported")
+            return await super().read_registers(address, count, timeout_s)
+
+    session = MissingWord({184: 4, 608: 80, 677: 1, 678: 1, 609: 1, 610: 6, 611: 23})
+    session.identity = DeviceIdentity(4, 0x8401, "unit", "test")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv"
+    )
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert other in settings and settings["buzzerModeA11"] == settings["op2OutputA11"] == 1
+    key = "acInputRangeA11" if missing == 677 else "op2OverloadWarningA11"
+    assert key not in settings
+    payload = {
+        "inverterId": "inv",
+        "protocolNumber": 4,
+        "deviceType": 0x8401,
+        "setting": key,
+        "value": 2 if missing == 677 else 40,
+    }
+    with pytest.raises(TransactionFailed):
+        await ex.dispatch("set_inverter_setting", payload)
+    assert not session.writes
