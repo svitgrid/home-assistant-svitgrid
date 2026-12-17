@@ -6,14 +6,14 @@ Which models have settings, and which registers hold them, lives in
 part: they reach the device through ``harvest.transport``, or for an SMG II
 inverter through the EyBond collector's session.
 
-Only the Deye-family read is POSTed to the cloud. Every other kind is read
-and cached for the island settings view, and never leaves the house from
-here.
+Cloud-enabled entries upload Deye and identified native EyBond reads.
+Every supported kind is cached for the island settings view.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from datetime import UTC, datetime
@@ -795,6 +795,25 @@ def _note_read_success(inverter_id: str, failing: set[str] | None) -> None:
         _LOGGER.info("settings_sync: settings of inverter %s read again", inverter_id)
 
 
+def _smg_still_bound(entry, api_key, inverter_id, model_id, serial) -> bool:
+    """A collector sweep can span a cloud opt-out or an inverter replacement."""
+    if not _cloud_ingest_enabled(entry) or entry.data.get("api_key") != api_key:
+        return False
+    matching = [
+        inv for inv in entry.data.get("inverters") or [] if inv.get("inverter_id") == inverter_id
+    ]
+    if len(matching) != 1:
+        return False
+    inv = matching[0]
+    cfg = inv.get("harvest_config") or {}
+    return (
+        _is_eybond(cfg)
+        and cfg.get("model_id") == model_id
+        and inv.get("model_id", model_id) == model_id
+        and cfg.get("inverter_serial") == serial
+    )
+
+
 async def sync_inverter_once(
     hass,
     api_client,
@@ -811,16 +830,15 @@ async def sync_inverter_once(
     snapshots: dict[str, dict] | None = None,
     failing: set[str] | None = None,
     eybond_hub=None,
+    entry=None,
 ) -> bool:
     """One settings-sync cycle for a single already-eligible inverter.
 
     Read -> cache -> hash -> ``should_upload`` -> POST.
 
-    Only a Deye-family inverter goes past the cache. Any other kind
-    (LuxPower, MUST, SMG II, Solis) is read with ``read_settings_snapshot``,
-    cached in ``snapshots``, and never POSTed: the cloud upload from this
-    add-on stays Deye-only. ``eybond_hub`` is the running EyBond hub, which
-    an SMG II read needs.
+    Deye and native EyBond snapshots can upload with cloud ingest enabled.
+    An EyBond upload needs a live session matching the inverter serial and
+    protocol. All other kinds stay local.
 
     ``snapshots`` maps ``inverter_id`` to the last successful read (for a
     Deye: ``inverter_id``, ``model_id``, ``start_register``, ``registers``,
@@ -859,6 +877,12 @@ async def sync_inverter_once(
     if plan is None:  # pragma: no cover — caller already filtered this
         return False
     if plan.kind != "deye":
+        serial = cfg.get("inverter_serial")
+        session = (
+            eybond_hub.session_for(serial)
+            if cloud_ingest_enabled and plan.kind == "smg" and eybond_hub and serial
+            else None
+        )
         read_errors: list[str] = []
         snapshot = await read_settings_snapshot(
             hass, plan, inverter_id, model_id, cfg, eybond_hub=eybond_hub, errors_out=read_errors
@@ -869,7 +893,49 @@ async def sync_inverter_once(
         _note_read_success(inverter_id, failing)
         if snapshots is not None:
             snapshots[inverter_id] = snapshot
-        return False
+        if (
+            session is None
+            or not api_key
+            or not inverter_id
+            or cfg.get("model_id") != model_id
+            or cfg.get("inverter_serial") != serial
+            or eybond_hub.session_for(serial) is not session
+            or (
+                entry is not None
+                and (
+                    _eybond_hub_of(hass, entry) is not eybond_hub
+                    or not _smg_still_bound(entry, api_key, inverter_id, model_id, serial)
+                )
+            )
+            or (backoff_until is not None and now < backoff_until.get(inverter_id, 0))
+        ):
+            return False
+        # read_sync_body adds register 171 only when the live serial and
+        # protocol match the handshake. Never upload a saved LAN snapshot.
+        body = snapshot["body"]
+        device = body.get("deviceType")
+        if type(device) is not int or not 0 < device < 65535:
+            return False
+        checked, error = onboarding_body("smg", body)
+        if error:
+            return False
+        checked["deviceType"] = device
+        if "firmware" in body:
+            checked["firmware"] = body["firmware"]
+        # The same words may describe another layout or optional block.
+        digest = registers_hash(list(json.dumps([model_id, checked], sort_keys=True).encode()))
+        return await _upload_if_due(
+            api_client.sync_smg_settings,
+            api_key,
+            inverter_id,
+            model_id,
+            {"body": checked},
+            digest,
+            cache,
+            now,
+            heartbeat_s,
+            backoff_until,
+        )
 
     if cloud_ingest_enabled and backoff_until is not None:
         until = backoff_until.get(inverter_id)
@@ -919,21 +985,31 @@ async def sync_inverter_once(
         return False
 
     new_hash = settings_upload_hash(registers, mode_word)
-    cached_hash, last_uploaded = cache.get(inverter_id, (0, 0))
+    data = {"start_register": start, "registers": registers}
+    if mode_word is not None:
+        data["battery_mode_register"] = mode_word
+    return await _upload_if_due(
+        api_client.sync_settings,
+        api_key,
+        inverter_id,
+        model_id,
+        data,
+        new_hash,
+        cache,
+        now,
+        heartbeat_s,
+        backoff_until,
+    )
 
+
+async def _upload_if_due(
+    post, api_key, inverter_id, model_id, data, new_hash, cache, now, heartbeat_s, backoff_until
+) -> bool:
+    cached_hash, last_uploaded = cache.get(inverter_id, (0, 0))
     if not should_upload(new_hash, cached_hash, last_uploaded, now, heartbeat_s):
         return False
-
-    extra = {"battery_mode_register": mode_word} if mode_word is not None else {}
     try:
-        ok = await api_client.sync_settings(
-            api_key=api_key,
-            inverter_id=inverter_id,
-            model_id=model_id,
-            start_register=start,
-            registers=registers,
-            **extra,
-        )
+        ok = await post(api_key=api_key, inverter_id=inverter_id, model_id=model_id, **data)
     except SettingsSyncRejected as exc:
         if backoff_until is not None:
             backoff_until[inverter_id] = now + SETTINGS_SYNC_BACKOFF_S
@@ -970,6 +1046,7 @@ async def settings_sync_tick(
     snapshots: dict[str, dict] | None = None,
     failing: set[str] | None = None,
     eybond_hub=None,
+    entry=None,
 ) -> None:
     """One pass over every inverter on an entry: sync each eligible one.
 
@@ -1004,10 +1081,12 @@ async def settings_sync_tick(
                 heartbeat_s=heartbeat_s,
                 now_monotonic_fn=now_monotonic_fn,
                 backoff_until=backoff_until,
-                cloud_ingest_enabled=cloud_ingest_enabled,
+                cloud_ingest_enabled=cloud_ingest_enabled
+                and (not _is_eybond(cfg) or inv.get("model_id", model_id) == model_id),
                 snapshots=snapshots,
                 failing=failing,
                 eybond_hub=eybond_hub,
+                entry=entry,
             )
         except Exception:  # noqa: BLE001 — one inverter's failure must not block others
             _LOGGER.exception("settings_sync: tick failed for inverter %s", inverter_id)
@@ -1066,8 +1145,7 @@ async def settings_sync_loop(
     inverter has been read, the loop keeps ``interval_s``.
 
     Cloud ingest: the entry's ``cloud_ingest_enabled`` flag is re-read every
-    tick. While it is off, reads are cached and never POSTed. Reads of any
-    kind but Deye are never POSTed at all.
+    tick. While it is off, reads are cached and never POSTed.
 
     ``cloud_upload=False`` is a true island: reads are cached and never
     POSTed whatever the flag says, and the loop never touches the entry's
@@ -1147,6 +1225,7 @@ async def settings_sync_loop(
             snapshots=snapshots,
             failing=failing,
             eybond_hub=_eybond_hub_of(hass, entry),
+            entry=entry,
         )
         for inv_id, snapshot in snapshots.items():
             if before.get(inv_id) is snapshot:

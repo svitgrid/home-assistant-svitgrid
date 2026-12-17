@@ -24,6 +24,7 @@ import pytest
 from custom_components.svitgrid import settings_sync
 from custom_components.svitgrid.api_client import SettingsSyncRejected
 from custom_components.svitgrid.const import DOMAIN
+from custom_components.svitgrid.eybond_at.identity import DeviceIdentity
 from custom_components.svitgrid.eybond_at.session import TransactionFailed
 from custom_components.svitgrid.harvest import transport
 from custom_components.svitgrid.harvest.register_spec import RegisterSpec
@@ -77,6 +78,8 @@ class _FakeApiClient:
         if self.rejected_status is not None:
             raise SettingsSyncRejected(self.rejected_status, "rejected")
         return self.ok
+
+    sync_smg_settings = sync_settings
 
 
 def _harvest_inv(inverter_id: str = "inv-1", ip: str = "192.168.1.50") -> dict:
@@ -729,7 +732,7 @@ async def test_settings_serves_luxpower_snapshot_shape(monkeypatch):
     _stub_modbus(monkeypatch, _CBAA)
     api, body = await _read_and_serve(_tcp_inv("inv-lux", "luxpower_sna_5000_wpv", port=8899))
 
-    assert api.calls == []  # the cloud upload stays Deye-only
+    assert api.calls == []
     assert set(body) == {"inverterId", "modelId", "readAt", "protocol", "familyCode", "blocks"}
     assert body["inverterId"] == "inv-lux"
     assert body["modelId"] == "luxpower_sna_5000_wpv"
@@ -848,6 +851,174 @@ async def test_settings_answers_not_read_yet_for_pi30_it_cannot_read():
     hass = _hass_with_inverter(_tcp_inv("inv-pi30", "edecoa_em_624a"))
     resp = await SvitgridSettingsView(store=None).get(_Req(hass, {"inverter_id": "inv-pi30"}))
     assert json.loads(resp.body) == {"error": "not_read_yet"}
+
+
+def _native_smg():
+    return {
+        "inverter_id": "inv-smg",
+        "harvest_config": {
+            "protocol": "eybond_at",
+            "model_id": "anenji_anj_11kw",
+            "inverter_serial": "SN1",
+        },
+    }
+
+
+@pytest.mark.parametrize("protocol", [1, 2, 3, 4, 5, 6, 11])
+async def test_cloud_smg_upload_uses_the_same_fresh_read_as_the_lan(protocol):
+    session = _Session({184: protocol})
+    session.identity = DeviceIdentity(protocol, 0x8401, "SN1", "bench")
+    hass = _FakeHass()
+    hass.data = {DOMAIN: {"entry-1": {"eybond_hub": _Hub(session)}}}
+    api, snapshots = _FakeApiClient(), {}
+    lifecycle = SimpleNamespace(active=True)
+    await settings_sync_loop(
+        hass,
+        _entry([_native_smg()]),
+        lifecycle=lifecycle,
+        api_client=api,
+        sleep_fn=_stop_after(1, lifecycle, []),
+        snapshots=snapshots,
+    )
+    body = snapshots["inv-smg"]["body"]
+    assert api.calls == [
+        {
+            "api_key": "key",
+            "inverter_id": "inv-smg",
+            "model_id": "anenji_anj_11kw",
+            "body": {
+                "protocolNumber": protocol,
+                "deviceType": 0x8401,
+                "firmware": "bench",
+                "blocks": body["blocks"],
+            },
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "ingest,upload,number,device,serial",
+    [
+        (False, True, 4, 0x8401, "SN1"),
+        (True, False, 4, 0x8401, "SN1"),
+        (True, True, 3, 0x8401, "SN1"),
+        (True, True, 4, 0x8401, "other"),
+        (True, True, 4, 0, "SN1"),
+        (True, True, 4, 65535, "SN1"),
+    ],
+)
+async def test_smg_local_only_or_unconfirmed_identity_stays_local(
+    ingest, upload, number, device, serial
+):
+    session = _Session({184: 4})
+    session.identity = DeviceIdentity(number, device, serial, "bench")
+    hass = _FakeHass()
+    hass.data = {DOMAIN: {"entry-1": {"eybond_hub": _Hub(session)}}}
+    api = _FakeApiClient()
+    lifecycle = SimpleNamespace(active=True)
+    snapshots = {}
+    await settings_sync_loop(
+        hass,
+        _entry([_native_smg()], cloud_ingest_enabled=ingest),
+        cloud_upload=upload,
+        lifecycle=lifecycle,
+        api_client=api,
+        sleep_fn=_stop_after(1, lifecycle, []),
+        snapshots=snapshots,
+    )
+    assert api.calls == []
+    assert snapshots["inv-smg"]["body"]["protocolNumber"] == 4
+
+
+@pytest.mark.parametrize(
+    "change", ["session", "ingest", "key", "serial", "model", "conflict", "removed", "bad_word"]
+)
+async def test_smg_checks_binding_before_upload(change):
+    inv = _native_smg()
+    entry = _entry([inv])
+
+    class ChangingSession(_Session):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            if address == 600:
+                if change == "session":
+                    hub.session = _Session({184: 4})
+                elif change == "ingest":
+                    entry.data["cloud_ingest_enabled"] = False
+                elif change == "key":
+                    entry.data["api_key"] = "replacement"
+                elif change == "serial":
+                    entry.data["inverters"] = [_native_smg()]
+                    entry.data["inverters"][0]["harvest_config"]["inverter_serial"] = "other"
+                elif change == "model":
+                    entry.data["inverters"] = [_native_smg()]
+                    entry.data["inverters"][0]["harvest_config"]["model_id"] = "anenji_anj_6200"
+                elif change == "conflict":
+                    inv["model_id"] = "anenji_anj_6200"
+                elif change == "removed":
+                    entry.data["inverters"] = []
+                elif change == "bad_word":
+                    self.words[600] = 65536
+            return await super().read_registers(address, count, timeout_s)
+
+    session = ChangingSession({184: 4})
+    session.identity = DeviceIdentity(4, 0x8401, "SN1", "bench")
+    hub = _Hub(session)
+    hass = _FakeHass()
+    hass.data = {DOMAIN: {"entry-1": {"eybond_hub": hub}}}
+    lifecycle = SimpleNamespace(active=True)
+    api = _FakeApiClient()
+    await settings_sync_loop(
+        hass, entry, lifecycle=lifecycle, api_client=api, sleep_fn=_stop_after(1, lifecycle, [])
+    )
+    assert api.calls == []
+
+
+async def test_smg_only_uploads_fresh_bound_snapshots_and_obeys_backoff():
+    session = _Session({184: 4, 682: 0}, answers=(184, 600, 630, 677, 679))
+    session.identity = DeviceIdentity(4, 0x8401, "SN1", "")
+    api = _FakeApiClient()
+    hub = _Hub(session)
+    cache, snapshots, backoff = {}, {}, {}
+
+    async def tick(now):
+        await settings_sync_tick(
+            _FakeHass(),
+            api,
+            "key",
+            [_native_smg()],
+            cache,
+            snapshots=snapshots,
+            eybond_hub=hub,
+            backoff_until=backoff,
+            now_monotonic_fn=lambda: now,
+        )
+
+    await tick(1)
+    await tick(2)
+    assert len(api.calls) == 1
+    assert "firmware" not in api.calls[0]["body"]
+    assert _block_shape(api.calls[0]["body"]) == [(600, 10), (630, 27), (677, 2), (679, 12)]
+    session.identity = DeviceIdentity(4, 0x8402, "SN1", "")
+    await tick(3)
+    assert len(api.calls) == 2
+    session.identity = DeviceIdentity(4, 0x8402, "SN1", "new")
+    await tick(4)
+    assert len(api.calls) == 3
+    api.rejected_status = 403
+    session.words[682] = 1
+    await tick(5)
+    assert len(api.calls) == 4
+    session.words[682] = 0
+    await tick(6)
+    assert len(api.calls) == 4 and snapshots["inv-smg"]["body"]["blocks"][-1]["registers"][3] == 0
+    api.rejected_status = None
+    now = backoff["inv-smg"] + 1800
+    hub.session = None
+    await tick(now)
+    assert len(api.calls) == 4
+    hub.session = session
+    await tick(now + 1)
+    assert len(api.calls) == 5
 
 
 async def test_loop_reads_smg_through_the_entry_eybond_hub():
