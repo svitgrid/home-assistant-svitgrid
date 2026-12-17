@@ -33,6 +33,7 @@ from ..eybond_at.smg_settings import (
     MANUAL_A11_BY_KEY,
     OP2_SETTINGS,
     OPTIONAL_A11_WORDS,
+    PROTECTION_A11_SETTINGS,
     SmgSetting,
     smg_settings_for,
     unevaluatable_constraints_for,
@@ -769,6 +770,10 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     "readBack": None,
                     "message": "Invalid Com A11 setting or target",
                 }
+            if MANUAL_A11_BY_KEY.get(key) in PROTECTION_A11_SETTINGS and (
+                ("firmware" in payload) != ("firmware" in current)
+            ):
+                return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
             # Compare with the session used below. Older clients omit these
             # fields. A supplied identity must be verifiable on this link.
             for field in ("protocolNumber", "deviceType", "firmware"):

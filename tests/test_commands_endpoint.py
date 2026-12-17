@@ -771,6 +771,8 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         }
         if setting.startswith("op2") or address in (677, 682, 683, 684, 689, 690):
             payload.update(protocolNumber=protocol, deviceType=0x7803)
+        if address in (682, 683, 684, 689, 690):
+            payload["firmware"] = "7803_A6260126v1"
         body = _make_signed_body(
             private_key,
             "admin-key-1",

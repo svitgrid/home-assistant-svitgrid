@@ -930,6 +930,9 @@ async def test_manual_a11_range_and_identity(address, key, low, high, maps, prot
         await refused({})
         return
     assert settings[key] == low
+    if address >= 682:
+        await refused({})
+        payload["firmware"] = "test"
     for value in (low - 1, high + 1, low + 0.5, str(low), True):
         await refused({"value": value})
     for change in (
@@ -1005,6 +1008,7 @@ async def test_optional_a11_registers_read_independently(missing, key, other):
         "deviceType": 0x8401,
         "setting": key,
         "value": 40 if missing == 608 else 0,
+        "firmware": "test",
     }
     with pytest.raises(TransactionFailed):
         await ex.dispatch("set_inverter_setting", payload)

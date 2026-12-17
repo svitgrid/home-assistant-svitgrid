@@ -379,6 +379,7 @@ async def test_manual_a11_requires_new_firmware(tmp_path, setting, version):
         {"firmware": "other"},
         {"deviceType": None},
         {"firmware": None},
+        {},
     ],
 )
 async def test_protection_relay_requires_matching_snapshot(tmp_path, change):
@@ -405,6 +406,8 @@ async def test_protection_relay_requires_matching_snapshot(tmp_path, change):
         ack_timeout_s=0.05,
     )
     payload = {**identity, "inverterId": "inv-1", "setting": "autoMainsOutputA11", "value": 1}
+    if change == {}:
+        payload.pop("firmware")
     if change == {"firmware": None}:
         payload["firmware"] = None
     with pytest.raises(NotImplementedError, match="unsupported_panel_target"):

@@ -196,12 +196,16 @@ class EdgeBoxExecutor(BaseExecutor):
                 identity = (
                     settings.get("body") if settings and settings.get("kind") == "smg" else None
                 )
-                if not isinstance(identity, dict) or any(
-                    field not in identity
-                    or type(identity[field]) is not type(payload[field])
-                    or identity[field] != payload[field]
-                    for field in ("protocolNumber", "deviceType", "firmware")
-                    if field in payload
+                if (
+                    not isinstance(identity, dict)
+                    or ("firmware" in payload) != ("firmware" in identity)
+                    or any(
+                        field not in identity
+                        or type(identity[field]) is not type(payload[field])
+                        or identity[field] != payload[field]
+                        for field in ("protocolNumber", "deviceType", "firmware")
+                        if field in payload
+                    )
                 ):
                     raise NotImplementedError("unsupported_panel_target")
         elif protection:
