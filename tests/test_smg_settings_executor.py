@@ -773,3 +773,12 @@ async def test_7804_does_not_accept_intermediate_output_ratings(key, value):
     result = await ex.dispatch("set_inverter_setting", {"setting": key, "value": value})
     assert not result["ok"]
     assert not session.writes
+
+
+async def test_7804_refuses_non_string_setting_without_writing():
+    session = FakeLink(_collector_registers())
+    session.identity = DeviceIdentity(11, 0x7804, "unit", "7804_A6260126v1")
+    ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
+    result = await ex.dispatch("set_inverter_setting", {"setting": ["outputVoltage"], "value": 220})
+    assert not result["ok"]
+    assert not session.writes

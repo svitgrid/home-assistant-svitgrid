@@ -698,7 +698,10 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             # EyeBond 1972 lists discrete ratings for this device only.
             if protocol_number == 11 and current.get("deviceType") == 0x7804:
                 ratings = {"outputVoltage": (220, 230, 240), "outputFrequency": (50, 60)}
-                choices = ratings.get(payload.get("setting"))
+                key = payload.get("setting")
+                if not isinstance(key, str):
+                    return {"ok": False, "readBack": None, "message": "Unknown setting"}
+                choices = ratings.get(key)
                 if choices and payload.get("value") not in choices:
                     return {
                         "ok": False,
