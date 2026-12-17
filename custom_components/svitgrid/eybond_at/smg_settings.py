@@ -337,6 +337,12 @@ OP2_SETTINGS = (
 OP2_BY_KEY = {s.key: s for s in OP2_SETTINGS}
 
 
+def is_manual_op2_write(command: str, payload: dict) -> bool:
+    """Only the signed LAN settings route may dispatch these writes."""
+    key = payload.get("setting")
+    return command == "set_inverter_setting" and isinstance(key, str) and key in OP2_BY_KEY
+
+
 def valid_op2_target(payload: dict) -> bool:
     number = payload.get("protocolNumber")
     device = payload.get("deviceType")
