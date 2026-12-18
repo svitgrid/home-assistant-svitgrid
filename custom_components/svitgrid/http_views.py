@@ -45,6 +45,7 @@ from .const import (
 )
 from .edge_api import EDGE_VIEWS
 from .entry_reload import update_entry_skipping_listener_reload
+from .eybond_at.smg_settings import WINDOW_BASE
 from .harvest.event_scheduler_loop import (
     REMOVAL_DELETE,
     REMOVAL_DISABLE,
@@ -728,7 +729,8 @@ RELAYED_EVENT_COMMANDS = frozenset({"set_inverter_setting"})
 # The board receives them unsigned on the cloud path too: the Anenji screen's
 # pack-voltage hint.
 UNSIGNED_SETTING_HINTS = frozenset({"nominalPackVoltage"})
-SIGNED_SETTING_IDENTITY = frozenset({"protocolNumber", "deviceType", "firmware"})
+SIGNED_WINDOW = frozenset({"expectedMode", "expectedStart", "expectedEnd"})
+SIGNED_SETTING_IDENTITY = frozenset({"protocolNumber", "deviceType", "firmware"}) | SIGNED_WINDOW
 
 
 class SvitgridCommandsView(HomeAssistantView):
@@ -814,6 +816,10 @@ class SvitgridCommandsView(HomeAssistantView):
         for key in ("inverterId", "setting", "value"):
             if key not in payload:
                 return self._json_error(403, "command_mismatch")
+        setting = payload["setting"]
+        required = SIGNED_WINDOW if isinstance(setting, str) and setting in WINDOW_BASE else set()
+        if SIGNED_WINDOW & payload.keys() != required:
+            return self._json_error(403, "command_mismatch")
         if (SIGNED_SETTING_IDENTITY & event.keys()) != (SIGNED_SETTING_IDENTITY & payload.keys()):
             return self._json_error(403, "command_mismatch")
         for key, value in payload.items():

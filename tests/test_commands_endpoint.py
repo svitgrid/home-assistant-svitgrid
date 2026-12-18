@@ -657,7 +657,14 @@ def _app_set_inverter_setting_body(
         **(payload_extra or {}),
         "validUntil": valid_until,
     }
-    for field in ("protocolNumber", "deviceType", "firmware"):
+    for field in (
+        "protocolNumber",
+        "deviceType",
+        "firmware",
+        "expectedMode",
+        "expectedStart",
+        "expectedEnd",
+    ):
         if field in payload:
             event[field] = payload[field]
     payload.update(top_level_overrides or {})
@@ -729,6 +736,7 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("overloadRestartP1", 308),
             ("overTempRestartP1", 309),
             ("overloadBypassP1", 310),
+            ("secondaryOutputModeA11", 602),
             ("outputVoltageA11", 606),
             ("outputFrequencyA11", 607),
             ("bulkTimeA11", 639),
@@ -738,7 +746,7 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
         )
         if address not in (302, 303, 308, 309, 310, 338) or protocol == 1
         if address not in (608, 609, 610, 611) or protocol in (4, 6)
-        if address not in (606, 607, 639, 677, 678, 681, 682, 683, 684, 689, 690)
+        if address not in (602, 606, 607, 639, 677, 678, 681, 682, 683, 684, 689, 690)
         or protocol in (3, 4, 5, 6)
     ],
 )
@@ -756,6 +764,9 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         address = {"backlight": 305, "autoReturn": 306}[setting]
     value = {302: 2, 303: 3, 606: 230, 607: 60, 608: 100, 639: 900}.get(address, 1)
     raw = {606: 2300, 607: 6000}.get(address, value)
+    # The approval adapter sends whole display values as doubles.
+    if address == 602 and protocol == 4:
+        value = float(value)
     inverter = FakeAnenji(
         {
             **CAPTURED_REGISTERS,
@@ -770,6 +781,8 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
                 if p1
                 else {}
             ),
+            603: 830,
+            604: 1715,
             609: 0,
             610: 0,
             611: 0,
@@ -796,6 +809,15 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
             payload.update(protocolNumber=protocol, deviceType=0x7803)
         if address in (606, 607, 639, 682, 683, 684, 689, 690):
             payload["firmware"] = "7803_A6260126v1"
+        if address == 602:
+            payload.update(
+                protocolNumber=protocol,
+                deviceType=0x7803,
+                firmware="7803_A6260126v1",
+                expectedMode=0,
+                expectedStart=830,
+                expectedEnd=1715,
+            )
         if p1:
             payload.update(protocolNumber=1, deviceType=0x3501, firmware="3501_A6250322v1")
         body = _make_signed_body(
@@ -841,6 +863,7 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         "op2OutputA11",
         "op2OnHourA11",
         "op2OffHourA11",
+        "secondaryOutputModeA11",
     ],
 )
 @pytest.mark.parametrize("read_back", [1, 0, None], ids=["verified", "mismatch", "unavailable"])
@@ -854,12 +877,16 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
     value = 100 if setting == "op2OverloadWarningA11" else 1
     if read_back == 1:
         read_back = value
+    window = setting == "secondaryOutputModeA11"
+    if window:
+        value = float(value)
+    snapshot = dict(expectedMode=0, expectedStart=830, expectedEnd=1715) if window else {}
     body = _app_set_inverter_setting_body(
         private_key,
         "admin-key-1",
         setting=setting,
         value=value,
-        payload_extra={"protocolNumber": 4, "deviceType": 0x8401, "firmware": "bench"},
+        payload_extra={"protocolNumber": 4, "deviceType": 0x8401, "firmware": "bench", **snapshot},
     )
     board = body["signedEventData"]["deviceId"]
     box = _box(
@@ -872,6 +899,8 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
     class Store:
         async def get_edge_box_state(self, device_id):
             assert device_id == board
+            if window:
+                return {"version": "2.203.0"}
             if setting in (
                 "overloadRestartA11",
                 "overTempRestartA11",
@@ -888,7 +917,12 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
         assert inverter_id == INVERTER_ID
         return {
             "kind": "smg",
-            "body": {"protocolNumber": 4, "deviceType": 0x8401, "firmware": "bench"},
+            "body": {
+                "protocolNumber": 4,
+                "deviceType": 0x8401,
+                "firmware": "bench",
+                "blocks": [{"startRegister": 602, "registers": [0, 830, 1715]}],
+            },
         }
 
     store = Store()
@@ -951,7 +985,10 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
             queued = group.create_task(board_ack())
     response = posted.result()
     assert response.status == 200, response.body
-    assert json.loads(response.body)["result"] == {"commandId": queued.result(), **result}
+    if window and read_back != value:
+        assert not json.loads(response.body)["result"]["ok"]
+    else:
+        assert json.loads(response.body)["result"] == {"commandId": queued.result(), **result}
     assert json.loads((await post(body)).body)["deduped"]
     assert json.loads((await _poll(hass)).body)["commands"] == []
     assert await queue.async_pending_count(board) == 0
@@ -1007,6 +1044,24 @@ async def test_top_level_payload_that_disagrees_with_the_signed_event_is_refused
     assert resp.status == 403
     assert json.loads(resp.body)["error"] == "command_mismatch"
     assert executor.calls == [] and other.calls == []
+
+
+async def test_relay_rejects_signed_schedule_fields_on_backlight(hass):
+    private_key = _trusted_key(hass)
+    executor = _RelayingExecutor()
+    _install_executor(hass, INVERTER_ID, executor)
+    body = _app_set_inverter_setting_body(
+        private_key,
+        "admin-key-1",
+        setting="backlight",
+        value=1,
+        payload_extra={"expectedMode": 0, "expectedStart": 830, "expectedEnd": 1715},
+    )
+    resp = await SvitgridCommandsView().post(
+        _FakeRequest(hass, island_key_header=ISLAND_KEY, body=body)
+    )
+    assert resp.status == 403
+    assert executor.calls == []
 
 
 @pytest.mark.parametrize("field", ["protocolNumber", "deviceType", "firmware"])

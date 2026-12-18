@@ -21,6 +21,7 @@ unit -- between polls.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import suppress
 from dataclasses import dataclass
@@ -42,6 +43,10 @@ from ..eybond_at.smg_settings import (
     P1_CONTROLS,
     P1_FIRMWARE,
     STRICT_A11_SETTINGS,
+    WINDOW_BASE,
+    WINDOW_FIELDS,
+    WINDOW_GROUPS,
+    WINDOW_SETTINGS,
     SmgSetting,
     matches_p1_controls,
     smg_settings_for,
@@ -375,11 +380,21 @@ class SmgSettingsExecutor(BaseExecutor):
         values: dict[int, int] = {}
         if include_display:
             for setting in self.settings:
+                if setting in WINDOW_SETTINGS:
+                    continue
                 if setting == OPTIONAL_MANUAL_WORDS.get(setting.address):
                     with suppress(TransactionFailed, TimeoutError):
                         words = await _read_optional_word(self._link, setting, self._timeout_s)
                         if words:
                             values[setting.address] = words[0]
+        if include_display and self.protocol_number in (3, 4, 5, 6):
+            for base, group in WINDOW_GROUPS.items():
+                with suppress(TransactionFailed, TimeoutError):
+                    words = await self._link.read_registers(base, 3, timeout_s=self._timeout_s)
+                    if len(words) == 3 and all(
+                        type(v) is int and s.contains(v) for s, v in zip(group, words, strict=True)
+                    ):
+                        values.update(enumerate(words, base))
         if include_display and self.protocol_number in (4, 6):
             # A missing OP2 block must not hide the other settings.
             with suppress(TransactionFailed, TimeoutError):
@@ -434,6 +449,14 @@ class SmgSettingsExecutor(BaseExecutor):
         approved.
         """
         setting = self._by_key(key)
+        if setting in WINDOW_SETTINGS:
+            return VerifiedWrite(
+                ok=False,
+                skipped=False,
+                written=0,
+                read_back=None,
+                message="Review the complete schedule before writing",
+            )
         if setting is None:
             return VerifiedWrite(
                 ok=False,
@@ -717,6 +740,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         nominal_pack_voltage: int = 24,
         timeout_s: float = 5.0,
     ) -> None:
+        self._window_lock = asyncio.Lock()
         self._hub = hub
         self._inverter_id = inverter_id
         self._inverter_serial = inverter_serial
@@ -742,6 +766,49 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     if identity.device_type == 0x3501
                     else identity.firmware.strip()
                 )
+
+    async def _write_window(self, session: RegisterLink, payload: dict) -> dict:
+        """Serialize the three-word comparison, one-word edit and full readback."""
+        setting = MANUAL_SMG_BY_KEY[payload["setting"]]
+        base = WINDOW_BASE[setting.key]
+        expected = [payload[field] for field in WINDOW_FIELDS]
+        target = expected.copy()
+        # The phone can sign an integral double. Convert only the validated
+        # target to a Modbus word and leave the signed payload untouched.
+        word = setting.to_raw(payload["value"])
+        target[setting.address - base] = word
+
+        async def matches(values):
+            words = await session.read_registers(base, 3, timeout_s=self._timeout_s)
+            protocol = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
+            device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
+            return (
+                self._hub.session_for(self._inverter_serial) is session
+                and protocol == [payload["protocolNumber"]]
+                and device == [payload["deviceType"]]
+                and all(type(word) is int for word in words)
+                and words == values
+            )
+
+        async with self._window_lock:
+            if not await matches(expected):
+                return {"ok": False, "readBack": None, "message": "Schedule or inverter changed"}
+            if target != expected:
+                try:
+                    await session.write_register(setting.address, word, timeout_s=self._timeout_s)
+                except WriteRefused as err:
+                    return {
+                        "ok": False,
+                        "readBack": None,
+                        "message": str(err),
+                        "refusal": err.reason,
+                    }
+                except (TransactionFailed, TimeoutError):
+                    # Reconcile a lost acknowledgement without sending another write.
+                    pass
+                if not await matches(target):
+                    return {"ok": False, "readBack": None, "message": "Unconfirmed schedule change"}
+            return {"ok": True, "readBack": word}
 
     async def read_sync_body(self) -> dict | None:
         """The settings snapshot body from the collector connected right now.
@@ -802,6 +869,8 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     or payload[field] != current[field]
                 ):
                     return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
+            if key in WINDOW_BASE:
+                return await self._write_window(session, payload)
             # EyeBond 1972 lists discrete ratings for this device only.
             if protocol_number == 11 and current.get("deviceType") == 0x7804:
                 ratings = {"outputVoltage": (220, 230, 240), "outputFrequency": (50, 60)}

@@ -99,6 +99,8 @@ class SmgSetting:
         return round(display / self.scale)
 
     def contains(self, raw: int) -> bool:
+        if self.address in (603, 604, 634, 635):
+            return type(raw) is int and 0 <= raw <= 2359 and raw % 100 < 60
         if self.address == 606:
             return raw in (2200, 2300, 2400)
         if self.address == 607:
@@ -369,7 +371,39 @@ OUTPUT_AND_TIME_A11 = (
     SmgSetting("outputFrequencyA11", 607, 0.01, "Hz", 2, 5000, 6000, SmgRisk.PROTECTIVE),
     SmgSetting("bulkTimeA11", 639, 1, "min", 0, 0, 900, SmgRisk.PROTECTIVE),
 )
-STRICT_A11_SETTINGS = (*OUTPUT_AND_TIME_A11, *PROTECTION_A11_SETTINGS)
+# Com A11 associates each secondary mode with two decimal HHMM words.
+WINDOW_FIELDS = ("expectedMode", "expectedStart", "expectedEnd")
+WINDOW_GROUPS = {
+    base: (
+        SmgSetting(f"secondary{group}ModeA11", base, 1, "", 0, 0, limit, SmgRisk.PROTECTIVE),
+        SmgSetting(
+            f"secondary{group}StartA11", base + 1, 1, "HHMM", 0, 0, 2359, SmgRisk.PROTECTIVE
+        ),
+        SmgSetting(f"secondary{group}EndA11", base + 2, 1, "HHMM", 0, 0, 2359, SmgRisk.PROTECTIVE),
+    )
+    for group, base, limit in (("Output", 602, 3), ("Charge", 633, 4))
+}
+WINDOW_BASE = {s.key: base for base, group in WINDOW_GROUPS.items() for s in group}
+WINDOW_SETTINGS = tuple(s for group in WINDOW_GROUPS.values() for s in group)
+
+
+def valid_window_change(setting: SmgSetting, payload: dict) -> bool:
+    base = WINDOW_BASE[setting.key]
+    values = [payload.get(field) for field in WINDOW_FIELDS]
+    if not all(
+        type(v) is int and s.contains(v) for s, v in zip(WINDOW_GROUPS[base], values, strict=True)
+    ):
+        return False
+    mode, start, end = values
+    target = payload.get("value")
+    if not setting.accepts_manual_value(target):
+        return False
+    if setting.address == base:
+        return target == 0 or start < end
+    return mode == 0
+
+
+STRICT_A11_SETTINGS = (*OUTPUT_AND_TIME_A11, *PROTECTION_A11_SETTINGS, *WINDOW_SETTINGS)
 _SHARED_A11 = (_INPUT, *STRICT_A11_SETTINGS)
 # Owner report and support archives in groove-max/ha-eybond-local#88.
 # Other models share 0x3501. Match all three fields before offering a write.
@@ -419,7 +453,11 @@ def valid_manual_smg_target(payload: dict) -> bool:
         and number in ((3, 4, 5, 6) if setting in _SHARED_A11 else (4, 6))
         and type(device) is int
         and 0 < device < 65535
-        and setting.accepts_manual_value(value)
+        and (
+            valid_window_change(setting, payload)
+            if setting in WINDOW_SETTINGS
+            else setting.accepts_manual_value(value)
+        )
     )
 
 

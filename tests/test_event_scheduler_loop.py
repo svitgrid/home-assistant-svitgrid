@@ -2171,6 +2171,8 @@ async def test_reading_value_uses_current_target_and_keeps_profile_gate(number):
         "acInputRangeP1",
         "buzzerModeP1",
         "autoMainsOutputP1",
+        "secondaryChargeModeA11",
+        "secondaryOutputStartA11",
         "overloadRestartP1",
         "overTempRestartP1",
         "overloadBypassP1",
