@@ -19,6 +19,7 @@ upstream.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -26,7 +27,11 @@ from typing import Any
 
 from ..executors.base import BaseExecutor
 from . import charge_cap_guard as _bcc
+from . import priority_profile as _pp
+from . import srne_settings as _srne
+from . import transport as _transport
 from .charge_cap_guard import BatteryChargeCurrentError, valid_prior
+from .device_lock import logger_lock
 from .deye_settings import apply_deye_setting, deye_three_phase
 from .register_spec import FieldWrite, RegisterSpec, SlotSpec, WriteCommand
 from .slot_soc_word import split_slot_soc_word
@@ -269,14 +274,27 @@ class WriteExecutor(BaseExecutor):
            ``prev<Field>`` for each top-level field written, and the
            firmware's ``prev*`` fields and ``prevSlots`` for a slot command.
         """
+        # A tagged restore of a profile older than the owner's own priority
+        # edit skips, as on the board (svitgrid D-2304). Any other restore
+        # stays unsupported here: no native priority profile runs.
+        if (
+            command_name == _pp.RESTORE_COMMAND
+            and self._inverter_id is not None
+            and _pp.restore_skips_for_manual(self._manual_receipts(), self._inverter_id, payload)
+        ):
+            return {"skipped": True}
+
         # 1. Spec guard
         spec: RegisterSpec | None = self._spec_holder.spec
         if spec is None:
             raise RuntimeError("spec_not_loaded")
 
-        # A Deye hybrid's settings pages (svitgrid D-2346). Any other model
-        # keeps answering it as unsupported, so the app's host fence decides.
+        # A Deye hybrid's settings pages (svitgrid D-2346), and the SRNE
+        # Anenji 12 kW's (D-2304). Any other model keeps answering it as
+        # unsupported, so the app's host fence decides.
         if command_name == "set_inverter_setting":
+            if _srne.is_srne_model(self._cfg.get("model_id")):
+                return await self._srne_setting(spec, payload)
             return await self._deye_setting(spec, payload)
 
         # 2. Find command
@@ -323,6 +341,69 @@ class WriteExecutor(BaseExecutor):
             read_word=read,
             write_word=write,
             sleep=self._sleep,
+        )
+
+    def _domain_data(self) -> dict:
+        data = getattr(self._hass, "data", None)
+        if not isinstance(data, dict):
+            return {}
+        from ..const import DOMAIN
+
+        return data.setdefault(DOMAIN, {})
+
+    def _manual_receipts(self) -> dict:
+        return self._domain_data().setdefault(_pp.MANUAL_RECEIPTS, {})
+
+    async def _srne_setting(self, spec: RegisterSpec, payload: dict[str, Any]) -> dict[str, Any]:
+        """One SRNE setting (svitgrid D-2304): FC06 under the logger's lock."""
+        cfg = self._cfg
+        protocol = cfg.get("protocol", spec.protocol)
+        if protocol == "solarman_v5":
+            read_fn, write_fn = _transport._read_solarman, _transport._write_single_solarman
+        elif protocol == "modbus_tcp":
+            read_fn, write_fn = _transport._read_modbus, _transport._write_single_modbus
+        else:
+            raise NotImplementedError(f"set_inverter_setting: no SRNE writes over {protocol}")
+        unit_id = spec.default_slave_id
+        reader = functools.partial(read_fn, pause_s=_srne.PAUSE_S)
+
+        async def read_ranges(ranges: list[tuple[int, int]]) -> dict[int, int]:
+            wanted = [(unit_id, start, count, "FC03") for start, count in ranges]
+            try:
+                raw = await self._hass.async_add_executor_job(reader, cfg, wanted)
+            except Exception as err:  # noqa: BLE001 -- a missing word refuses the write
+                _LOGGER.debug("srne setting: read of %s failed: %s", ranges, err)
+                return {}
+            return dict((raw or {}).get(unit_id, {}))
+
+        async def write_word(address: int, word: int) -> None:
+            await self._hass.async_add_executor_job(write_fn, cfg, unit_id, address, word)
+
+        inverter_id = self._inverter_id
+
+        async def priority_held() -> bool | None:
+            store = self._domain_data().get("event_store")
+            if store is None or inverter_id is None:
+                return False
+            try:
+                events = await store.async_list_events()
+            except Exception:  # noqa: BLE001 -- an unknown state refuses the write
+                _LOGGER.exception("srne setting: could not read the island events")
+                return None
+            return _pp.profile_holds(events, inverter_id)
+
+        async def record_manual(cmd_id: str) -> None:
+            if inverter_id is not None:
+                _pp.record_manual_receipt(self._manual_receipts(), inverter_id, cmd_id)
+
+        return await _srne.apply_srne_setting(
+            payload=payload,
+            read_ranges=read_ranges,
+            write_word=write_word,
+            sleep=self._sleep,
+            lock=logger_lock(cfg),
+            priority_held=priority_held,
+            record_manual=record_manual,
         )
 
     async def _execute(

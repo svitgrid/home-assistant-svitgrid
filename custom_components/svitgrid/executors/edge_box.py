@@ -35,6 +35,8 @@ from ..eybond_at.smg_settings import (
     valid_manual_smg_target,
 )
 from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
+from ..harvest.srne_settings import CATALOGUE as SRNE_CATALOGUE
+from ..harvest.srne_settings import SRNE_MODELS
 from ..settings_read_plan import ANENJI_MODELS
 from ..settings_sync import SMG_IDENTITY_CONFLICT
 from .base import BaseExecutor
@@ -59,6 +61,10 @@ SMG_OUTPUT_MIN_S3 = (2, 200, 0)
 SMG_PRIORITY_MIN_S3 = (2, 207, 0)
 # Com A11 battery rows on protocols 3 to 6 (D-2304).
 SMG_BATTERY_MIN_S3 = (2, 207, 0)
+# The first S3 with an SRNE settings writer (svitgrid D-2304). The API's
+# 409 FIRMWARE_TOO_OLD uses the same version.
+SRNE_SETTINGS_MIN_S3 = (2, 207, 0)
+_SRNE_SETTING_KEYS = frozenset(s.key for s in SRNE_CATALOGUE.settings)
 
 # The commands the box refuses without a phone signature
 # (`command_requires_signature`, firmware `command_auth.c`), vendored from the
@@ -169,6 +175,22 @@ class EdgeBoxExecutor(BaseExecutor):
             settings = await self._settings_for(self._inverter_id)
             if brand_kind(self._inverter, settings) != "priority":
                 raise NotImplementedError("unsupported_priority_profile")
+        if (
+            command_name == "set_inverter_setting"
+            and self._inverter is not None
+            and self._inverter.get("modelId") in SRNE_MODELS
+            and payload.get("setting") in _SRNE_SETTING_KEYS
+        ):
+            # Relayed unchanged: the board checks the identity, the bounds and
+            # the priority profile itself. An older board has no SRNE writer.
+            state = (
+                await self._store.get_edge_box_state(self._device_id)
+                if self._store is not None
+                else None
+            )
+            version = parse_semver(state.get("version")) if isinstance(state, dict) else None
+            if version is None or version < SRNE_SETTINGS_MIN_S3:
+                raise NotImplementedError("unsupported_srne_firmware")
         protection = False
         require_readback = False
         if command_name == "set_inverter_setting" and payload.get("setting") in (

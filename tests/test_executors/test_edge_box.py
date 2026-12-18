@@ -760,3 +760,73 @@ async def test_relay_blocks_unreviewed_schedule(tmp_path, fault):
             "set_inverter_setting", payload, signing={**SIGNING, "signedEventData": event}
         )
     assert await queue.async_pending_count("EC-1") == 0
+
+
+# The SRNE Anenji 12 kW's settings (svitgrid D-2304) go to the board
+# unchanged; the board checks the identity, bounds and priority profile. A
+# board older than S3 2.207.0 has no SRNE writer, so the command never queues.
+_SRNE_IDENTITY = {"versions": [1, 2, 3, 4], "serial": "AJ2412000123"}
+
+
+def _srne_store(version):
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            assert device_id == "EC-1"
+            return {"version": version}
+
+    return Store()
+
+
+@pytest.mark.parametrize(
+    "setting", ["outputPriority", "chargerPriority", "buzzer", "stopChargeSoc"]
+)
+@pytest.mark.parametrize("version", [None, "2.206.99", "2.193.0"])
+async def test_srne_setting_waits_for_s3_2_207_0(tmp_path, setting, version):
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        ack_timeout_s=0.05,
+        store=_srne_store(version),
+        inverter={"modelId": "srne_anenji_12k", "transport": "solarman_v5"},
+    )
+    with pytest.raises(NotImplementedError, match="unsupported_srne_firmware"):
+        await executor.dispatch(
+            "set_inverter_setting",
+            {"inverterId": "inv-1", "setting": setting, "value": 1, "identity": _SRNE_IDENTITY},
+            signing=SIGNING,
+        )
+    assert await queue.async_pending_count("EC-1") == 0
+
+
+@pytest.mark.parametrize("version", ["2.207.0", "2.210.3"])
+async def test_srne_setting_relays_unchanged_to_a_current_board(tmp_path, version):
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        store=_srne_store(version),
+        inverter={"modelId": "srne_anenji_12k", "transport": "solarman_v5"},
+    )
+    payload = {
+        "inverterId": "inv-1",
+        "setting": "outputPriority",
+        "value": 1,
+        "identity": _SRNE_IDENTITY,
+    }
+    result, row = await asyncio.gather(
+        executor.dispatch("set_inverter_setting", dict(payload), signing=SIGNING),
+        _box_acks(
+            queue,
+            "EC-1",
+            success=True,
+            result={"ok": True, "readBack": 1, "message": None},
+            rejected=None,
+            reason=None,
+        ),
+    )
+    assert row["payload"] == payload
+    assert row["signing"] == SIGNING
+    assert result == {"ok": True, "readBack": 1, "message": None, "commandId": row["id"]}

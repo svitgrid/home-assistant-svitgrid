@@ -1,0 +1,382 @@
+"""Settings of the SRNE-based Anenji 12 kW over a Solarman logger (svitgrid D-2304).
+
+One catalogue, ``srne_settings.json``, vendored from the monorepo's
+``packages/inverter_protocol/srne-anenji-settings.json`` by
+``scripts/sync-edge-command-fixtures.sh``. The firmware, the phone, the API
+and this add-on plan from the same file. The rules are the "Svitgrid
+contract" section of the monorepo's
+``docs/inverter-research/2026-12-18-srne-anenji-settings-open-evidence.md``.
+
+Reads ask for 20 words or fewer and pause ``PAUSE_S`` between requests, as
+the vendor tool does. They never touch the words in ``neverRead`` (0x0211,
+0xE206 and 0xE207 time out inside a longer read).
+
+A write checks, in order: the setting is writable, the value is inside the
+catalogue's bounds, the client's identity matches the live identity, a
+priority setting is not held by a priority profile, and the constraint holds
+against the live words. It writes one word with function code 6, pauses, and
+reads the word back. A value the register already holds is not written.
+
+The answer is ``{"ok", "readBack", "message"}``, the shape the Deye and SMG
+writers answer. A refusal adds ``reason``, one of ``REASONS``, and carries the
+same code in ``message``. ``readBack`` is in display units.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .priority_profile import MANUAL_RECEIPT_PREFIX
+
+_LOGGER = logging.getLogger(__name__)
+
+CATALOGUE_PATH = Path(__file__).parent / "srne_settings.json"
+
+# Seconds between two requests to the inverter. The vendor tool waits 50 ms
+# after each reply.
+PAUSE_S = 0.05
+
+# How long a write waits for the logger's connection before it answers
+# ``bus_busy``.
+LOCK_TIMEOUT_S = 30.0
+
+REASONS = (
+    "setting_not_writable",
+    "setting_out_of_range",
+    "inverter_unidentified",
+    "constraint_failed",
+    "priority_profile_active",
+    "bus_busy",
+    "read_failed",
+    "write_failed",
+    "readback_mismatch",
+)
+
+
+@dataclass(frozen=True)
+class SrneSetting:
+    key: str
+    address: int
+    encoding: str
+    scale: float | None
+    raw_min: int | None
+    raw_max: int | None
+    values: tuple[int, ...]
+    writable_values: tuple[int, ...] | None
+    writable: bool
+    priority: str | None
+
+    def to_display(self, raw: int) -> int | float:
+        if self.scale is None:
+            return raw
+        value = round(raw * self.scale, 6)
+        return int(value) if float(value).is_integer() else value
+
+
+@dataclass(frozen=True)
+class SrneConstraint:
+    key: str
+    above: str
+
+
+class SrneCatalogue:
+    def __init__(self, data: dict[str, Any]) -> None:
+        self.models = tuple(data["models"])
+        self.max_per_read = int(data["maxRegistersPerRead"])
+        self.identity_blocks = tuple(
+            (int(b["start"]), int(b["count"])) for b in data["identityBlocks"]
+        )
+        self.read_blocks = tuple((int(b["start"]), int(b["count"])) for b in data["readBlocks"])
+        self.never_read = tuple((int(lo), int(hi)) for lo, hi in data["neverRead"])
+        self.never_write = frozenset(int(a) for a in data["neverWrite"])
+        self.settings = [
+            SrneSetting(
+                key=s["key"],
+                address=int(s["address"]),
+                encoding=s["encoding"],
+                scale=s.get("scale"),
+                raw_min=s.get("rawMin"),
+                raw_max=s.get("rawMax"),
+                values=tuple(int(k) for k in (s.get("values") or {})),
+                writable_values=(
+                    tuple(int(v) for v in s["writableValues"]) if "writableValues" in s else None
+                ),
+                writable=bool(s["writable"]),
+                priority=s.get("priority"),
+            )
+            for s in data["settings"]
+        ]
+        self.constraints = [SrneConstraint(c["key"], c["above"]) for c in data["constraints"]]
+
+    def by_key(self, key: str) -> SrneSetting | None:
+        return next((s for s in self.settings if s.key == key), None)
+
+    def never_reads(self, address: int) -> bool:
+        return any(lo <= address <= hi for lo, hi in self.never_read)
+
+
+def load_catalogue() -> SrneCatalogue:
+    return SrneCatalogue(json.loads(CATALOGUE_PATH.read_text()))
+
+
+# Read once at import, like the other bundled tables: imports run off the
+# event loop.
+CATALOGUE = load_catalogue()
+
+SRNE_MODELS = frozenset(CATALOGUE.models)
+PRIORITY_KEYS = frozenset(s.key for s in CATALOGUE.settings if s.priority)
+
+
+def is_srne_model(model_id: str | None) -> bool:
+    return model_id in SRNE_MODELS
+
+
+def _chunks(blocks, limit: int) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for start, count in blocks:
+        offset = 0
+        while offset < count:
+            n = min(limit, count - offset)
+            out.append((start + offset, n))
+            offset += n
+    return out
+
+
+def snapshot_ranges(catalogue: SrneCatalogue = CATALOGUE) -> list[tuple[int, int]]:
+    """Every ``(start, count)`` request of a snapshot: identity, then settings."""
+    return _chunks(catalogue.identity_blocks + catalogue.read_blocks, catalogue.max_per_read)
+
+
+def identity_from_words(
+    words: dict[int, int], catalogue: SrneCatalogue = CATALOGUE
+) -> dict[str, Any] | None:
+    """``{"versions": [4 words], "serial": "..."}``, or None unless every word answered.
+
+    The serial is one ASCII byte in the low byte of each word. It ends at the
+    first NUL; surrounding spaces are dropped.
+    """
+    (v_start, v_count), (s_start, s_count) = catalogue.identity_blocks
+    addresses = [*range(v_start, v_start + v_count), *range(s_start, s_start + s_count)]
+    if any(a not in words for a in addresses):
+        return None
+    versions = [words[a] for a in range(v_start, v_start + v_count)]
+    raw = bytes(words[a] & 0xFF for a in range(s_start, s_start + s_count))
+    serial = raw.split(b"\0", 1)[0].decode("ascii", errors="replace").strip()
+    return {"versions": versions, "serial": serial}
+
+
+def snapshot_body(
+    words: dict[int, int], catalogue: SrneCatalogue = CATALOGUE
+) -> dict[str, Any] | None:
+    """The ``sync-settings`` body, or None unless every settings word answered.
+
+    The identity is optional: a unit that refuses it still mirrors.
+    """
+    for start, count in catalogue.read_blocks:
+        if any(a not in words for a in range(start, start + count)):
+            return None
+    body: dict[str, Any] = {"protocol": "srne"}
+    identity = identity_from_words(words, catalogue)
+    if identity is not None:
+        body["identity"] = identity
+    body["blocks"] = [
+        {"startRegister": start, "registers": [words[a] for a in range(start, start + count)]}
+        for start, count in catalogue.read_blocks
+    ]
+    return body
+
+
+def valid_identity(identity: Any) -> bool:
+    if not isinstance(identity, dict):
+        return False
+    versions = identity.get("versions")
+    serial = identity.get("serial")
+    return (
+        isinstance(versions, list)
+        and len(versions) == 4
+        and all(type(v) is int and 0 <= v <= 0xFFFF for v in versions)
+        and isinstance(serial, str)
+    )
+
+
+def plan_raw(setting: SrneSetting | None, value: Any, catalogue: SrneCatalogue = CATALOGUE):
+    """``(reason, raw)``: the word to write, or why there is none."""
+    if setting is None or not setting.writable or setting.address in catalogue.never_write:
+        return "setting_not_writable", None
+    if isinstance(value, bool) or not isinstance(value, int | float) or value != value:
+        return "setting_out_of_range", None
+    if setting.encoding == "switch":
+        if value not in (0, 1):
+            return "setting_out_of_range", None
+        return None, int(value)
+    raw = round(value / setting.scale) if setting.scale else value
+    if setting.encoding == "enum":
+        if float(raw) != float(int(raw)):
+            return "setting_out_of_range", None
+        raw = int(raw)
+        allowed = setting.writable_values if setting.writable_values is not None else setting.values
+        if raw not in allowed:
+            return "setting_out_of_range", None
+        return None, raw
+    raw = int(raw)
+    if (setting.raw_min is not None and raw < setting.raw_min) or (
+        setting.raw_max is not None and raw > setting.raw_max
+    ):
+        return "setting_out_of_range", None
+    return None, raw
+
+
+ReadRanges = Callable[[list[tuple[int, int]]], Awaitable[dict[int, int]]]
+WriteWord = Callable[[int, int], Awaitable[None]]
+
+
+async def apply_srne_setting(
+    *,
+    payload: dict[str, Any],
+    read_ranges: ReadRanges,
+    write_word: WriteWord,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    lock: asyncio.Lock | None = None,
+    lock_timeout_s: float = LOCK_TIMEOUT_S,
+    priority_held: Callable[[], Awaitable[bool | None]] | None = None,
+    record_manual: Callable[[str], Awaitable[None]] | None = None,
+    catalogue: SrneCatalogue = CATALOGUE,
+) -> dict[str, Any]:
+    """Run one ``set_inverter_setting`` on an SRNE.
+
+    *read_ranges* reads ``(start, count)`` requests and returns the words that
+    answered; it never raises. *write_word* writes one word with function
+    code 6 and raises on failure. *lock* is held from the first read to the
+    read-back, so no other caller talks to the logger in between.
+    *priority_held* says whether a priority profile holds this inverter
+    (None: its state could not be read). *record_manual* receives the
+    receipt id after a confirmed priority edit.
+    """
+    key = str(payload.get("setting") or "")
+    setting = catalogue.by_key(key)
+    reason, raw = plan_raw(setting, payload.get("value"), catalogue)
+    if reason is not None:
+        return _refused(reason)
+    assert setting is not None and raw is not None
+    expected = payload.get("identity")
+    if not valid_identity(expected):
+        return _refused("inverter_unidentified")
+
+    if lock is None:
+        return await _locked(
+            setting,
+            raw,
+            expected,
+            read_ranges,
+            write_word,
+            sleep,
+            priority_held,
+            record_manual,
+            catalogue,
+        )
+    try:
+        await asyncio.wait_for(lock.acquire(), lock_timeout_s)
+    except TimeoutError:
+        return _refused("bus_busy")
+    try:
+        return await _locked(
+            setting,
+            raw,
+            expected,
+            read_ranges,
+            write_word,
+            sleep,
+            priority_held,
+            record_manual,
+            catalogue,
+        )
+    finally:
+        lock.release()
+
+
+async def _locked(
+    setting, raw, expected, read_ranges, write_word, sleep, priority_held, record_manual, catalogue
+) -> dict[str, Any]:
+    priority = setting.key in PRIORITY_KEYS
+    if priority and priority_held is not None:
+        held = await priority_held()
+        if held is None:
+            return _refused("bus_busy")
+        if held:
+            return _refused("priority_profile_active")
+
+    identity_words = await read_ranges(_chunks(catalogue.identity_blocks, catalogue.max_per_read))
+    live = identity_from_words(identity_words, catalogue)
+    if live is None or live != {
+        "versions": list(expected["versions"]),
+        "serial": expected["serial"],
+    }:
+        return _refused("inverter_unidentified")
+
+    partner = _partner(setting.key, catalogue)
+    targets = [setting.address] + ([partner[0].address] if partner else [])
+    if any(catalogue.never_reads(a) for a in targets):  # pragma: no cover - catalogue guard
+        return _refused("read_failed")
+    await sleep(PAUSE_S)
+    words = await read_ranges([(a, 1) for a in targets])
+    if any(a not in words for a in targets):
+        return _refused("read_failed")
+    current = words[setting.address]
+
+    if partner is not None:
+        other, setting_is_above = partner
+        other_word = words[other.address]
+        above, below = (raw, other_word) if setting_is_above else (other_word, raw)
+        if not above > below:
+            return _refused("constraint_failed")
+
+    if current == raw:
+        return _answer(True, setting.to_display(current))
+
+    _LOGGER.info("srne setting %s: writing register 0x%04X = %s", setting.key, setting.address, raw)
+    await sleep(PAUSE_S)
+    try:
+        await write_word(setting.address, raw)
+    except Exception as err:  # noqa: BLE001 -- the answer carries it
+        _LOGGER.warning("srne setting %s: write failed: %s", setting.key, err)
+        return _refused("write_failed")
+
+    await sleep(PAUSE_S)
+    back = await read_ranges([(setting.address, 1)])
+    if setting.address not in back:
+        return _refused("read_failed")
+    if back[setting.address] != raw:
+        return _refused("readback_mismatch", setting.to_display(back[setting.address]))
+    if priority and record_manual is not None:
+        await record_manual(f"{MANUAL_RECEIPT_PREFIX}{int(time.time() * 1000)}")
+    return _answer(True, setting.to_display(raw))
+
+
+def _partner(key: str, catalogue: SrneCatalogue) -> tuple[SrneSetting, bool] | None:
+    """The setting *key* is checked against, and whether *key* is the upper one."""
+    for c in catalogue.constraints:
+        if c.key == key:
+            other = catalogue.by_key(c.above)
+            return (other, True) if other else None
+        if c.above == key:
+            other = catalogue.by_key(c.key)
+            return (other, False) if other else None
+    return None
+
+
+def _answer(ok: bool, read_back: int | float | None) -> dict[str, Any]:
+    return {"ok": ok, "readBack": read_back, "message": None}
+
+
+def _refused(reason: str, read_back: int | float | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {"ok": False, "reason": reason, "message": reason}
+    if read_back is not None:
+        out["readBack"] = read_back
+    return out

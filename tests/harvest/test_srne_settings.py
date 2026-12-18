@@ -1,0 +1,555 @@
+"""`set_inverter_setting` for the SRNE-based Anenji 12 kW (svitgrid D-2304).
+
+The catalogue is the monorepo's
+`packages/inverter_protocol/srne-anenji-settings.json`; the rules are the
+"Svitgrid contract" section of
+`docs/inverter-research/2026-12-18-srne-anenji-settings-open-evidence.md`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from custom_components.svitgrid.const import DOMAIN
+from custom_components.svitgrid.harvest import priority_profile as pp
+from custom_components.svitgrid.harvest import srne_settings as srne
+from custom_components.svitgrid.harvest import transport
+from custom_components.svitgrid.harvest.write_executor import WriteExecutor
+
+SERIAL = "AJ2412000123"
+VERSIONS = [0x0102, 0x0304, 0x0506, 0x0708]
+IDENTITY = {"versions": VERSIONS, "serial": SERIAL}
+
+# The words a 12 kW in SBU might hold.
+SETTINGS_WORDS = {
+    57348: 6,  # batteryType, LFP16
+    57373: 100,  # stopChargeSoc
+    57374: 15,  # lowSocAlarm
+    57375: 20,  # mainsSwitchSoc
+    57376: 50,  # batterySwitchSoc
+    57860: 2,  # outputPriority SBU
+    57861: 600,  # mainsChargeCurrent 60.0 A
+    57864: 1200,  # outputVoltage 120.0 V
+    57865: 6000,  # outputFrequency 60 Hz
+    57866: 800,  # maxChargeCurrent 80.0 A
+    57867: 0,
+    57868: 0,
+    57869: 1,
+    57870: 1,
+    57871: 2,  # chargerPriority hybrid
+    57872: 1,
+    57873: 1,
+    57874: 0,
+    57886: 2,
+}
+
+
+def _identity_words(serial: str = SERIAL, versions=VERSIONS) -> dict[int, int]:
+    words = {20 + i: v for i, v in enumerate(versions)}
+    padded = serial.ljust(20, "\0")
+    # One ASCII byte in the low byte of each word; the high byte is noise.
+    words.update({53 + i: 0x3000 | ord(c) for i, c in enumerate(padded)})
+    return words
+
+
+class FakeSrne:
+    """An SRNE behind a logger: reads by range, FC06 writes recorded."""
+
+    def __init__(self, *, fail=(), keep_old=False, write_error=None, words=None):
+        self.words = {**_identity_words(), **SETTINGS_WORDS, **(words or {})}
+        self.fail = set(fail)
+        self.keep_old = keep_old
+        self.write_error = write_error
+        self.reads: list[list[tuple[int, int]]] = []
+        self.writes: list[tuple[int, int]] = []
+
+    async def read_ranges(self, ranges):
+        self.reads.append(list(ranges))
+        out = {}
+        for start, count in ranges:
+            for a in range(start, start + count):
+                if a not in self.fail and a in self.words:
+                    out[a] = self.words[a]
+        return out
+
+    async def write_word(self, address, word):
+        self.writes.append((address, word))
+        if self.write_error is not None:
+            raise self.write_error
+        if not self.keep_old:
+            self.words[address] = word
+
+    def read_addresses(self) -> set[int]:
+        return {a for call in self.reads for s, c in call for a in range(s, s + c)}
+
+
+class Sleeps:
+    def __init__(self):
+        self.calls: list[float] = []
+
+    async def __call__(self, s):
+        self.calls.append(s)
+
+
+async def _apply(inv: FakeSrne, setting, value, *, identity=IDENTITY, held=False, **kw):
+    receipts: list[str] = []
+
+    async def priority_held():
+        return held
+
+    async def record_manual(cmd_id):
+        receipts.append(cmd_id)
+
+    payload = {"inverterId": "inv-1", "setting": setting, "value": value}
+    if identity is not None:
+        payload["identity"] = identity
+    result = await srne.apply_srne_setting(
+        payload=payload,
+        read_ranges=inv.read_ranges,
+        write_word=inv.write_word,
+        sleep=kw.pop("sleep", Sleeps()),
+        priority_held=kw.pop("priority_held", priority_held),
+        record_manual=record_manual,
+        **kw,
+    )
+    return result, receipts
+
+
+# ── The catalogue ──────────────────────────────────────────────────────
+
+
+def test_the_bundled_catalogue_matches_the_svitgrid_file():
+    """Byte for byte equal in content, when a Svitgrid checkout is at hand
+    (SVITGRID_REPO, or ~/git/svitgrid). Skipped otherwise."""
+    root = Path(os.environ.get("SVITGRID_REPO", Path.home() / "git" / "svitgrid"))
+    source = root / "packages" / "inverter_protocol" / "srne-anenji-settings.json"
+    if not source.exists():
+        pytest.skip(f"no Svitgrid catalogue at {source} (set SVITGRID_REPO)")
+    assert json.loads(srne.CATALOGUE_PATH.read_text()) == json.loads(source.read_text()), (
+        "harvest/srne_settings.json differs from the Svitgrid catalogue; "
+        "run scripts/sync-edge-command-fixtures.sh"
+    )
+
+
+def test_the_catalogue_names_the_12k_and_its_priority_keys():
+    assert frozenset({"srne_anenji_12k"}) == srne.SRNE_MODELS
+    assert frozenset({"outputPriority", "chargerPriority"}) == srne.PRIORITY_KEYS
+
+
+def test_the_snapshot_reads_never_touch_the_forbidden_words_and_stay_at_20():
+    ranges = srne.snapshot_ranges()
+    assert all(count <= 20 for _s, count in ranges)
+    read = {a for s, c in ranges for a in range(s, s + c)}
+    assert not read & {0x0211, 0xE206, 0xE207}
+    assert {s for s, _c in srne.CATALOGUE.read_blocks} <= read
+
+
+def test_no_writable_setting_sits_on_a_never_write_word():
+    for s in srne.CATALOGUE.settings:
+        if s.writable:
+            assert s.address not in srne.CATALOGUE.never_write
+
+
+# ── Identity and snapshot body ─────────────────────────────────────────
+
+
+def test_identity_decodes_versions_and_the_low_byte_serial():
+    assert srne.identity_from_words(_identity_words()) == IDENTITY
+
+
+def test_identity_is_none_when_a_word_is_missing():
+    words = _identity_words()
+    del words[60]
+    assert srne.identity_from_words(words) is None
+
+
+def test_snapshot_body_holds_the_blocks_in_catalogue_order_and_the_identity():
+    words = {**_identity_words(), **SETTINGS_WORDS}
+    body = srne.snapshot_body(words)
+    assert body["protocol"] == "srne"
+    assert body["identity"] == IDENTITY
+    assert [(b["startRegister"], len(b["registers"])) for b in body["blocks"]] == [
+        (57348, 1),
+        (57373, 4),
+        (57860, 2),
+        (57864, 3),
+        (57867, 8),
+        (57886, 1),
+    ]
+    assert body["blocks"][1]["registers"] == [100, 15, 20, 50]
+
+
+def test_snapshot_body_without_identity_still_mirrors():
+    body = srne.snapshot_body(dict(SETTINGS_WORDS))
+    assert "identity" not in body
+    assert len(body["blocks"]) == 6
+
+
+def test_snapshot_body_is_none_when_a_settings_word_is_missing():
+    words = dict(SETTINGS_WORDS)
+    del words[57870]
+    assert srne.snapshot_body(words) is None
+
+
+# ── Writes ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_writes_a_soc_threshold_once_and_reads_it_back():
+    inv = FakeSrne()
+    sleeps = Sleeps()
+    result, receipts = await _apply(inv, "stopChargeSoc", 90, sleep=sleeps)
+    assert result == {"ok": True, "readBack": 90, "message": None}
+    assert inv.writes == [(57373, 90)]
+    assert srne.PAUSE_S in sleeps.calls
+    assert receipts == []
+    assert all(c <= 20 for call in inv.reads for _s, c in call)
+    assert not inv.read_addresses() & {0x0211, 0xE206, 0xE207}
+
+
+@pytest.mark.asyncio
+async def test_scaled_current_and_frequency_go_out_as_raw_words():
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "mainsChargeCurrent", 45.5)
+    assert result["ok"] is True and result["readBack"] == 45.5
+    result, _ = await _apply(inv, "outputFrequency", 50)
+    assert result["ok"] is True and result["readBack"] == 50
+    assert inv.writes == [(57861, 455), (57865, 5000)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("stopChargeSoc", 101),
+        ("batterySwitchSoc", 0),
+        ("mainsChargeCurrent", 100.1),
+        ("buzzer", 2),
+        ("buzzer", True),
+        ("lowSocAlarm", "20"),
+        ("outputFrequency", 55),
+        ("outputPriority", 3),
+        ("chargerPriority", 0),
+        ("chargerPriority", 2),
+    ],
+)
+async def test_refuses_a_value_outside_the_catalogue_unread(setting, value):
+    inv = FakeSrne()
+    result, _ = await _apply(inv, setting, value)
+    assert result["ok"] is False
+    assert result["reason"] == "setting_out_of_range"
+    assert inv.reads == [] and inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_charger_priority_takes_only_mains_or_pv_only():
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "chargerPriority", 3)
+    assert result["ok"] is True
+    assert inv.writes == [(57871, 3)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["batteryType", "outputVoltage", "outputPhaseMode", "nope"])
+async def test_refuses_a_setting_that_is_not_writable(setting):
+    inv = FakeSrne()
+    result, _ = await _apply(inv, setting, 1)
+    assert result["reason"] == "setting_not_writable"
+    assert inv.reads == [] and inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_refuses_without_a_client_identity():
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "buzzer", 0, identity=None)
+    assert result["reason"] == "inverter_unidentified"
+    assert inv.reads == [] and inv.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {"versions": VERSIONS, "serial": "AJ2412000999"},
+        {"versions": [1, 2, 3, 4], "serial": SERIAL},
+    ],
+)
+async def test_refuses_an_identity_other_than_the_live_one(identity):
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "buzzer", 0, identity=identity)
+    assert result["reason"] == "inverter_unidentified"
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_refuses_when_the_identity_cannot_be_read():
+    inv = FakeSrne(fail={55})
+    result, _ = await _apply(inv, "buzzer", 0)
+    assert result["reason"] == "inverter_unidentified"
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_refuses_when_the_target_cannot_be_read():
+    inv = FakeSrne(fail={57872})
+    result, _ = await _apply(inv, "buzzer", 0)
+    assert result["reason"] == "read_failed"
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_battery_switch_must_stay_above_mains_switch():
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "batterySwitchSoc", 20)
+    assert result["reason"] == "constraint_failed"
+    result, _ = await _apply(inv, "mainsSwitchSoc", 50)
+    assert result["reason"] == "constraint_failed"
+    assert inv.writes == []
+    result, _ = await _apply(inv, "mainsSwitchSoc", 49)
+    assert result["ok"] is True
+    assert inv.writes == [(57375, 49)]
+
+
+@pytest.mark.asyncio
+async def test_a_constraint_partner_that_cannot_be_read_refuses():
+    inv = FakeSrne(fail={57375})
+    result, _ = await _apply(inv, "batterySwitchSoc", 60)
+    assert result["reason"] == "read_failed"
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_value_the_register_holds_is_not_written():
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "stopChargeSoc", 100)
+    assert result == {"ok": True, "readBack": 100, "message": None}
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_write_is_write_failed():
+    inv = FakeSrne(write_error=OSError("exception 0x0B"))
+    result, _ = await _apply(inv, "buzzer", 0)
+    assert result["reason"] == "write_failed"
+    assert inv.writes == [(57872, 0)]
+
+
+@pytest.mark.asyncio
+async def test_a_write_the_inverter_ignored_is_readback_mismatch():
+    inv = FakeSrne(keep_old=True)
+    result, _ = await _apply(inv, "buzzer", 0)
+    assert result["reason"] == "readback_mismatch"
+    assert result["readBack"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_readback_that_cannot_be_read_is_read_failed():
+    inv = FakeSrne()
+    original = inv.read_ranges
+
+    async def reads(ranges):
+        if inv.writes:
+            return {}
+        return await original(ranges)
+
+    inv.read_ranges = reads
+    result, _ = await _apply(inv, "buzzer", 0)
+    assert result["reason"] == "read_failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["outputPriority", "chargerPriority"])
+async def test_a_priority_held_by_a_profile_is_refused_unread(setting):
+    inv = FakeSrne()
+    result, receipts = await _apply(inv, setting, 1, held=True)
+    assert result["reason"] == "priority_profile_active"
+    assert inv.reads == [] and inv.writes == [] and receipts == []
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_profile_state_is_bus_busy():
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "outputPriority", 1, held=None)
+    assert result["reason"] == "bus_busy"
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_other_settings_ignore_the_profile_state():
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "buzzer", 0, held=True)
+    assert result["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_confirmed_priority_edit_leaves_a_manual_receipt():
+    inv = FakeSrne()
+    result, receipts = await _apply(inv, "outputPriority", 1)
+    assert result["ok"] is True
+    assert len(receipts) == 1 and receipts[0].startswith(pp.MANUAL_RECEIPT_PREFIX)
+
+
+@pytest.mark.asyncio
+async def test_an_unconfirmed_priority_edit_leaves_no_receipt():
+    inv = FakeSrne(keep_old=True)
+    result, receipts = await _apply(inv, "outputPriority", 1)
+    assert result["reason"] == "readback_mismatch"
+    assert receipts == []
+
+
+@pytest.mark.asyncio
+async def test_a_busy_logger_is_bus_busy():
+    inv = FakeSrne()
+    lock = asyncio.Lock()
+    await lock.acquire()
+    result, _ = await _apply(inv, "buzzer", 0, lock=lock, lock_timeout_s=0.01)
+    assert result["reason"] == "bus_busy"
+    assert inv.reads == []
+
+
+# ── The add-on's own priority-profile state ────────────────────────────
+
+
+def test_a_profile_holds_an_inverter_while_its_prev_is_kept():
+    prev = {"protocol": "srne", "outputPriority": 2, "chargerPriority": 2}
+    events = [
+        {"inverterId": "inv-2", "executionState": {pp.PREV_KEY: prev}},
+        {"inverterId": "inv-1", "executionState": {"status": "idle"}},
+    ]
+    assert pp.profile_holds(events, "inv-1") is False
+    assert pp.profile_holds(events, "inv-2") is True
+
+
+def test_a_tagged_restore_skips_after_a_manual_receipt_and_an_untagged_one_does_not():
+    receipts: dict = {}
+    pp.record_manual_receipt(receipts, "inv-1", "m:1")
+    prev = {"protocol": "srne", "outputPriority": 2, "chargerPriority": 2}
+    assert pp.restore_skips_for_manual(receipts, "inv-1", {"prev": prev, "cmdId": "c-1"})
+    assert not pp.restore_skips_for_manual(receipts, "inv-1", {"prev": prev})
+    assert not pp.restore_skips_for_manual(receipts, "inv-2", {"prev": prev, "cmdId": "c-1"})
+
+
+# ── WriteExecutor wiring ───────────────────────────────────────────────
+
+
+class _Hass:
+    def __init__(self, event_store=None):
+        self.data = {DOMAIN: {"event_store": event_store} if event_store else {}}
+
+    async def async_add_executor_job(self, func, *args):
+        return func(*args)
+
+
+class _Events:
+    def __init__(self, events):
+        self.events = events
+
+    async def async_list_events(self):
+        return self.events
+
+
+def _executor(hass, model_id="srne_anenji_12k"):
+    spec = SimpleNamespace(default_slave_id=1, writes=[], protocol="solarman_v5")
+    cfg = {
+        "ip": "10.0.0.9",
+        "port": 8899,
+        "logger_serial": "1700000000",
+        "protocol": "solarman_v5",
+        "model_id": model_id,
+    }
+
+    async def no_sleep(_s):
+        return None
+
+    return WriteExecutor(
+        hass, SimpleNamespace(spec=spec), cfg, inverter_id="inv-1", sleep_fn=no_sleep
+    )
+
+
+def _patch_transport(monkeypatch, inv: FakeSrne):
+    pauses: list[float] = []
+    fc06: list[tuple[int, int]] = []
+
+    def fake_read(cfg, ranges, *, pause_s=0.0):
+        pauses.append(pause_s)
+        out = {}
+        for unit, start, count, fc in ranges:
+            assert fc == "FC03" and count <= 20
+            for a in range(start, start + count):
+                if a in inv.words and a not in inv.fail:
+                    out.setdefault(unit, {})[a] = inv.words[a]
+        return out
+
+    def fake_write_single(cfg, unit, address, value):
+        fc06.append((address, value))
+        inv.words[address] = value
+
+    def no_fc16(*_a, **_k):
+        raise AssertionError("an SRNE setting is written with FC06")
+
+    monkeypatch.setattr(transport, "_read_solarman", fake_read)
+    monkeypatch.setattr(transport, "_write_single_solarman", fake_write_single)
+    monkeypatch.setattr(transport, "_write_solarman", no_fc16)
+    return pauses, fc06
+
+
+@pytest.mark.asyncio
+async def test_write_executor_runs_an_srne_setting_with_fc06(monkeypatch):
+    inv = FakeSrne()
+    pauses, fc06 = _patch_transport(monkeypatch, inv)
+    ex = _executor(_Hass())
+    result = await ex.dispatch(
+        "set_inverter_setting",
+        {"inverterId": "inv-1", "setting": "lowSocAlarm", "value": 25, "identity": IDENTITY},
+    )
+    assert result == {"ok": True, "readBack": 25, "message": None}
+    assert fc06 == [(57374, 25)]
+    assert pauses and all(p == srne.PAUSE_S for p in pauses)
+
+
+@pytest.mark.asyncio
+async def test_write_executor_refuses_a_priority_held_by_an_island_event(monkeypatch):
+    inv = FakeSrne()
+    _pauses, fc06 = _patch_transport(monkeypatch, inv)
+    prev = {"protocol": "srne", "outputPriority": 2, "chargerPriority": 2}
+    hass = _Hass(_Events([{"inverterId": "inv-1", "executionState": {pp.PREV_KEY: prev}}]))
+    result = await _executor(hass).dispatch(
+        "set_inverter_setting",
+        {"inverterId": "inv-1", "setting": "outputPriority", "value": 1, "identity": IDENTITY},
+    )
+    assert result["reason"] == "priority_profile_active"
+    assert fc06 == []
+
+
+@pytest.mark.asyncio
+async def test_a_manual_priority_edit_makes_a_later_tagged_restore_skip(monkeypatch):
+    inv = FakeSrne()
+    _patch_transport(monkeypatch, inv)
+    hass = _Hass(_Events([]))
+    ex = _executor(hass)
+    result = await ex.dispatch(
+        "set_inverter_setting",
+        {"inverterId": "inv-1", "setting": "outputPriority", "value": 1, "identity": IDENTITY},
+    )
+    assert result["ok"] is True
+    prev = {"protocol": "srne", "outputPriority": 2, "chargerPriority": 2}
+    skipped = await ex.dispatch("restore_priority_profile", {"prev": prev, "cmdId": "c-1"})
+    assert skipped == {"skipped": True}
+    assert inv.words[57860] == 1
+    # An untagged restore still goes to its recovery path, which this
+    # executor does not have: it stays unsupported, as before.
+    with pytest.raises(NotImplementedError):
+        await ex.dispatch("restore_priority_profile", {"prev": prev})
+
+
+@pytest.mark.asyncio
+async def test_write_executor_keeps_deye_settings_off_srne(monkeypatch):
+    ex = _executor(_Hass(), model_id="victron_multiplus_ii_gx_6k5")
+    with pytest.raises(NotImplementedError):
+        await ex.dispatch("set_inverter_setting", {"setting": "buzzer", "value": 0})

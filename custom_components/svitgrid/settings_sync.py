@@ -6,13 +6,14 @@ Which models have settings, and which registers hold them, lives in
 part: they reach the device through ``harvest.transport``, or for an SMG II
 inverter through the EyBond collector's session.
 
-Cloud-enabled entries upload Deye and identified native EyBond reads.
+Cloud-enabled entries upload Deye, SRNE and identified native EyBond reads.
 Every supported kind is cached for the island settings view.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import time
@@ -590,7 +591,9 @@ async def read_holding_blocks(
     blocks,
     *,
     optional=(),
+    optional_blocks=(),
     chunk_size: int = 25,
+    pause_s: float = 0.0,
     errors_out: list[str] | None = None,
 ) -> dict[int, int] | None:
     """Read ``(start, count)`` holding-register blocks, all or nothing.
@@ -601,7 +604,11 @@ async def read_holding_blocks(
 
     ``optional`` are single registers read in the same call whose absence
     does not fail the read (MUST's edition and pack words: the firmware
-    posts its body without them).
+    posts its body without them). ``optional_blocks`` are whole blocks read
+    first, in ``chunk_size`` pieces, whose absence does not fail the read
+    either (an SRNE's identity, svitgrid D-2304).
+
+    ``pause_s``, when set, is slept between two requests on the connection.
 
     Returns the words keyed by address, optional ones only when they
     answered.
@@ -628,7 +635,7 @@ async def read_holding_blocks(
     # Build every chunk's range up front and read them all in ONE transport
     # call (one TCP connection) — see read_config_registers' docstring.
     ranges: list[tuple[int, int, int, str]] = []
-    for start, count in blocks:
+    for start, count in (*optional_blocks, *blocks):
         offset = 0
         while offset < count:
             chunk_count = min(chunk_size, count - offset)
@@ -637,6 +644,8 @@ async def read_holding_blocks(
     for address in optional:
         ranges.append((unit_id, address, 1, "FC03"))
 
+    if pause_s:
+        read_fn = functools.partial(read_fn, pause_s=pause_s)
     try:
         async with logger_lock(cfg):
             raw = await hass.async_add_executor_job(read_fn, cfg, ranges)
@@ -663,6 +672,10 @@ async def read_holding_blocks(
     for address in optional:
         if address in slot:
             words[address] = slot[address]
+    for start, count in optional_blocks:
+        for address in range(start, start + count):
+            if address in slot:
+                words[address] = slot[address]
     return words
 
 
@@ -746,6 +759,9 @@ async def read_settings_snapshot(
             cfg,
             plan.blocks,
             optional=plan.extra.get("optional", ()),
+            optional_blocks=plan.extra.get("optional_blocks", ()),
+            chunk_size=plan.extra.get("chunk_size", 25),
+            pause_s=plan.extra.get("pause_s", 0.0),
             errors_out=errors_out,
         )
         if words is None:
@@ -836,9 +852,9 @@ async def sync_inverter_once(
 
     Read -> cache -> hash -> ``should_upload`` -> POST.
 
-    Deye and native EyBond snapshots can upload with cloud ingest enabled.
-    An EyBond upload needs a live session matching the inverter serial and
-    protocol. All other kinds stay local.
+    Deye, SRNE and native EyBond snapshots can upload with cloud ingest
+    enabled. An EyBond upload needs a live session matching the inverter
+    serial and protocol. All other kinds stay local.
 
     ``snapshots`` maps ``inverter_id`` to the last successful read (for a
     Deye: ``inverter_id``, ``model_id``, ``start_register``, ``registers``,
@@ -893,6 +909,19 @@ async def sync_inverter_once(
         _note_read_success(inverter_id, failing)
         if snapshots is not None:
             snapshots[inverter_id] = snapshot
+        if plan.kind == "srne":
+            return await _upload_srne(
+                api_client,
+                api_key,
+                inverter_id,
+                model_id,
+                snapshot["body"],
+                cache,
+                now,
+                heartbeat_s,
+                backoff_until,
+                cloud_ingest_enabled=cloud_ingest_enabled,
+            )
         if (
             session is None
             or not api_key
@@ -995,6 +1024,43 @@ async def sync_inverter_once(
         model_id,
         data,
         new_hash,
+        cache,
+        now,
+        heartbeat_s,
+        backoff_until,
+    )
+
+
+async def _upload_srne(
+    api_client,
+    api_key,
+    inverter_id,
+    model_id,
+    body,
+    cache,
+    now,
+    heartbeat_s,
+    backoff_until,
+    *,
+    cloud_ingest_enabled: bool,
+) -> bool:
+    """POST an SRNE body (svitgrid D-2304), the one an Edge board posts.
+
+    The blocks go whole or not at all: ``read_settings_snapshot`` returns no
+    snapshot unless every settings word answered.
+    """
+    if not cloud_ingest_enabled or not api_key or not inverter_id:
+        return False
+    if backoff_until is not None and now < backoff_until.get(inverter_id, 0):
+        return False
+    digest = registers_hash(list(json.dumps([model_id, body], sort_keys=True).encode()))
+    return await _upload_if_due(
+        api_client.sync_srne_settings,
+        api_key,
+        inverter_id,
+        model_id,
+        {"body": body},
+        digest,
         cache,
         now,
         heartbeat_s,

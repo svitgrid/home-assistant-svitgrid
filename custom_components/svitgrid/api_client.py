@@ -489,6 +489,15 @@ class SvitgridApiClient:
             api_key, {**body, "inverterId": inverter_id, "modelId": model_id}
         )
 
+    async def sync_srne_settings(
+        self, *, api_key: str, inverter_id: str, model_id: str, body: dict
+    ) -> bool:
+        """Send an SRNE settings read (svitgrid D-2304), the body an Edge board
+        posts: ``{protocol: "srne", identity?, blocks}``."""
+        return await self._post_settings(
+            api_key, {**body, "inverterId": inverter_id, "modelId": model_id}
+        )
+
     async def _post_settings(self, api_key: str, body: dict) -> bool:
         url = f"{self._base}/api/v1/edge-devices/sync-settings"
         inverter_id = body["inverterId"]

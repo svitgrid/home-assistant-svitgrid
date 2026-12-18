@@ -1,0 +1,317 @@
+{
+  "family": "srne_anenji_12k",
+  "models": [
+    "srne_anenji_12k"
+  ],
+  "protocol": "srne",
+  "note": "User settings of the SRNE-based Anenji 12 kW split-phase inverter (SRNE ASF-HF register map over a Solarman V5 logger). One source for the firmware (srne_settings.c), Dart (srne_settings.dart), the API (srne-settings-mapping.ts) and the Home Assistant add-on; each has a conformance test against this file. Built from open evidence under owner ruling R-104: docs/inverter-research/2026-12-18-srne-anenji-settings-open-evidence.md. No Svitgrid host has written any of these registers on a real inverter. Addresses, encodings and bounds are kept apart from the SmartESS (SMG II) catalogue: the two are different register maps.",
+  "evidence": "docs/inverter-research/2026-12-18-srne-anenji-settings-open-evidence.md",
+  "maxRegistersPerRead": 20,
+  "identityBlocks": [
+    {
+      "start": 20,
+      "count": 4
+    },
+    {
+      "start": 53,
+      "count": 20
+    }
+  ],
+  "readBlocks": [
+    {
+      "start": 57348,
+      "count": 1
+    },
+    {
+      "start": 57373,
+      "count": 4
+    },
+    {
+      "start": 57860,
+      "count": 2
+    },
+    {
+      "start": 57864,
+      "count": 3
+    },
+    {
+      "start": 57867,
+      "count": 8
+    },
+    {
+      "start": 57886,
+      "count": 1
+    }
+  ],
+  "neverRead": [
+    [
+      529,
+      529
+    ],
+    [
+      57862,
+      57863
+    ]
+  ],
+  "neverWrite": [
+    57088,
+    57089,
+    57090,
+    57091,
+    57092,
+    57093,
+    57094,
+    57095,
+    57096,
+    57097,
+    57098,
+    57100,
+    57101,
+    57348,
+    57856,
+    57857,
+    57858,
+    57859,
+    57864,
+    57886
+  ],
+  "write": {
+    "function": 6
+  },
+  "settings": [
+    {
+      "key": "lowSocAlarm",
+      "address": 57374,
+      "group": "battery",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 100,
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "stopChargeSoc",
+      "address": 57373,
+      "group": "battery",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 100,
+      "writable": true,
+      "risk": "protective"
+    },
+    {
+      "key": "mainsSwitchSoc",
+      "address": 57375,
+      "group": "battery",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 100,
+      "writable": true,
+      "risk": "protective"
+    },
+    {
+      "key": "batterySwitchSoc",
+      "address": 57376,
+      "group": "battery",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 1,
+      "rawMax": 100,
+      "writable": true,
+      "risk": "protective"
+    },
+    {
+      "key": "outputPriority",
+      "address": 57860,
+      "group": "priority",
+      "encoding": "enum",
+      "values": {
+        "0": "solar",
+        "1": "utility",
+        "2": "sbu"
+      },
+      "priority": "output",
+      "writable": true,
+      "risk": "protective"
+    },
+    {
+      "key": "chargerPriority",
+      "address": 57871,
+      "group": "priority",
+      "encoding": "enum",
+      "values": {
+        "0": "pvPreferred",
+        "1": "mainsPreferred",
+        "2": "hybrid",
+        "3": "pvOnly"
+      },
+      "writableValues": [
+        1,
+        3
+      ],
+      "priority": "charger",
+      "writable": true,
+      "risk": "protective"
+    },
+    {
+      "key": "mainsChargeCurrent",
+      "address": 57861,
+      "group": "charging",
+      "encoding": "scalar",
+      "scale": 0.1,
+      "unit": "A",
+      "decimals": 1,
+      "rawMin": 0,
+      "rawMax": 1000,
+      "writable": true,
+      "risk": "protective"
+    },
+    {
+      "key": "maxChargeCurrent",
+      "address": 57866,
+      "group": "charging",
+      "encoding": "scalar",
+      "scale": 0.1,
+      "unit": "A",
+      "decimals": 1,
+      "rawMin": 0,
+      "rawMax": 1000,
+      "writable": true,
+      "risk": "protective"
+    },
+    {
+      "key": "outputFrequency",
+      "address": 57865,
+      "group": "output",
+      "encoding": "enum",
+      "values": {
+        "5000": "50Hz",
+        "6000": "60Hz"
+      },
+      "scale": 0.01,
+      "unit": "Hz",
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "acInputRange",
+      "address": 57867,
+      "group": "output",
+      "encoding": "enum",
+      "values": {
+        "0": "apl",
+        "1": "ups"
+      },
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "powerSaving",
+      "address": 57868,
+      "group": "output",
+      "encoding": "switch",
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "overloadRestart",
+      "address": 57869,
+      "group": "protection",
+      "encoding": "switch",
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "overTempRestart",
+      "address": 57870,
+      "group": "protection",
+      "encoding": "switch",
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "buzzer",
+      "address": 57872,
+      "group": "panel",
+      "encoding": "switch",
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "sourceLossAlarm",
+      "address": 57873,
+      "group": "panel",
+      "encoding": "switch",
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "overloadBypass",
+      "address": 57874,
+      "group": "protection",
+      "encoding": "switch",
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "batteryType",
+      "address": 57348,
+      "group": "battery",
+      "encoding": "enum",
+      "values": {
+        "0": "user",
+        "1": "sealedLeadAcid",
+        "2": "floodedLeadAcid",
+        "3": "gel",
+        "4": "lfp14",
+        "5": "lfp15",
+        "6": "lfp16"
+      },
+      "writable": false,
+      "reason": "The 12 kW answers every write with Modbus exception 0x0B (RAR). Codes above 6 differ between the sources."
+    },
+    {
+      "key": "outputVoltage",
+      "address": 57864,
+      "group": "output",
+      "encoding": "scalar",
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": 1000,
+      "rawMax": 2640,
+      "writable": false,
+      "reason": "The 100-264 V bound covers the whole family. No source gives the leg range of the split-phase 12 kW, and 240 V on a 120 V leg damages loads."
+    },
+    {
+      "key": "outputPhaseMode",
+      "address": 57886,
+      "group": "output",
+      "encoding": "enum",
+      "values": {
+        "0": "parallel",
+        "2": "split"
+      },
+      "writable": false,
+      "reason": "The mode rewires the AC output. No source says a change is safe while the inverter runs, and the sources name code 0 differently."
+    }
+  ],
+  "constraints": [
+    {
+      "key": "batterySwitchSoc",
+      "above": "mainsSwitchSoc",
+      "reason": "In SBU mode the unit goes to mains at or below mainsSwitchSoc and back to the battery at or above batterySwitchSoc. A return level at or below the switch level would make it cycle."
+    }
+  ]
+}

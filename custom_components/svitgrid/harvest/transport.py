@@ -105,8 +105,13 @@ def _solarman_reader_for(sm, fc: str):
     return reader
 
 
-def _read_solarman(cfg: dict, ranges: list[tuple[int, int, int, str]]) -> RawRegisters:
+def _read_solarman(
+    cfg: dict, ranges: list[tuple[int, int, int, str]], *, pause_s: float = 0.0
+) -> RawRegisters:
     """Open one Solarman V5 connection and read all *ranges*.
+
+    *pause_s* is slept between two ranges: an SRNE wants 50 ms between
+    requests (svitgrid D-2304).
 
     Installed library: pysolarmanv5 3.0.6
     Constructor: PySolarmanV5(address, serial, **kwargs)
@@ -174,7 +179,9 @@ def _read_solarman(cfg: dict, ranges: list[tuple[int, int, int, str]]) -> RawReg
 
     out: RawRegisters = {}
     try:
-        for unit_id, start, count, fc in ranges:
+        for index, (unit_id, start, count, fc) in enumerate(ranges):
+            if pause_s and index:
+                time.sleep(pause_s)
             # FC03 = holding registers, FC04 = input registers. These are two
             # DIFFERENT register banks: reading one at the other's address
             # silently returns an unrelated number. 20 corpus models (16 Afore,
@@ -295,8 +302,12 @@ def _read_modbus(
     cfg: dict,
     ranges: list[tuple[int, int, int, str]],
     unit_probes: tuple[tuple[int, int], ...] = (),
+    *,
+    pause_s: float = 0.0,
 ) -> RawRegisters:
     """Open one Modbus TCP connection and read all *ranges*.
+
+    *pause_s* is slept between two ranges, as in ``_read_solarman``.
 
     Installed library: pymodbus 3.13.1
     Constructor: ModbusTcpClient(host, *, port=502, timeout=3, …)
@@ -317,7 +328,9 @@ def _read_modbus(
     try:
         client.connect()
         units = resolve_units(client, cfg, unit_probes) if unit_probes else {}
-        for unit_id, start, count, fc in ranges:
+        for index, (unit_id, start, count, fc) in enumerate(ranges):
+            if pause_s and index:
+                time.sleep(pause_s)
             device_id = units.get(unit_id, unit_id)
             if device_id is None:
                 continue
@@ -523,6 +536,45 @@ def _write_modbus(cfg: dict, writes: list[tuple[int, int, int]]) -> None:
             result = client.write_registers(address, [value], device_id=unit_id)
             if result.isError():
                 raise RuntimeError(f"modbus write error unit={unit_id} addr={address}: {result}")
+    finally:
+        with contextlib.suppress(Exception):
+            client.close()
+
+
+def _write_single_solarman(cfg: dict, unit_id: int, address: int, value: int) -> None:
+    """Write one holding register with FC06 over Solarman V5, once.
+
+    ``write_holding_register`` sends function code 6, which an SRNE takes
+    (svitgrid D-2304); a Deye logger refuses it, so ``_write_solarman`` stays
+    FC16. No retry: the caller reads the word back and reports a failure.
+    """
+    from pysolarmanv5 import PySolarmanV5  # lazy import
+
+    sm = PySolarmanV5(
+        cfg["ip"],
+        int(cfg["logger_serial"]),
+        port=int(cfg.get("port", 8899)),
+        mb_slave_id=int(cfg.get("slave_id", 1)),
+        socket_timeout=8,
+        auto_reconnect=False,
+    )
+    try:
+        sm.write_holding_register(register_addr=address, value=value)
+    finally:
+        with contextlib.suppress(Exception):
+            sm.disconnect()
+
+
+def _write_single_modbus(cfg: dict, unit_id: int, address: int, value: int) -> None:
+    """Write one holding register with FC06 over Modbus TCP, once."""
+    from pymodbus.client import ModbusTcpClient  # lazy import
+
+    client = ModbusTcpClient(cfg["ip"], port=int(cfg.get("port", 502)), timeout=8)
+    try:
+        client.connect()
+        result = client.write_register(address, value, device_id=unit_id)
+        if result.isError():
+            raise RuntimeError(f"modbus write error unit={unit_id} addr={address}: {result}")
     finally:
         with contextlib.suppress(Exception):
             client.close()
