@@ -18,6 +18,7 @@ Two refusals are deliberate:
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 
 from .identity import DeviceIdentity, ReadsRegisters, identify, resolve_map
@@ -82,6 +83,11 @@ class EybondAtReader:
                 missing.append((address, count))
                 continue
             values.update(register_map.decode_block(address, words))
+        if register_map.battery_power_from_volts_amps:
+            volts = values.get("batteryVoltage")
+            amps = values.get("batteryCurrent")
+            if volts is not None and amps is not None:
+                values["batteryPower"] = _round_half_away(volts * amps)
         confidence = {
             spec.field: spec.confidence for spec in register_map.fields if spec.field in values
         }
@@ -92,3 +98,12 @@ class EybondAtReader:
             confidence=confidence,
             missing_blocks=tuple(missing),
         )
+
+
+def _round_half_away(value: float) -> float:
+    """Round half away from zero, like Dart's `roundToDouble`.
+
+    Python's `round` rounds half to even: -76.5 W would become -76 here and
+    -77 on the phone. The + 0.0 turns -0.0 into 0.0.
+    """
+    return math.copysign(math.floor(abs(value) + 0.5), value) + 0.0

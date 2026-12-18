@@ -109,6 +109,12 @@ class RegisterMap:
     # protocols 3-6 document it at 600, so it is per-map rather than a constant.
     topology_register: int | None = None
     max_register_gap: int = MAX_BLOCK_GAP
+    # Fields a reading must carry before it is stored, on top of the add-on's
+    # CORE_PAYLOAD_FIELDS. Empty on every SMG II map.
+    core_fields: frozenset[str] = frozenset()
+    # Battery power is volts times the decoded current, rounded half away
+    # from zero, because the map has no signed battery-power register.
+    battery_power_from_volts_amps: bool = False
 
     def decode_block(self, base_address: int, words: list[int]) -> dict[str, float]:
         """Decode the fields this block covers. Others are simply absent.
@@ -125,7 +131,8 @@ class RegisterMap:
             raw = words[spec.address - base_address]
             if spec.signed:
                 raw = to_signed(raw)
-            values[spec.field] = raw * spec.scale
+            # + 0.0 turns the -0.0 of a negative scale into 0.0.
+            values[spec.field] = raw * spec.scale + 0.0
         return values
 
     def read_plan(
@@ -290,6 +297,55 @@ SMG_II_PROTOCOL_6 = RegisterMap(
     topology_register=600,
     max_register_gap=1,
     fields=(*_COM_A11_COMMON, FieldSpec("loadPower", 254, signed=True, unit="W")),
+)
+
+# Anenji GES48120M250-500P, the Sumry/GES 0x7530 map (svitgrid D-3840).
+# Ported from `sumryGes12kw` in the svitgrid monorepo (inverter_protocol
+# eybond_at register_map.dart); keep the two in step.
+#
+# Not in PLATFORMS: register 184 does not select it. `identify` binds it only
+# when the unit refuses register 171 and 0xC738 reads model 45 and class 10
+# and 0xC768 reads protocol 220.
+#
+# Every address, scale and sign comes from the community copy of the Modbus
+# protocol V2.6.3 (pages 7-8), agreed by the quky ESPHome config and the txau
+# fork for this model. The owner's frames in ha-eybond-local issue #49
+# corroborate battery, both legs' voltages and the L1 load word. Sources per
+# register: `docs/inverter-research/2026-12-18-anenji-ges-open-evidence.md` in
+# the main svitgrid repo.
+#
+# * Battery current is positive for discharge on the wire; the negative scale
+#   gives Svitgrid's positive-for-charge. Battery power is volts times that
+#   current (quky), because 0x7533 is unsigned charging power in the PDF and
+#   signed in the fork.
+# * No grid power: the PDF's sign notes for 0x7574-0x7576 contradict each
+#   other, and quky reads the CT words 0x7584-85 instead. The payload omits
+#   the key rather than send 0 W.
+# * Inverter temperature is sampling point 2 (0x757A), as quky and the fork
+#   both label it; the PDF leaves placement to the model.
+SUMRY_GES_12KW = RegisterMap(
+    name="Anenji GES48120M250-500P, Sumry/GES 0x7530 map",
+    protocol_numbers=(),
+    core_fields=frozenset({"batteryPower", "batteryVoltage", "loadPower"}),
+    battery_power_from_volts_amps=True,
+    fields=(
+        FieldSpec("batteryVoltage", 0x7530, 0.1, unit="V"),
+        FieldSpec("batteryCurrent", 0x7531, -0.1, signed=True, unit="A"),
+        FieldSpec("batterySoc", 0x7532, unit="%"),
+        FieldSpec("pv1Voltage", 0x753B, 0.1, unit="V"),
+        FieldSpec("pv1Current", 0x753C, 0.1, unit="A"),
+        FieldSpec("pv1Power", 0x753D, unit="W"),
+        FieldSpec("pv2Voltage", 0x753E, 0.1, unit="V"),
+        FieldSpec("pv2Current", 0x753F, 0.1, unit="A"),
+        FieldSpec("pv2Power", 0x7540, unit="W"),
+        FieldSpec("loadPowerL1", 0x754C, signed=True, unit="W"),
+        FieldSpec("loadPowerL2", 0x7553, signed=True, unit="W"),
+        FieldSpec("loadPower", 0x755E, signed=True, unit="W"),
+        FieldSpec("gridVoltageL1", 0x756A, 0.1, unit="V"),
+        FieldSpec("gridFrequency", 0x756C, 0.01, unit="Hz"),
+        FieldSpec("gridVoltageL2", 0x756D, 0.1, unit="V"),
+        FieldSpec("inverterTemperature", 0x757A, 0.1, signed=True, unit="°C"),
+    ),
 )
 
 PLATFORMS: dict[int, RegisterMap] = {

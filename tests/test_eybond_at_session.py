@@ -14,7 +14,7 @@ import pytest
 from custom_components.svitgrid.eybond_at.demux import Direction, split_frames
 from custom_components.svitgrid.eybond_at.hub import EybondAtHub, HubConfig
 from custom_components.svitgrid.eybond_at.modbus_rtu import build_read, crc16
-from custom_components.svitgrid.eybond_at.session import TransactionFailed
+from custom_components.svitgrid.eybond_at.session import TransactionFailed, TransactionRefused
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")
 
@@ -252,6 +252,26 @@ class TestFraming:
             await collector.send(pdu + crc16(pdu).to_bytes(2, "little"))
             with pytest.raises(TransactionFailed):
                 await task
+        finally:
+            await collector.close()
+            await hub.stop()
+
+    async def test_an_exception_response_is_a_refusal_with_its_code(self):
+        """Identify tries the Sumry/GES map only on a refusal (svitgrid D-3840)."""
+        hub = make_hub()
+        await hub.start()
+        collector = ModbusCollector()
+        try:
+            # Let the hub's own identification finish, so the refusal answers
+            # this read and not one of the hub's.
+            session = await quiet_session(hub, collector)
+            pdu = bytes([0x01, 0x83, 0x02])
+            task = asyncio.create_task(session.read_registers(0x00AB, 1, timeout_s=3.0))
+            assert await wait_for(lambda: collector.received)
+            await collector.send(pdu + crc16(pdu).to_bytes(2, "little"))
+            with pytest.raises(TransactionRefused) as caught:
+                await task
+            assert caught.value.code == 2
         finally:
             await collector.close()
             await hub.stop()
