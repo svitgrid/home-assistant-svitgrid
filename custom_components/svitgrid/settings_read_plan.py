@@ -117,6 +117,12 @@ ANENJI_MODELS = frozenset(
     {"anenji_anj_4200", "anenji_anj_5kw", "anenji_anj_6200", "anenji_anj_11kw"}
 )
 
+# Anenji collector models on the Sumry/GES 0x7530 map (svitgrid D-3840),
+# `SUMRY_GES_MODEL_IDS` in services/api smg-identity.ts. They reach the add-on
+# through the same SmartESS collector but are not SMG II: no SMG II setting,
+# priority profile or command may reach them. Never add them to ANENJI_MODELS.
+SUMRY_GES_MODELS = frozenset({"anenji_ges_12kw"})
+
 # The catalogue's `InverterBrand.edecoa` models.
 EDECOA_MODELS = frozenset({"edecoa_em_624a"})
 

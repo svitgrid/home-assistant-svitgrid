@@ -23,6 +23,8 @@ import math
 import re
 from typing import Literal
 
+from ..settings_read_plan import SUMRY_GES_MODELS
+
 BrandKind = Literal["deye", "priority", "solax", "none"]
 
 # register-mapping.ts MODELS_3_PHASE ∪ MODELS_1_PHASE: every model written
@@ -97,9 +99,12 @@ def priority_profile_protocol(
     A port of priorityProfileProtocol, in its order, pinned by
     tests/fixtures/priority_profile_resolution.json.
     """
+    mid = model_id or ""
+    # The Sumry/GES unit is read-only: no profile driver (svitgrid D-3840).
+    if mid in SUMRY_GES_MODELS:
+        return None
     if transport == "pi30_serial":
         return "pi30"
-    mid = model_id or ""
     # A MUST on the board's RS-485 port or on its EyBond stick, before the
     # generic eybond_at rule, which would hand a MUST the SMG II registers.
     if mid.startswith(_MUST_MODEL_PREFIX):
