@@ -49,6 +49,9 @@ from ..eybond_at.smg_settings import (
     P2_FIRMWARE,
     P2_RATINGS,
     P2_WORDS,
+    P11_PRIORITIES,
+    P11_PRIORITY_DEVICE_TYPE,
+    P11_WORDS,
     STRICT_A11_SETTINGS,
     WINDOW_BASE,
     WINDOW_FIELDS,
@@ -57,6 +60,7 @@ from ..eybond_at.smg_settings import (
     SmgSetting,
     matches_p1_controls,
     matches_p2_controls,
+    matches_p11_priorities,
     smg_settings_for,
     unevaluatable_constraints_for,
     valid_manual_smg_target,
@@ -188,6 +192,9 @@ async def write_register_verified(
     optional = (P2_WORDS if protocol_number == 2 else OPTIONAL_MANUAL_WORDS).get(address)
     if optional in P1_CONTROLS and protocol_number != 1:
         optional = None
+    # Protocol 11 priorities share 301 and 331 with protocol 1 (D-2304).
+    if protocol_number == 11 and address in P11_WORDS:
+        optional = P11_WORDS[address]
     # Skip a write that would change nothing. Fewer writes to an unproven
     # path is strictly better, and it makes an idempotent "apply settings"
     # cheap.
@@ -413,7 +420,11 @@ class SmgSettingsExecutor(BaseExecutor):
             for setting in self.settings:
                 if setting in WINDOW_SETTINGS or setting in CLASSIC_RATINGS:
                     continue
-                if setting in P2_CONTROLS or setting == OPTIONAL_MANUAL_WORDS.get(setting.address):
+                if (
+                    setting in P2_CONTROLS
+                    or setting in P11_PRIORITIES
+                    or setting == OPTIONAL_MANUAL_WORDS.get(setting.address)
+                ):
                     with suppress(TransactionFailed, TimeoutError):
                         words = await _read_optional_word(self._link, setting, self._timeout_s)
                         if words:
@@ -1041,6 +1052,15 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                 if not await self._classic_matches(session, 0x3501, P1_FIRMWARE):
                     return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
             inner.settings.extend(P1_CONTROLS)
+        if matches_p11_priorities(current):
+            # Read the type again: only 0x7803 has sourced priority codes.
+            if command_name == "set_inverter_setting" and MANUAL_SMG_BY_KEY.get(key) in (
+                P11_PRIORITIES
+            ):
+                device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
+                if device != [P11_PRIORITY_DEVICE_TYPE]:
+                    return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
+            inner.settings.extend(P11_PRIORITIES)
         result = await inner.dispatch(command_name, payload)
         if command_name == "read_inverter_settings":
             # In cloud mode no settings mirror reaches the app, so the raw sync

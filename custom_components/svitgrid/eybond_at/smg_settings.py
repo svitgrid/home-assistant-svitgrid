@@ -416,7 +416,20 @@ def valid_window_change(setting: SmgSetting, payload: dict) -> bool:
     return mode == 0
 
 
-STRICT_A11_SETTINGS = (*OUTPUT_AND_TIME_A11, *PROTECTION_A11_SETTINGS, *A11_WINDOWS)
+# Output and charger source priority, LCD programs 01 and 16 (svitgrid D-2304).
+# Decision R-104 opens each map and code a public source supports; the
+# sources are in svitgrid's docs/inverter-research/2026-12-17-anenji-ha-evidence.md.
+# Com A11: 601 is 1 SUB, 2 SBU, 3 SUF and 632 is 1 SOF, 2 SNU, 3 OSO, 4 SOR.
+A11_PRIORITIES = (
+    SmgSetting("outputPriorityA11", 601, 1, "", 0, 1, 3, SmgRisk.PROTECTIVE),
+    SmgSetting("chargerPriorityA11", 632, 1, "", 0, 1, 4, SmgRisk.PROTECTIVE),
+)
+STRICT_A11_SETTINGS = (
+    *OUTPUT_AND_TIME_A11,
+    *PROTECTION_A11_SETTINGS,
+    *A11_WINDOWS,
+    *A11_PRIORITIES,
+)
 _SHARED_A11 = (_INPUT, *STRICT_A11_SETTINGS)
 # Owner report and support archives in groove-max/ha-eybond-local#88.
 # Other models share 0x3501. Match all three fields before offering a write.
@@ -438,7 +451,12 @@ P1_RATINGS = (
 )
 P1_BULK = SmgSetting("bulkTimeP1", 330, 1, "min", 0, 0, 900, SmgRisk.PROTECTIVE)
 P1_USER = SmgSetting("batteryTypeRaw", 322, 1, "", 0, 2, 2)
-P1_CONTROLS = (*P1_SWITCHES, *P1_MODES, *P1_RATINGS, P1_BULK)
+# 301 is 0 UTI, 1 SOL, 2 SBU, 3 SUB, 4 SUF and 331 is 1 CSO, 2 SNU, 3 OSO.
+P1_PRIORITIES = (
+    SmgSetting("outputPriorityP1", 301, 1, "", 0, 0, 4, SmgRisk.PROTECTIVE),
+    SmgSetting("chargerPriorityP1", 331, 1, "", 0, 1, 3, SmgRisk.PROTECTIVE),
+)
+P1_CONTROLS = (*P1_SWITCHES, *P1_MODES, *P1_RATINGS, P1_BULK, *P1_PRIORITIES)
 P1_FIRMWARE = "3501_A6250322v1"
 
 
@@ -459,8 +477,14 @@ P2_RATINGS = (
     SmgSetting("outputFrequencyP2", 321, 0.01, "Hz", 2, 5000, 6000, SmgRisk.PROTECTIVE),
 )
 CLASSIC_RATINGS = (*P1_RATINGS, *P2_RATINGS)
+# 301 is 1 SUB, 2 SBU, 3 SUF, 4 ZEC and 331 is 1 SOF, 2 SNU, 3 OSO, 4 SOR.
+P2_PRIORITIES = (
+    SmgSetting("outputPriorityP2", 301, 1, "", 0, 1, 4, SmgRisk.PROTECTIVE),
+    SmgSetting("chargerPriorityP2", 331, 1, "", 0, 1, 4, SmgRisk.PROTECTIVE),
+)
 P2_CONTROLS = (
     *P2_WINDOWS,
+    *P2_PRIORITIES,
     *P2_RATINGS,
     SmgSetting("acInputRangeP2", 302, 1, "", 0, 0, 2, SmgRisk.PROTECTIVE),
     SmgSetting("buzzerModeP2", 303, 1, "", 0, 0, 3),
@@ -482,9 +506,30 @@ def matches_p2_controls(identity: dict) -> bool:
     )
 
 
+# Protocol 11 names these codes only on type 0x7803: 301 is 0 UTI, 1 SOL,
+# 2 SBU, 3 SUB, 4 SUF and 331 is 1 CSO, 2 SNU, 3 OSO.
+P11_PRIORITY_DEVICE_TYPE = 0x7803
+P11_PRIORITIES = (
+    SmgSetting("outputPriorityP11", 301, 1, "", 0, 0, 4, SmgRisk.PROTECTIVE),
+    SmgSetting("chargerPriorityP11", 331, 1, "", 0, 1, 3, SmgRisk.PROTECTIVE),
+)
+P11_WORDS = {s.address: s for s in P11_PRIORITIES}
+PRIMARY_PRIORITIES = (*P1_PRIORITIES, *P2_PRIORITIES, *A11_PRIORITIES, *P11_PRIORITIES)
+
+
+def matches_p11_priorities(identity: dict) -> bool:
+    return (
+        type(identity.get("protocolNumber")) is int
+        and identity["protocolNumber"] == smg_ii_protocol_number
+        and type(identity.get("deviceType")) is int
+        and identity["deviceType"] == P11_PRIORITY_DEVICE_TYPE
+    )
+
+
 OPTIONAL_MANUAL_WORDS = {s.address: s for s in (_OVERLOAD, *_SHARED_A11, *P1_CONTROLS)}
 MANUAL_SMG_BY_KEY = {
-    s.key: s for s in (*OP2_SETTINGS, *OPTIONAL_MANUAL_WORDS.values(), *P2_CONTROLS)
+    s.key: s
+    for s in (*OP2_SETTINGS, *OPTIONAL_MANUAL_WORDS.values(), *P2_CONTROLS, *P11_PRIORITIES)
 }
 
 
@@ -507,6 +552,8 @@ def valid_manual_smg_target(payload: dict) -> bool:
         )
     if setting in P1_CONTROLS:
         return matches_p1_controls(payload) and setting.accepts_manual_value(value)
+    if setting in P11_PRIORITIES:
+        return matches_p11_priorities(payload) and setting.accepts_manual_value(value)
     return (
         type(number) is int
         and number in ((3, 4, 5, 6) if setting in _SHARED_A11 else (4, 6))

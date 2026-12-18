@@ -1535,3 +1535,86 @@ async def test_p2_window_checks_live_firmware_and_split_words(group, mode, start
     link.registers[start + 1] = 1715
     link.drift = True
     assert not (await send("Mode", 1))["ok"]
+
+
+_P1_WORDS = dict(enumerate([13109, 12337, 24385, 13874, 13616, 13106, 12918, 12544], 626))
+_P2_WORDS = dict(enumerate([12851, 12336, 24386, 12338, 13616, 13362, 13936, 12544], 626))
+_P11_WORDS = dict(enumerate([0x3738, 0x3033, 0x5F41, 0x3632, 0x3630, 0x3132, 0x3676, 0x3100], 626))
+
+
+# D-2304, R-104: output and charger priority on the identities a public
+# source covers. The other words stay read only.
+@pytest.mark.parametrize(
+    "protocol,device,firmware,words,key,address,codes",
+    [
+        (1, 0x3501, "3501_A6250322v1", _P1_WORDS, "outputPriorityP1", 301, range(0, 5)),
+        (1, 0x3501, "3501_A6250322v1", _P1_WORDS, "chargerPriorityP1", 331, range(1, 4)),
+        (2, 0x2300, "2300_B0250426p1", _P2_WORDS, "outputPriorityP2", 301, range(1, 5)),
+        (2, 0x2300, "2300_B0250426p1", _P2_WORDS, "chargerPriorityP2", 331, range(1, 5)),
+        (4, 0x8401, None, {}, "outputPriorityA11", 601, range(1, 4)),
+        (4, 0x8401, None, {}, "chargerPriorityA11", 632, range(1, 5)),
+        (11, 0x7803, "7803_A6260126v1", _P11_WORDS, "outputPriorityP11", 301, range(0, 5)),
+        (11, 0x7803, "7803_A6260126v1", _P11_WORDS, "chargerPriorityP11", 331, range(1, 4)),
+    ],
+)
+async def test_primary_priority_needs_its_identity_and_reads_back(
+    protocol, device, firmware, words, key, address, codes
+):
+    link = FakeLink({184: protocol, 171: device, address: codes[0], **words})
+    link.identity = DeviceIdentity(protocol, device, "unit", firmware or "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+    identity = dict(inverterId="inv", protocolNumber=protocol, deviceType=device)
+    if firmware:
+        identity["firmware"] = firmware
+
+    async def send(value, **overrides):
+        return await ex.dispatch(
+            "set_inverter_setting", identity | dict(setting=key, value=value) | overrides
+        )
+
+    settings = (await ex.dispatch("read_inverter_settings", {"includeDisplayModes": True}))[
+        "settings"
+    ]
+    assert settings[key] == codes[0]
+    for bad in [codes[0] - 1, codes[-1] + 1, True, 1.5]:
+        assert not (await send(bad))["ok"]
+    if firmware:
+        assert not (await send(codes[-1], firmware="other"))["ok"]
+    assert not (await send(codes[-1], deviceType=device + 1))["ok"]
+    assert not link.writes
+    result = await send(codes[-1])
+    assert result["ok"] and result["readBack"] == codes[-1]
+    assert link.writes == [(address, codes[-1])]
+    # A word outside the sourced codes is not a baseline to write from.
+    link.registers[address] = 9
+    assert not (await send(codes[0]))["ok"]
+    assert link.writes == [(address, codes[-1])]
+
+
+@pytest.mark.parametrize(
+    "protocol,device,words,key",
+    [
+        (1, 0x3501, {**_P1_WORDS, 626: 0}, "outputPriorityP1"),
+        (2, 0x2300, {**_P2_WORDS, 633: 0}, "chargerPriorityP2"),
+        (11, 0x7804, _P11_WORDS, "outputPriorityP11"),
+        (11, 0x7801, _P11_WORDS, "chargerPriorityP11"),
+    ],
+)
+async def test_primary_priority_stays_read_only_without_a_source(protocol, device, words, key):
+    link = FakeLink({184: protocol, 171: device, 301: 2, 331: 2, **words})
+    link.identity = DeviceIdentity(protocol, device, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+    settings = (await ex.dispatch("read_inverter_settings", {"includeDisplayModes": True}))[
+        "settings"
+    ]
+    assert key not in settings
+    result = await ex.dispatch(
+        "set_inverter_setting",
+        dict(inverterId="inv", protocolNumber=protocol, deviceType=device, setting=key, value=2),
+    )
+    assert not result["ok"]
+    assert not link.writes

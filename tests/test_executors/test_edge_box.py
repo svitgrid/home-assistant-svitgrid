@@ -353,6 +353,10 @@ async def test_op2_relay_refuses_invalid_command_before_enqueue(tmp_path, change
         ("dryContactModeA11", "2.198.99"),
         ("autoMainsOutputA11", "2.198.99"),
         ("secondaryOutputModeP2", "2.205.99"),
+        ("outputPriorityP1", "2.206.99"),
+        ("chargerPriorityP2", "2.206.99"),
+        ("outputPriorityA11", "2.206.99"),
+        ("chargerPriorityP11", "2.206.99"),
         ("outputVoltageP2", "2.204.99"),
         ("bulkTimeP1", "2.204.99"),
         ("powerSavingP2", "2.203.99"),
@@ -435,6 +439,14 @@ async def test_protection_relay_requires_matching_snapshot(tmp_path, change):
     [
         (330, "bulkTimeP1", 10, 0),
         (318, "secondaryOutputModeP2", 2, 0),
+        (301, "outputPriorityP1", 4, 0),
+        (331, "chargerPriorityP1", 3, 1),
+        (301, "outputPriorityP2", 4, 1),
+        (331, "chargerPriorityP2", 4, 1),
+        (601, "outputPriorityA11", 3, 1),
+        (632, "chargerPriorityA11", 4, 1),
+        (301, "outputPriorityP11", 4, 0),
+        (331, "chargerPriorityP11", 3, 1),
         (320, "outputVoltageP2", 240.0, 2200),
         (321, "outputFrequencyP2", 60, 5000),
         (320, "outputVoltageP1", 240.0, 2200),
@@ -462,7 +474,9 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
     class Store:
         async def get_edge_box_state(self, device_id):
             return {
-                "version": "2.206.0"
+                "version": "2.207.0"
+                if "Priority" in key
+                else "2.206.0"
                 if address == 318
                 else "2.205.0"
                 if address == 330 or key in ("outputVoltageP2", "outputFrequencyP2")
@@ -480,6 +494,8 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
         identity = {"protocolNumber": 1, "deviceType": 0x3501, "firmware": "3501_A6250322v1"}
     if key.endswith("P2"):
         identity = {"protocolNumber": 2, "deviceType": 0x2300, "firmware": "2300_B0250426p1"}
+    if key.endswith("P11"):
+        identity = {"protocolNumber": 11, "deviceType": 0x7803, "firmware": "7803_A6260126v1"}
     body = dict(identity)
 
     async def settings_for(_):
@@ -508,6 +524,8 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
         payload.update(expectedMode=0, expectedStart=830, expectedEnd=1715)
     start, count = {
         318: (313, 31),
+        301: (300, 3),
+        331: (313, 31),
         302: (300, 3),
         303: (303, 1),
         320: (313, 31),

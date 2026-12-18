@@ -23,6 +23,7 @@ from ..eybond_at.smg_settings import (
     P1_USER,
     P2_CONTROLS,
     P2_RATINGS,
+    PRIMARY_PRIORITIES,
     STRICT_A11_SETTINGS,
     WINDOW_BASE,
     WINDOW_FIELDS,
@@ -50,6 +51,8 @@ SMG_CLASSIC_204_MIN_S3 = (2, 204, 0)
 SMG_P1_MODE_MIN_S3 = (2, 202, 0)
 SMG_P1_SWITCH_MIN_S3 = (2, 201, 0)
 SMG_OUTPUT_MIN_S3 = (2, 200, 0)
+# Output and charger priority by hand, refused under a priority profile.
+SMG_PRIORITY_MIN_S3 = (2, 207, 0)
 
 # The commands the box refuses without a phone signature
 # (`command_requires_signature`, firmware `command_auth.c`), vendored from the
@@ -177,9 +180,16 @@ class EdgeBoxExecutor(BaseExecutor):
             minimum = SMG_DISPLAY_MIN_S3
             window = WINDOW_BASE.get(payload["setting"])
             classic = manual in P1_CONTROLS or manual in P2_CONTROLS
-            protection = classic or manual in STRICT_A11_SETTINGS
-            require_readback = window is not None or classic or manual in OUTPUT_AND_TIME_A11
-            if window is not None:
+            # Output and charger priority (D-2304): the S3 also refuses one
+            # while a priority profile holds the inverter or owes a restore.
+            priority = manual in PRIMARY_PRIORITIES
+            protection = classic or priority or manual in STRICT_A11_SETTINGS
+            require_readback = (
+                window is not None or classic or priority or manual in OUTPUT_AND_TIME_A11
+            )
+            if priority:
+                minimum = SMG_PRIORITY_MIN_S3
+            elif window is not None:
                 minimum = (2, 206, 0) if manual in P2_CONTROLS else (2, 203, 0)
             elif manual == P1_BULK or manual in P2_RATINGS:
                 minimum = (2, 205, 0)
@@ -226,6 +236,15 @@ class EdgeBoxExecutor(BaseExecutor):
                             "value",
                             *WINDOW_FIELDS,
                         )
+                    )
+                )
+                or (
+                    priority
+                    and any(
+                        (k in event) != (k in payload)
+                        or type(event.get(k)) is not type(payload.get(k))
+                        or event.get(k) != payload.get(k)
+                        for k in ("protocolNumber", "deviceType", "firmware", "setting", "value")
                     )
                 )
                 or (
