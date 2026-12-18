@@ -1023,6 +1023,8 @@ async def test_loop_hands_the_polls_envelope_switch_to_each_command(
         "acInputRangeP1",
         "buzzerModeP1",
         "autoMainsOutputP1",
+        "secondaryChargeModeA11",
+        "secondaryOutputStartA11",
         "overloadRestartP1",
         "overTempRestartP1",
         "overloadBypassP1",

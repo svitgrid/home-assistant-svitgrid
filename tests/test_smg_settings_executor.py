@@ -1131,3 +1131,84 @@ async def test_p1_control_requires_observed_identity_and_preimage(key, address, 
         result = await send(value=value)
         assert result["ok"] and result["readBack"] == value
     assert link.writes == [(address, value) for value in range(maximum + 1)]
+
+
+@pytest.mark.parametrize("protocol", [3, 4, 5, 6])
+@pytest.mark.parametrize("group,base,limit", [("Output", 602, 3), ("Charge", 633, 4)])
+async def test_manual_secondary_window(protocol, group, base, limit):
+    link = FakeLink({184: protocol, 171: 0x8401, base: 0, base + 1: 830, base + 2: 1715})
+    link.identity = DeviceIdentity(protocol, 0x8401, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+
+    async def send(field, value, **override):
+        return await ex.dispatch(
+            "set_inverter_setting",
+            dict(
+                inverterId="inv",
+                protocolNumber=protocol,
+                deviceType=0x8401,
+                setting=f"secondary{group}{field}A11",
+                value=value,
+                expectedMode=0,
+                expectedStart=830,
+                expectedEnd=1715,
+            )
+            | override,
+        )
+
+    for bad in [60, 1260, 2400, -1, True, 12.1, "900", float("inf"), float("nan")]:
+        assert not (await send("Start", bad))["ok"]
+    for bad in [None, 831, False, 830.0]:
+        assert not (await send("Mode", 1, expectedStart=bad))["ok"]
+    assert not (await send("Mode", 1, expectedMode=0.0))["ok"]
+    assert not (await send("Mode", 1, expectedEnd=1715.0))["ok"]
+    assert not (await send("Mode", limit + 1))["ok"]
+    link.registers[171] = 0x8402
+    assert not (await send("Mode", 1))["ok"]
+    link.registers[171] = 0x8401
+    assert not link.writes
+    assert (await send("Start", 900.0))["readBack"] == 900
+    assert not (await send("End", 1800))["ok"]
+    assert (await send("End", 1800, expectedStart=900))["readBack"] == 1800
+    assert (await send("Mode", float(limit), expectedStart=900, expectedEnd=1800))[
+        "readBack"
+    ] == limit
+    assert not (await send("Start", 845, expectedMode=limit, expectedStart=900, expectedEnd=1800))[
+        "ok"
+    ]
+    assert link.writes == [(base + 1, 900), (base + 2, 1800), (base, limit)]
+    assert all(type(value) is int for _, value in link.writes)
+    for end in [900, 600]:
+        link.registers.update({base: 1, base + 2: end})
+        assert (await send("Mode", 0, expectedMode=1, expectedStart=900, expectedEnd=end))["ok"]
+        assert not (await send("Mode", 1, expectedStart=900, expectedEnd=end))["ok"]
+
+
+async def test_secondary_window_rejects_changed_sibling_after_write():
+    class Changed(FakeLink):
+        async def write_register(self, address, value, timeout_s=5.0):
+            await super().write_register(address, value, timeout_s=timeout_s)
+            self.registers[604] = 2300
+
+    link = Changed({184: 4, 171: 0x8401, 602: 0, 603: 800, 604: 1600})
+    link.identity = DeviceIdentity(4, 0x8401, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+    result = await ex.dispatch(
+        "set_inverter_setting",
+        dict(
+            inverterId="inv",
+            protocolNumber=4,
+            deviceType=0x8401,
+            setting="secondaryOutputModeA11",
+            value=1,
+            expectedMode=0,
+            expectedStart=800,
+            expectedEnd=1600,
+        ),
+    )
+    assert link.writes == [(602, 1)]
+    assert not result["ok"] and result["readBack"] is None

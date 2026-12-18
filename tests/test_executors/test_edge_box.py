@@ -506,3 +506,55 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
             ),
         )
         assert result["ok"] is (type(received) is int and received == value)
+
+
+@pytest.mark.parametrize("fault", ["old", "stale", "missing", "tamper", "duplicate"])
+async def test_relay_blocks_unreviewed_schedule(tmp_path, fault):
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            return {"version": "2.202.99" if fault == "old" else "2.203.0"}
+
+    identity = {"protocolNumber": 4, "deviceType": 0x8401}
+    words = [0, 830, 1715]
+    if fault == "stale":
+        words[2] = 1716
+    if fault == "missing":
+        words.pop()
+    block = {"startRegister": 633, "registers": words}
+
+    async def settings_for(_):
+        return {
+            "kind": "smg",
+            "body": {**identity, "blocks": [block, block] if fault == "duplicate" else [block]},
+        }
+
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        inverter={"modelId": "anenji_anj_11kw", "protocolId": "eybond_at"},
+        settings_for=settings_for,
+        store=Store(),
+        ack_timeout_s=1,
+    )
+    payload = dict(
+        identity,
+        inverterId="inv-1",
+        setting="secondaryChargeModeA11",
+        value=3,
+        expectedMode=0,
+        expectedStart=830,
+        expectedEnd=1715,
+    )
+    event = dict(payload, deviceId="EC-1")
+    if fault == "tamper":
+        event["expectedStart"] = 900
+    with pytest.raises(
+        NotImplementedError,
+        match="unsupported_lcd_firmware" if fault == "old" else "unsupported_panel_target",
+    ):
+        await executor.dispatch(
+            "set_inverter_setting", payload, signing={**SIGNING, "signedEventData": event}
+        )
+    assert await queue.async_pending_count("EC-1") == 0
