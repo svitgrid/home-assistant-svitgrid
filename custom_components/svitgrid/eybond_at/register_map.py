@@ -115,6 +115,9 @@ class RegisterMap:
     # Battery power is volts times the decoded current, rounded half away
     # from zero, because the map has no signed battery-power register.
     battery_power_from_volts_amps: bool = False
+    # Grid power is the sum of the gridPowerL1 and gridPowerL2 fields. It is
+    # set only when both legs were read.
+    grid_power_from_legs: bool = False
 
     def decode_block(self, base_address: int, words: list[int]) -> dict[str, float]:
         """Decode the fields this block covers. Others are simply absent.
@@ -317,17 +320,23 @@ SMG_II_PROTOCOL_6 = RegisterMap(
 # * Battery current is positive for discharge on the wire; the negative scale
 #   gives Svitgrid's positive-for-charge. Battery power is volts times that
 #   current (quky), because 0x7533 is unsigned charging power in the PDF and
-#   signed in the fork.
-# * No grid power: the PDF's sign notes for 0x7574-0x7576 contradict each
-#   other, and quky reads the CT words 0x7584-85 instead. The payload omits
-#   the key rather than send 0 W.
+#   signed in the fork. 0x7533 is charge power only and reads 0 while the
+#   battery discharges, so it cannot replace volts times amps.
+# * Grid power is LinePowerW_A plus LinePowerW_B (0x7574 + 0x7575), signed,
+#   positive = drawn from the grid, as Svitgrid counts it. It is a core field
+#   since batch 4 of D-3840. Phase C (0x7576) has the reverse sign note and
+#   does not exist on this unit; the CT words 0x7584 and 0x7585 are optional
+#   hardware. A register gap of 4 keeps all three, and 0x7533, out of every
+#   block.
 # * Inverter temperature is sampling point 2 (0x757A), as quky and the fork
 #   both label it; the PDF leaves placement to the model.
 SUMRY_GES_12KW = RegisterMap(
     name="Anenji GES48120M250-500P, Sumry/GES 0x7530 map",
     protocol_numbers=(),
-    core_fields=frozenset({"batteryPower", "batteryVoltage", "loadPower"}),
+    core_fields=frozenset({"batteryPower", "batteryVoltage", "gridPower", "loadPower"}),
     battery_power_from_volts_amps=True,
+    grid_power_from_legs=True,
+    max_register_gap=4,
     fields=(
         FieldSpec("batteryVoltage", 0x7530, 0.1, unit="V"),
         FieldSpec("batteryCurrent", 0x7531, -0.1, signed=True, unit="A"),
@@ -344,6 +353,8 @@ SUMRY_GES_12KW = RegisterMap(
         FieldSpec("gridVoltageL1", 0x756A, 0.1, unit="V"),
         FieldSpec("gridFrequency", 0x756C, 0.01, unit="Hz"),
         FieldSpec("gridVoltageL2", 0x756D, 0.1, unit="V"),
+        FieldSpec("gridPowerL1", 0x7574, signed=True, unit="W"),
+        FieldSpec("gridPowerL2", 0x7575, signed=True, unit="W"),
         FieldSpec("inverterTemperature", 0x757A, 0.1, signed=True, unit="°C"),
     ),
 )

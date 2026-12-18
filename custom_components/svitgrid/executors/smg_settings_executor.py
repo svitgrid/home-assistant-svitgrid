@@ -27,6 +27,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from ..eybond_at.ges_settings import GesSettingsExecutor
 from ..eybond_at.identity import (
     FIRMWARE_REGISTERS,
     REG_DEVICE_TYPE,
@@ -1121,6 +1122,36 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             self._add_session_identity(session, body)
         return body
 
+    def _is_sumry_ges(self, session: RegisterLink) -> bool:
+        """Whether the hub identified this session as the Anenji GES (D-3840).
+
+        That unit refuses register 184 with exception 02, so it never reaches
+        the SMG II path below. Its own executor re-reads the GES identity
+        before every write.
+        """
+        identity = getattr(session, "identity", None)
+        return (
+            isinstance(identity, DeviceIdentity)
+            and identity.is_sumry_ges
+            and identity.serial == self._inverter_serial
+        )
+
+    async def _dispatch_ges(
+        self, session: RegisterLink, command_name: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The two settings commands on the Sumry/GES map, and nothing else.
+
+        SMG II keys are unknown here, and every SMG II rule command is refused:
+        the unit has no priority profile and no SMG II register.
+        """
+        ges = GesSettingsExecutor(session, timeout_s=self._timeout_s)
+        async with self._group_lock:
+            if command_name == "read_inverter_settings":
+                return await ges.read()
+            if command_name == "set_inverter_setting":
+                return await ges.write(payload.get("setting"), payload.get("value"))
+        raise NotImplementedError(f"command {command_name!r} is not supported on the Sumry/GES map")
+
     async def dispatch(
         self,
         command_name: str,
@@ -1133,6 +1164,8 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             raise NoCollectorConnected(
                 f"no collector connected for serial {self._inverter_serial!r}"
             )
+        if self._is_sumry_ges(session):
+            return await self._dispatch_ges(session, command_name, payload)
         protocol_words = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
         protocol_number = protocol_words[0] if protocol_words else 0
         current: dict[str, Any] = {"protocolNumber": protocol_number}

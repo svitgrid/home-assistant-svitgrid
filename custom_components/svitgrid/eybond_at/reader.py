@@ -83,6 +83,11 @@ class EybondAtReader:
                 missing.append((address, count))
                 continue
             values.update(register_map.decode_block(address, words))
+        if register_map.grid_power_from_legs:
+            l1 = values.get("gridPowerL1")
+            l2 = values.get("gridPowerL2")
+            if l1 is not None and l2 is not None:
+                values["gridPower"] = l1 + l2
         if register_map.battery_power_from_volts_amps:
             volts = values.get("batteryVoltage")
             amps = values.get("batteryCurrent")

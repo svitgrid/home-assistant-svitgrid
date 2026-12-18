@@ -21,8 +21,12 @@ from custom_components.svitgrid.executors.smg_settings_executor import (
     NoCollectorConnected,
     SmgSettingsExecutor,
 )
-from custom_components.svitgrid.eybond_at.identity import DeviceIdentity
-from custom_components.svitgrid.eybond_at.session import TransactionFailed
+from custom_components.svitgrid.eybond_at.identity import DeviceIdentity, EybondPlatform
+from custom_components.svitgrid.eybond_at.session import (
+    TransactionFailed,
+    TransactionRefused,
+    WriteRefused,
+)
 from custom_components.svitgrid.eybond_at.smg_settings import (
     BATTERY_BY_KEY,
     P1_RATINGS,
@@ -2169,3 +2173,258 @@ async def test_the_island_names_values_only_and_the_live_catalogue_picks_the_key
     assert ack["prevSmgGridChargeCurrentA"] == 30
     ack = await ex.dispatch("restore_grid_charge_current", {"currentA": 30})
     assert session.registers[333] == 300
+
+
+# ── Anenji GES48120M250-500P settings on the Sumry/GES map (D-3840) ──────────
+#
+# Mirrors group 'settings' of `sumry_ges_7530_test.dart` in the monorepo's
+# inverter_protocol. The unit refuses every address below 0x7530 with
+# exception 02, so nothing here may read register 184. The words are the Dart
+# mock's: the PDF defaults 0xA028 = 1, 0xA02E = 2, 0xA089 = 0.
+
+GES_SERIAL = "GES48120SIM0001"
+
+
+class GesSession:
+    """A GES unit behind a collector: refuses reads below 0x7530, takes FC10."""
+
+    def __init__(
+        self,
+        overrides: dict[int, int] | None = None,
+        *,
+        refuse_reads_from: int | None = None,
+        refuse_writes: int | None = None,
+        ignore_writes: bool = False,
+        identity: DeviceIdentity | None = None,
+    ):
+        self.registers = {
+            0xC738: 45,
+            0xC739: 10,
+            0xC768: 220,
+            0xA028: 1,
+            0xA02E: 2,
+            0xA089: 0,
+            **(overrides or {}),
+        }
+        self.refuse_reads_from = refuse_reads_from
+        self.refuse_writes = refuse_writes
+        self.ignore_writes = ignore_writes
+        self.reads: list[tuple[int, int]] = []
+        self.writes: list[tuple[int, int]] = []
+        self.identity = identity or DeviceIdentity(
+            220, 45, GES_SERIAL, "", platform=EybondPlatform.SUMRY_GES
+        )
+
+    async def read_registers(self, address, count, timeout_s=5.0):
+        self.reads.append((address, count))
+        if address < 0x7530:
+            raise TransactionRefused(2)
+        if self.refuse_reads_from is not None and self.refuse_reads_from <= address < 0xC000:
+            raise TransactionRefused(9)
+        return [self.registers.get(address + i, 0) for i in range(count)]
+
+    async def write_register(self, address, value, timeout_s=5.0):
+        self.writes.append((address, value))
+        if self.refuse_writes is not None:
+            raise WriteRefused(
+                code=self.refuse_writes, reason="device_error", message="write refused"
+            )
+        if not self.ignore_writes:
+            self.registers[address] = value
+
+
+def _ges_executor(session: GesSession) -> EybondSmgSettingsExecutor:
+    return EybondSmgSettingsExecutor(
+        hub=FakeHub({GES_SERIAL: session}), inverter_serial=GES_SERIAL, inverter_id="ges-1"
+    )
+
+
+async def _ges_set(session: GesSession, key: str, value) -> dict:
+    return await _ges_executor(session).dispatch(
+        "set_inverter_setting", {"inverterId": "ges-1", "setting": key, "value": value}
+    )
+
+
+def test_the_ges_catalogue_holds_the_three_settled_rows_only():
+    from custom_components.svitgrid.eybond_at.ges_settings import GES_SETTINGS, ges_setting_for
+
+    assert [(s.key, s.address) for s in GES_SETTINGS] == [
+        ("gesOutputPriority", 0xA028),
+        ("gesChargerPriority", 0xA02E),
+        ("gesMaxOnGridPower", 0xA089),
+    ]
+    by_key = {s.key: s for s in GES_SETTINGS}
+    assert by_key["gesOutputPriority"].choices == (0, 1, 2)
+    assert by_key["gesChargerPriority"].choices == (0, 1, 2, 3)
+    on_grid = by_key["gesMaxOnGridPower"]
+    assert on_grid.accepts(15000)
+    assert not on_grid.accepts(15050)
+    assert not on_grid.accepts(125)
+    assert not on_grid.accepts(-50)
+    assert not on_grid.accepts(True)
+    assert ges_setting_for("gesFeedInEnable") is None
+    assert not {0xA088, 0xA038, 0xA039} & {s.address for s in GES_SETTINGS}
+
+
+async def test_a_ges_read_returns_the_three_registers_without_register_184():
+    session = GesSession()
+    result = await _ges_executor(session).dispatch("read_inverter_settings", {})
+    assert result == {
+        "ok": True,
+        "platform": "sumry_ges",
+        "settings": {"gesOutputPriority": 1, "gesChargerPriority": 2, "gesMaxOnGridPower": 0},
+    }
+    # One 1-word FC03 per register, and never the SMG identity or map.
+    assert session.reads == [(0xA028, 1), (0xA02E, 1), (0xA089, 1)]
+    assert session.writes == []
+
+
+async def test_a_ges_read_refused_with_exception_09_reports_the_lock():
+    session = GesSession(refuse_reads_from=0xA000)
+    result = await _ges_executor(session).dispatch("read_inverter_settings", {})
+    assert result == {"ok": True, "platform": "sumry_ges", "settings": {}, "locked": True}
+
+
+async def test_a_ges_register_that_fails_to_read_is_absent():
+    class Flaky(GesSession):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            if address == 0xA02E:
+                raise TransactionFailed("timed out")
+            return await super().read_registers(address, count, timeout_s)
+
+    result = await _ges_executor(Flaky()).dispatch("read_inverter_settings", {})
+    assert result["settings"] == {"gesOutputPriority": 1, "gesMaxOnGridPower": 0}
+    assert "locked" not in result
+
+
+async def test_a_ges_write_checks_identity_pre_reads_writes_once_and_reads_back():
+    session = GesSession()
+    result = await _ges_set(session, "gesOutputPriority", 2)
+    assert result["ok"] is True
+    assert result["readBack"] == 2
+    assert session.writes == [(0xA028, 2)]
+    assert session.reads == [(0xC738, 2), (0xC768, 1), (0xA028, 1), (0xA028, 1)]
+
+
+async def test_a_ges_value_the_register_already_holds_is_not_written():
+    session = GesSession()
+    result = await _ges_set(session, "gesChargerPriority", 2)
+    assert result["ok"] is True
+    assert result["readBack"] == 2
+    assert session.writes == []
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("gesOutputPriority", 3),
+        ("gesOutputPriority", -1),
+        ("gesChargerPriority", 4),
+        ("gesMaxOnGridPower", 15001),
+        ("gesMaxOnGridPower", 1.5),
+        ("gesMaxOnGridPower", "500"),
+        ("gesMaxOnGridPower", True),
+        ("gesFeedInEnable", 1),
+        ("gesUserPassword", 1234),
+        ("maxChargeCurrent", 20),
+    ],
+)
+async def test_a_ges_write_refuses_bad_input_without_touching_the_unit(key, value):
+    session = GesSession()
+    result = await _ges_set(session, key, value)
+    assert result["ok"] is False
+    assert result["readBack"] is None
+    assert session.reads == []
+    assert session.writes == []
+
+
+async def test_a_ges_value_outside_the_table_is_out_of_range():
+    result = await _ges_set(GesSession(), "gesMaxOnGridPower", 15001)
+    assert result["message"].startswith("writeRefusedOutOfRange:")
+
+
+async def test_an_integral_float_is_written_as_its_integer():
+    session = GesSession()
+    result = await _ges_set(session, "gesMaxOnGridPower", 500.0)
+    assert result["ok"] is True
+    assert session.writes == [(0xA089, 500)]
+    assert type(session.writes[0][1]) is int
+
+
+@pytest.mark.parametrize("overrides", [{0xC738: 44}, {0xC739: 11}, {0xC768: 221}])
+async def test_another_identity_refuses_the_ges_write(overrides):
+    session = GesSession(overrides)
+    result = await _ges_set(session, "gesOutputPriority", 2)
+    assert result["ok"] is False
+    assert result["message"].startswith("identityMismatch:")
+    assert session.writes == []
+
+
+async def test_exception_09_on_the_ges_write_is_the_password_lock():
+    session = GesSession(refuse_writes=9)
+    result = await _ges_set(session, "gesMaxOnGridPower", 500)
+    assert result["ok"] is False
+    assert result["message"].startswith("writeRefusedLocked:")
+    assert session.writes == [(0xA089, 500)]
+
+
+async def test_exception_09_on_the_ges_pre_read_stops_before_any_write():
+    session = GesSession(refuse_reads_from=0xA000)
+    result = await _ges_set(session, "gesMaxOnGridPower", 500)
+    assert result["ok"] is False
+    assert result["message"].startswith("writeRefusedLocked:")
+    assert session.writes == []
+
+
+@pytest.mark.parametrize(
+    ("code", "token"),
+    [(3, "writeRefusedOutOfRange"), (7, "writeRefusedReadOnly"), (8, "writeRefusedWorkingMode")],
+)
+async def test_a_ges_exception_reads_as_its_own_token(code, token):
+    result = await _ges_set(GesSession(refuse_writes=code), "gesChargerPriority", 0)
+    assert result["ok"] is False
+    assert result["message"].startswith(f"{token}:")
+
+
+async def test_another_ges_exception_is_a_plain_sentence():
+    result = await _ges_set(GesSession(refuse_writes=4), "gesChargerPriority", 0)
+    assert result["ok"] is False
+    assert ":" not in result["message"].split(" ")[0]
+    assert "0x04" in result["message"]
+
+
+async def test_an_acknowledged_ges_write_the_unit_ignored_is_not_confirmed():
+    session = GesSession(ignore_writes=True)
+    result = await _ges_set(session, "gesChargerPriority", 0)
+    assert result["ok"] is False
+    assert result["readBack"] == 2
+
+
+async def test_a_lost_ges_read_back_is_not_confirmed():
+    class LostReadBack(GesSession):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            if address == 0xA02E and self.writes:
+                raise TransactionFailed("timed out")
+            return await super().read_registers(address, count, timeout_s)
+
+    result = await _ges_set(LostReadBack(), "gesChargerPriority", 0)
+    assert result["ok"] is False
+    assert result["readBack"] is None
+
+
+async def test_an_smg_session_refuses_the_ges_keys_as_before():
+    link = FakeLink(_collector_registers())
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"99432604107106": link}), inverter_serial="99432604107106"
+    )
+    result = await ex.dispatch("set_inverter_setting", {"setting": "gesOutputPriority", "value": 1})
+    assert result["ok"] is False
+    assert result["message"] == 'unknown setting "gesOutputPriority"'
+    assert link.writes == []
+
+
+async def test_a_ges_session_refuses_the_other_smg_commands():
+    session = GesSession()
+    with pytest.raises(NotImplementedError):
+        await _ges_executor(session).dispatch("set_grid_charge_current", {"currentA": 20})
+    assert session.writes == []

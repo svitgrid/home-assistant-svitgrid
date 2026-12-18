@@ -72,6 +72,10 @@ def mock_registers() -> dict[int, int]:
         0x7553: 230,  # synthetic output L2 230 W
         0x755E: 338,  # synthetic total output 338 W
         0x757A: 415,  # synthetic sampling point 2, 41.5 C
+        # LinePowerW_A and B, positive = import. Synthetic: no capture of
+        # these two registers exists. The same words as the Dart mock.
+        0x7574: 240,
+        0x7575: 330,
     }
 
 
@@ -185,7 +189,9 @@ class TestLiveReading:
         assert values["gridVoltageL1"] == pytest.approx(122.7)
         assert values["gridFrequency"] == pytest.approx(59.98)
         assert values["gridVoltageL2"] == pytest.approx(119.1)
-        assert "gridPower" not in values
+        assert values["gridPowerL1"] == 240
+        assert values["gridPowerL2"] == 330
+        assert values["gridPower"] == 570
         assert "runningState" not in values
 
     async def test_decodes_the_synthetic_words(self):
@@ -217,14 +223,17 @@ class TestLiveReading:
         assert values["batteryCurrent"] == pytest.approx(amps)
         assert values["batteryPower"] == watts
 
-    async def test_the_payload_carries_no_grid_power(self):
+    async def test_the_payload_carries_grid_power_and_both_legs(self):
         store = MemoryStore()
         payload = await poll_once(
             reader=EybondAtReader(SumryGesLink()), inverter_id="i", store=store
         )
         assert payload is not None
         assert store.appended == [payload]
-        assert "gridPower" not in payload
+        assert payload["gridPower"] == 570
+        # The API folds gridPowerL1..L3 into phaseGridPowers at ingest.
+        assert payload["gridPowerL1"] == 240
+        assert payload["gridPowerL2"] == 330
         assert payload["pvPower"] == 1240
         assert payload["gridVoltageL1"] == pytest.approx(122.7)
         assert payload["gridVoltageL2"] == pytest.approx(119.1)
@@ -244,6 +253,58 @@ class TestLiveReading:
         payload = await poll_once(reader=EybondAtReader(NoLoadLink()), inverter_id="i", store=store)
         assert payload is None
         assert store.appended == []
+
+
+class TestGridPower:
+    async def test_grid_power_is_the_signed_sum_of_both_legs(self):
+        link = SumryGesLink({0x7574: (-1200) & 0xFFFF, 0x7575: 150})
+        values = (await EybondAtReader(link).read()).values
+        assert values["gridPowerL1"] == -1200
+        assert values["gridPowerL2"] == 150
+        assert values["gridPower"] == -1050
+
+    def test_the_read_plan_never_covers_the_unsettled_registers(self):
+        plan = SUMRY_GES_12KW.read_plan()
+        assert plan == [
+            (0x7530, 3),
+            (0x753B, 6),
+            (0x754C, 1),
+            (0x7553, 1),
+            (0x755E, 1),
+            (0x756A, 4),
+            (0x7574, 2),
+            (0x757A, 1),
+        ]
+        covered = {a for start, count in plan for a in range(start, start + count)}
+        assert not covered & {0x7533, 0x7576, 0x7584, 0x7585}
+
+    async def test_a_lost_grid_block_gates_the_reading(self):
+        class NoGridLink(SumryGesLink):
+            async def read_registers(self, address, count, timeout_s=5.0):
+                if address <= 0x7574 < address + count:
+                    raise TransactionFailed("synthetic failure")
+                return await super().read_registers(address, count, timeout_s)
+
+        reading = await EybondAtReader(NoGridLink()).read()
+        assert "gridPower" not in reading.values
+        store = MemoryStore()
+        payload = await poll_once(reader=EybondAtReader(NoGridLink()), inverter_id="i", store=store)
+        assert payload is None
+        assert store.appended == []
+
+    async def test_battery_power_stays_volts_times_amps_not_0x7533(self):
+        # 0x7533 is charge power only and reads 0 while discharging.
+        link = SumryGesLink({0x7530: 510, 0x7531: 15, 0x7533: 999})
+        values = (await EybondAtReader(link).read()).values
+        assert values["batteryPower"] == -77
+
+    def test_grid_power_is_a_core_field(self):
+        assert SUMRY_GES_12KW.core_fields == {
+            "batteryPower",
+            "batteryVoltage",
+            "gridPower",
+            "loadPower",
+        }
 
 
 @pytest.mark.parametrize(("value", "expected"), [(-76.5, -77), (76.5, 77), (2.5, 3), (-0.4, 0)])
