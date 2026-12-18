@@ -18,9 +18,11 @@ from ..eybond_at.smg_settings import (
     OUTPUT_AND_TIME_A11,
     P1_CONTROLS,
     P1_MODES,
+    P1_RATINGS,
     STRICT_A11_SETTINGS,
     WINDOW_BASE,
     WINDOW_FIELDS,
+    WINDOW_GROUPS,
     valid_manual_smg_target,
 )
 from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
@@ -40,6 +42,7 @@ SMG_DISPLAY_MIN_S3 = (2, 195, 0)
 SMG_OP2_MIN_S3 = (2, 196, 0)
 SMG_RANGE_MIN_S3 = (2, 197, 0)
 SMG_PROTECTION_MIN_S3 = (2, 199, 0)
+SMG_P1_RATING_MIN_S3 = (2, 204, 0)
 SMG_P1_MODE_MIN_S3 = (2, 202, 0)
 SMG_P1_SWITCH_MIN_S3 = (2, 201, 0)
 SMG_OUTPUT_MIN_S3 = (2, 200, 0)
@@ -174,6 +177,8 @@ class EdgeBoxExecutor(BaseExecutor):
             require_readback = window is not None or p1 or manual in OUTPUT_AND_TIME_A11
             if window is not None:
                 minimum = (2, 203, 0)
+            elif manual in P1_RATINGS:
+                minimum = SMG_P1_RATING_MIN_S3
             elif manual in P1_MODES:
                 minimum = SMG_P1_MODE_MIN_S3
             elif p1:
@@ -253,11 +258,19 @@ class EdgeBoxExecutor(BaseExecutor):
                     raise NotImplementedError("unsupported_panel_target")
                 if require_readback:
                     blocks = identity.get("blocks")
-                    required = (
+                    # A stored operating state cannot prove standby. The S3
+                    # checks register 201 immediately before changing a rating.
+                    expected = (
                         {window + i: payload[field] for i, field in enumerate(WINDOW_FIELDS)}
                         if window is not None
-                        else {manual.address: None}
+                        else {}
                     )
+                    if manual in P1_RATINGS:
+                        required = {rating.address: rating for rating in P1_RATINGS}
+                    elif window is not None:
+                        required = {field.address: field for field in WINDOW_GROUPS[window]}
+                    else:
+                        required = {manual.address: manual}
                     seen = set()
                     for block in blocks if isinstance(blocks, list) else []:
                         if (
@@ -272,11 +285,8 @@ class EdgeBoxExecutor(BaseExecutor):
                             if (
                                 address in seen
                                 or type(word) is not int
-                                or (
-                                    word != required[address]
-                                    if window is not None
-                                    else not manual.contains(word)
-                                )
+                                or not required[address].contains(word)
+                                or (window is not None and word != expected[address])
                             ):
                                 raise NotImplementedError("unsupported_panel_target")
                             seen.add(address)

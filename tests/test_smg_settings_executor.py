@@ -23,7 +23,7 @@ from custom_components.svitgrid.executors.smg_settings_executor import (
 )
 from custom_components.svitgrid.eybond_at.identity import DeviceIdentity
 from custom_components.svitgrid.eybond_at.session import TransactionFailed
-from custom_components.svitgrid.eybond_at.smg_settings import smg_ii_protocol_number
+from custom_components.svitgrid.eybond_at.smg_settings import P1_RATINGS, smg_ii_protocol_number
 
 
 class FakeLink:
@@ -1212,3 +1212,102 @@ async def test_secondary_window_rejects_changed_sibling_after_write():
     )
     assert link.writes == [(602, 1)]
     assert not result["ok"] and result["readBack"] is None
+
+
+@pytest.mark.parametrize(
+    "key,address,value,raw,invalid,other",
+    [
+        ("outputVoltageP1", 320, 240.0, 2400, 225, 321),
+        ("outputFrequencyP1", 321, 60, 6000, 55, 320),
+    ],
+)
+async def test_p1_rating_checks_standby_last_and_verifies_the_pair(
+    key, address, value, raw, invalid, other
+):
+    class RatingLink(FakeLink):
+        disturb = False
+        drop_ack = False
+        reads = []
+
+        async def read_registers(self, address, count, timeout_s=5.0):
+            self.reads.append((address, count))
+            return await super().read_registers(address, count, timeout_s)
+
+        async def write_register(self, address, value, timeout_s=5.0):
+            assert self.reads[-1] == (201, 1)
+            assert type(value) is int
+            await super().write_register(address, value, timeout_s)
+            if self.disturb:
+                self.registers[other] = 2300 if other == 320 else 6000
+            if self.drop_ack:
+                raise TimeoutError()
+            return value
+
+    registers = {
+        184: 1,
+        171: 0x3501,
+        201: 1,
+        320: 2200,
+        321: 5000,
+        **dict(enumerate([13109, 12337, 24385, 13874, 13616, 13106, 12918, 12544], 626)),
+    }
+    link = RatingLink(registers)
+    link.identity = DeviceIdentity(1, 0x3501, "unit", "3501_A6250322v1")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+
+    async def send(**change):
+        return await ex.dispatch(
+            "set_inverter_setting",
+            dict(
+                inverterId="inv",
+                protocolNumber=1,
+                deviceType=0x3501,
+                firmware="3501_A6250322v1",
+                setting=key,
+                value=value,
+            )
+            | change,
+        )
+
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert settings["outputVoltageP1"] == 220 and settings["outputFrequencyP1"] == 50
+    for bad in [invalid, raw, 1.5, True, str(value), None]:
+        assert not (await send(value=bad))["ok"]
+    for change in [
+        dict(protocolNumber=11),
+        dict(deviceType=0x3700),
+        dict(firmware="3501_A6250322v1 "),
+    ]:
+        assert not (await send(**change))["ok"]
+    for reg, wrong in [
+        (626, 0),
+        (171, 0x3700),
+        (184, 11),
+        (201, 0),
+        (201, 2),
+        (201, True),
+        (201, None),
+        (320, 2250),
+        (321, 5500),
+        (other, None),
+    ]:
+        link.registers[reg] = wrong
+        assert not (await send())["ok"]
+        if reg in (320, 321):
+            assert key not in (await ex.dispatch("read_inverter_settings", {}))["settings"]
+        link.registers[reg] = registers[reg]
+    assert not link.writes
+    link.drop_ack = True
+    assert (await send())["readBack"] == value
+    assert (await send())["ok"]
+    assert link.writes == [(address, raw)]
+    link.registers.update(registers)
+    link.disturb = True
+    assert not (await send())["ok"]
+    assert link.writes == [(address, raw)] * 2
+
+
+def test_p1_ratings_are_independent_of_the_battery_pack():
+    assert not any(s.is_measured_pack_setpoint for s in P1_RATINGS)

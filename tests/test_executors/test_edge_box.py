@@ -353,6 +353,8 @@ async def test_op2_relay_refuses_invalid_command_before_enqueue(tmp_path, change
         ("dryContactModeA11", "2.198.99"),
         ("autoMainsOutputA11", "2.198.99"),
         ("acInputRangeP1", "2.201.99"),
+        ("outputVoltageP1", "2.203.99"),
+        ("outputFrequencyP1", "2.203.99"),
         ("overloadRestartP1", "2.200.99"),
         ("outputVoltageA11", "2.199.99"),
         ("outputFrequencyA11", "2.199.99"),
@@ -427,6 +429,8 @@ async def test_protection_relay_requires_matching_snapshot(tmp_path, change):
 @pytest.mark.parametrize(
     "address,key,value,raw",
     [
+        (320, "outputVoltageP1", 240.0, 2200),
+        (321, "outputFrequencyP1", 60, 5000),
         (302, "acInputRangeP1", 2, 0),
         (303, "buzzerModeP1", 3, 0),
         (338, "autoMainsOutputP1", 1, 0),
@@ -444,7 +448,9 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
     class Store:
         async def get_edge_box_state(self, device_id):
             return {
-                "version": "2.202.0"
+                "version": "2.204.0"
+                if address in (320, 321)
+                else "2.202.0"
                 if address in (302, 303, 338)
                 else "2.201.0"
                 if address < 400
@@ -478,9 +484,13 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
             signing={**SIGNING, "signedEventData": {**payload, "deviceId": "EC-1"}},
         )
 
-    start, count = {302: (300, 3), 303: (303, 1), 338: (313, 31)}.get(
-        address, (305, 6) if address < 400 else (600, 10) if address < 630 else (630, 27)
-    )
+    start, count = {
+        302: (300, 3),
+        303: (303, 1),
+        320: (313, 31),
+        321: (313, 31),
+        338: (313, 31),
+    }.get(address, (305, 6) if address < 400 else (600, 10) if address < 630 else (630, 27))
     words = [0] * count
     for bad in (None, 65535, True):
         if bad is not None:
@@ -489,6 +499,14 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
         with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
             await send()
     words[address - start] = raw
+    if address in (320, 321):
+        with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+            await send()
+        words[320 - start : 322 - start] = [2200, 5000]
+        payload["value"] = 225 if address == 320 else 55
+        with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+            await send()
+        payload["value"] = value
     payload.pop("firmware")
     with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
         await send()
@@ -505,7 +523,7 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
                 reason=None,
             ),
         )
-        assert result["ok"] is (type(received) is int and received == value)
+        assert result["ok"] is (type(received) in (int, float) and received == value)
 
 
 @pytest.mark.parametrize("fault", ["old", "stale", "missing", "tamper", "duplicate"])
