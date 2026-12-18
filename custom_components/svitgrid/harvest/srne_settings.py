@@ -160,7 +160,8 @@ def identity_from_words(
     """``{"versions": [4 words], "serial": "..."}``, or None unless every word answered.
 
     The serial is one ASCII byte in the low byte of each word. It ends at the
-    first NUL; surrounding spaces are dropped.
+    first NUL, keeps printable ASCII only and drops surrounding spaces: the
+    same rule as the S3 and the phone, so the identity check agrees.
     """
     (v_start, v_count), (s_start, s_count) = catalogue.identity_blocks
     addresses = [*range(v_start, v_start + v_count), *range(s_start, s_start + s_count)]
@@ -168,7 +169,8 @@ def identity_from_words(
         return None
     versions = [words[a] for a in range(v_start, v_start + v_count)]
     raw = bytes(words[a] & 0xFF for a in range(s_start, s_start + s_count))
-    serial = raw.split(b"\0", 1)[0].decode("ascii", errors="replace").strip()
+    head = raw.split(b"\0", 1)[0]
+    serial = bytes(b for b in head if 0x20 <= b <= 0x7E).decode("ascii").strip(" ")
     return {"versions": versions, "serial": serial}
 
 

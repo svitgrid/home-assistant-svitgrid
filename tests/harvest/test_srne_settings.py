@@ -163,6 +163,11 @@ def test_identity_decodes_versions_and_the_low_byte_serial():
     assert srne.identity_from_words(_identity_words()) == IDENTITY
 
 
+def test_identity_serial_keeps_printable_ascii_and_trims_like_the_s3_and_phone():
+    words = _identity_words(serial="  AB\x0112 \xe9")
+    assert srne.identity_from_words(words)["serial"] == "AB12"
+
+
 def test_identity_is_none_when_a_word_is_missing():
     words = _identity_words()
     del words[60]
