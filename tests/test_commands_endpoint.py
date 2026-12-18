@@ -730,6 +730,8 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("overloadBypassA11", 684),
             ("dryContactModeA11", 689),
             ("autoMainsOutputA11", 690),
+            ("outputVoltageP1", 320),
+            ("outputFrequencyP1", 321),
             ("acInputRangeP1", 302),
             ("buzzerModeP1", 303),
             ("autoMainsOutputP1", 338),
@@ -744,7 +746,7 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("op2OnHourA11", 610),
             ("op2OffHourA11", 611),
         )
-        if address not in (302, 303, 308, 309, 310, 338) or protocol == 1
+        if address not in (302, 303, 308, 309, 310, 320, 321, 338) or protocol == 1
         if address not in (608, 609, 610, 611) or protocol in (4, 6)
         if address not in (602, 606, 607, 639, 677, 678, 681, 682, 683, 684, 689, 690)
         or protocol in (3, 4, 5, 6)
@@ -759,11 +761,13 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         wait_for,
     )
 
-    p1 = address in (302, 303, 308, 309, 310, 338)
+    p1 = address in (302, 303, 308, 309, 310, 320, 321, 338)
     if protocol in (1, 2, 11) and not p1:
         address = {"backlight": 305, "autoReturn": 306}[setting]
-    value = {302: 2, 303: 3, 606: 230, 607: 60, 608: 100, 639: 900}.get(address, 1)
-    raw = {606: 2300, 607: 6000}.get(address, value)
+    value = {302: 2, 303: 3, 320: 240.0, 321: 60, 606: 230, 607: 60, 608: 100, 639: 900}.get(
+        address, 1
+    )
+    raw = {320: 2400, 321: 6000, 606: 2300, 607: 6000}.get(address, value)
     # The approval adapter sends whole display values as doubles.
     if address == 602 and protocol == 4:
         value = float(value)
@@ -774,6 +778,9 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
             **(
                 {
                     171: 0x3501,
+                    201: 1,
+                    320: 2200,
+                    321: 5000,
                     **dict(
                         enumerate([13109, 12337, 24385, 13874, 13616, 13106, 12918, 12544], 626)
                     ),
@@ -786,7 +793,7 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
             609: 0,
             610: 0,
             611: 0,
-            address: {606: 2200, 607: 5000, 608: 10}.get(address, 0),
+            address: {320: 2200, 321: 5000, 606: 2200, 607: 5000, 608: 10}.get(address, 0),
         }
     )
     hub = await connected_link(inverter)
@@ -864,6 +871,8 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         "op2OnHourA11",
         "op2OffHourA11",
         "secondaryOutputModeA11",
+        "outputVoltageP1",
+        "outputFrequencyP1",
     ],
 )
 @pytest.mark.parametrize("read_back", [1, 0, None], ids=["verified", "mismatch", "unavailable"])
@@ -874,7 +883,13 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
     from tests.test_edge_api import BOX_KEY, _box, _call, _keystore, _poll
 
     private_key, pub_hex = generate_keypair()
-    value = 100 if setting == "op2OverloadWarningA11" else 1
+    ratings = {"outputVoltageP1": 240.0, "outputFrequencyP1": 60}
+    identity = (
+        {"protocolNumber": 1, "deviceType": 0x3501, "firmware": "3501_A6250322v1"}
+        if setting in ratings
+        else {"protocolNumber": 4, "deviceType": 0x8401, "firmware": "bench"}
+    )
+    value = ratings.get(setting, 100 if setting == "op2OverloadWarningA11" else 1)
     if read_back == 1:
         read_back = value
     window = setting == "secondaryOutputModeA11"
@@ -886,7 +901,7 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
         "admin-key-1",
         setting=setting,
         value=value,
-        payload_extra={"protocolNumber": 4, "deviceType": 0x8401, "firmware": "bench", **snapshot},
+        payload_extra={**identity, **snapshot},
     )
     board = body["signedEventData"]["deviceId"]
     box = _box(
@@ -899,6 +914,8 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
     class Store:
         async def get_edge_box_state(self, device_id):
             assert device_id == board
+            if setting in ratings:
+                return {"version": "2.204.0"}
             if window:
                 return {"version": "2.203.0"}
             if setting in (
@@ -918,10 +935,10 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
         return {
             "kind": "smg",
             "body": {
-                "protocolNumber": 4,
-                "deviceType": 0x8401,
-                "firmware": "bench",
-                "blocks": [{"startRegister": 602, "registers": [0, 830, 1715]}],
+                **identity,
+                "blocks": [{"startRegister": 320, "registers": [2200, 5000]}]
+                if setting in ratings
+                else [{"startRegister": 602, "registers": [0, 830, 1715]}],
             },
         }
 
@@ -985,7 +1002,7 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
             queued = group.create_task(board_ack())
     response = posted.result()
     assert response.status == 200, response.body
-    if window and read_back != value:
+    if (window or setting in ratings) and read_back != value:
         assert not json.loads(response.body)["result"]["ok"]
     else:
         assert json.loads(response.body)["result"] == {"commandId": queued.result(), **result}

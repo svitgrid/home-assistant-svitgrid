@@ -42,6 +42,7 @@ from ..eybond_at.smg_settings import (
     OPTIONAL_MANUAL_WORDS,
     P1_CONTROLS,
     P1_FIRMWARE,
+    P1_RATINGS,
     STRICT_A11_SETTINGS,
     WINDOW_BASE,
     WINDOW_FIELDS,
@@ -113,6 +114,16 @@ async def _read_op2(link: RegisterLink, timeout_s: float) -> dict[int, int]:
             return {}
         result[setting.address] = word
     return result
+
+
+async def _read_p1_ratings(link: RegisterLink, timeout_s: float) -> list[int] | None:
+    words = await link.read_registers(320, 2, timeout_s=timeout_s)
+    if len(words) != 2 or not all(
+        type(word) is int and field.contains(word)
+        for field, word in zip(P1_RATINGS, words, strict=True)
+    ):
+        return None
+    return words
 
 
 async def _read_optional_word(
@@ -380,13 +391,18 @@ class SmgSettingsExecutor(BaseExecutor):
         values: dict[int, int] = {}
         if include_display:
             for setting in self.settings:
-                if setting in WINDOW_SETTINGS:
+                if setting in WINDOW_SETTINGS or setting in P1_RATINGS:
                     continue
                 if setting == OPTIONAL_MANUAL_WORDS.get(setting.address):
                     with suppress(TransactionFailed, TimeoutError):
                         words = await _read_optional_word(self._link, setting, self._timeout_s)
                         if words:
                             values[setting.address] = words[0]
+        if include_display and P1_RATINGS[0] in self.settings:
+            with suppress(TransactionFailed, TimeoutError):
+                ratings = await _read_p1_ratings(self._link, self._timeout_s)
+                if ratings:
+                    values.update(enumerate(ratings, 320))
         if include_display and self.protocol_number in (3, 4, 5, 6):
             for base, group in WINDOW_GROUPS.items():
                 with suppress(TransactionFailed, TimeoutError):
@@ -449,6 +465,14 @@ class SmgSettingsExecutor(BaseExecutor):
         approved.
         """
         setting = self._by_key(key)
+        if setting in P1_RATINGS:
+            return VerifiedWrite(
+                ok=False,
+                skipped=False,
+                written=0,
+                read_back=None,
+                message="A live standby check is required",
+            )
         if setting in WINDOW_SETTINGS:
             return VerifiedWrite(
                 ok=False,
@@ -740,7 +764,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         nominal_pack_voltage: int = 24,
         timeout_s: float = 5.0,
     ) -> None:
-        self._window_lock = asyncio.Lock()
+        self._group_lock = asyncio.Lock()
         self._hub = hub
         self._inverter_id = inverter_id
         self._inverter_serial = inverter_serial
@@ -767,6 +791,67 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     else identity.firmware.strip()
                 )
 
+    async def _p1_matches(self, session: RegisterLink) -> bool:
+        device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
+        words = await session.read_registers(
+            REG_FIRMWARE, FIRMWARE_REGISTERS, timeout_s=self._timeout_s
+        )
+        expected = P1_FIRMWARE.encode("ascii") + bytes(1)
+        return device == [0x3501] and words == [
+            int.from_bytes(expected[i : i + 2], "big") for i in range(0, len(expected), 2)
+        ]
+
+    async def _write_p1_rating(
+        self, session: RegisterLink, setting: SmgSetting, value: float
+    ) -> dict:
+        """Check live standby immediately before the write and verify both ratings."""
+
+        async def read_pair():
+            protocol = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
+            if (
+                protocol != [1]
+                or type(protocol[0]) is not int
+                or not await self._p1_matches(session)
+            ):
+                return None
+            pair = await _read_p1_ratings(session, self._timeout_s)
+            return pair if self._hub.session_for(self._inverter_serial) is session else None
+
+        async with self._group_lock:
+            before = await read_pair()
+            if not before:
+                return {"ok": False, "readBack": None, "message": "Unconfirmed P1 output ratings"}
+            raw = setting.to_raw(value)
+            target = before.copy()
+            target[setting.address - 320] = raw
+            state = await session.read_registers(201, 1, timeout_s=self._timeout_s)
+            if (
+                state != [1]
+                or type(state[0]) is not int
+                or self._hub.session_for(self._inverter_serial) is not session
+            ):
+                return {"ok": False, "readBack": None, "message": "Standby required"}
+            if before != target:
+                try:
+                    await session.write_register(setting.address, raw, timeout_s=self._timeout_s)
+                except WriteRefused as err:
+                    return {
+                        "ok": False,
+                        "readBack": None,
+                        "message": str(err),
+                        "refusal": err.reason,
+                    }
+                except (TransactionFailed, TimeoutError):
+                    # A missing reply is inconclusive. Never resend the write.
+                    pass
+                if await read_pair() != target:
+                    return {
+                        "ok": False,
+                        "readBack": None,
+                        "message": "Unconfirmed P1 output change",
+                    }
+            return {"ok": True, "readBack": setting.to_display(raw)}
+
     async def _write_window(self, session: RegisterLink, payload: dict) -> dict:
         """Serialize the three-word comparison, one-word edit and full readback."""
         setting = MANUAL_SMG_BY_KEY[payload["setting"]]
@@ -790,7 +875,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                 and words == values
             )
 
-        async with self._window_lock:
+        async with self._group_lock:
             if not await matches(expected):
                 return {"ok": False, "readBack": None, "message": "Schedule or inverter changed"}
             if target != expected:
@@ -889,14 +974,10 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         )
         if matches_p1_controls(current):
             if command_name == "set_inverter_setting" and MANUAL_SMG_BY_KEY.get(key) in P1_CONTROLS:
-                device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
-                words = await session.read_registers(
-                    REG_FIRMWARE, FIRMWARE_REGISTERS, timeout_s=self._timeout_s
-                )
-                expected = P1_FIRMWARE.encode("ascii") + bytes(1)
-                if device != [0x3501] or words != [
-                    int.from_bytes(expected[i : i + 2], "big") for i in range(0, len(expected), 2)
-                ]:
+                setting = MANUAL_SMG_BY_KEY[key]
+                if setting in P1_RATINGS:
+                    return await self._write_p1_rating(session, setting, payload["value"])
+                if not await self._p1_matches(session):
                     return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
             inner.settings.extend(P1_CONTROLS)
         result = await inner.dispatch(command_name, payload)

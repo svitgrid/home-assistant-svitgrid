@@ -70,6 +70,7 @@ class SmgSetting:
         """A DC setpoint whose bounds were measured on the pack itself."""
         return (
             self.address != 606
+            and self.key != "outputVoltageP1"
             and self.unit == "V"
             and self.risk is SmgRisk.PROTECTIVE
             and not self.bounds_derived
@@ -101,9 +102,9 @@ class SmgSetting:
     def contains(self, raw: int) -> bool:
         if self.address in (603, 604, 634, 635):
             return type(raw) is int and 0 <= raw <= 2359 and raw % 100 < 60
-        if self.address == 606:
+        if self.address == 606 or self.key == "outputVoltageP1":
             return raw in (2200, 2300, 2400)
-        if self.address == 607:
+        if self.address == 607 or self.key == "outputFrequencyP1":
             return raw in (5000, 6000)
         return self.raw_min <= raw <= self.raw_max
 
@@ -417,7 +418,13 @@ P1_MODES = (
     SmgSetting("buzzerModeP1", 303, 1, "", 0, 0, 3),
     SmgSetting("autoMainsOutputP1", 338, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
 )
-P1_CONTROLS = (*P1_SWITCHES, *P1_MODES)
+# LCD programs 08 and 09 in groove-max/ha-eybond-local's anenji_4200_protocol_1
+# profile. Protocol 11 also uses 320 and 321 with a different catalogue.
+P1_RATINGS = (
+    SmgSetting("outputVoltageP1", 320, 0.1, "V", 1, 2200, 2400, SmgRisk.PROTECTIVE),
+    SmgSetting("outputFrequencyP1", 321, 0.01, "Hz", 2, 5000, 6000, SmgRisk.PROTECTIVE),
+)
+P1_CONTROLS = (*P1_SWITCHES, *P1_MODES, *P1_RATINGS)
 P1_FIRMWARE = "3501_A6250322v1"
 
 

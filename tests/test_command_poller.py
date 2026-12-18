@@ -1020,6 +1020,8 @@ async def test_loop_hands_the_polls_envelope_switch_to_each_command(
         "overloadBypassA11",
         "dryContactModeA11",
         "autoMainsOutputA11",
+        "outputVoltageP1",
+        "outputFrequencyP1",
         "acInputRangeP1",
         "buzzerModeP1",
         "autoMainsOutputP1",
