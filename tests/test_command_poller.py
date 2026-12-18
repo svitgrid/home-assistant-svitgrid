@@ -1034,6 +1034,8 @@ async def test_loop_hands_the_polls_envelope_switch_to_each_command(
         "overloadRestartP2",
         "overTempRestartP2",
         "overloadBypassP2",
+        "secondaryOutputStartP2",
+        "secondaryChargeModeP2",
         "secondaryChargeModeA11",
         "secondaryOutputStartA11",
         "overloadRestartP1",

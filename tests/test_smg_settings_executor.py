@@ -1457,3 +1457,81 @@ async def test_p1_bulk_fallback_requires_user_not_standby():
     refusal = await executor.apply("bulkTimeP1", 5)
     assert not refusal.ok and "USER" in refusal.message
     assert not link.writes
+
+
+@pytest.mark.parametrize(
+    "group,mode,start,limit", [("Output", 318, 345, 2), ("Charge", 319, 347, 4)]
+)
+async def test_p2_window_checks_live_firmware_and_split_words(group, mode, start, limit):
+    class Link(FakeLink):
+        drift = False
+
+        async def write_register(self, address, value, *, timeout_s):
+            await super().write_register(address, value, timeout_s=timeout_s)
+            if self.drift:
+                self.registers[start + 1] = 1830
+
+    link = Link(
+        {
+            184: 2,
+            171: 0x2300,
+            mode: 0,
+            start: 830,
+            start + 1: 1715,
+            **dict(enumerate([12851, 12336, 24386, 12338, 13616, 13362, 13936, 12544], 626)),
+        }
+    )
+    firmware = "2300_B0250426p1"
+    link.identity = DeviceIdentity(2, 0x2300, "unit", firmware)
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+
+    async def send(field, value, **overrides):
+        return await ex.dispatch(
+            "set_inverter_setting",
+            dict(
+                inverterId="inv",
+                protocolNumber=2,
+                deviceType=0x2300,
+                firmware=firmware,
+                setting=f"secondary{group}{field}P2",
+                value=value,
+                expectedMode=0,
+                expectedStart=830,
+                expectedEnd=1715,
+            )
+            | overrides,
+        )
+
+    for bad in [60, 1260, 2400, True, 12.1]:
+        assert not (await send("End", bad))["ok"]
+    for change in [
+        dict(expectedStart=831),
+        dict(expectedMode=False),
+        dict(expectedEnd=1715.0),
+        dict(firmware="other"),
+    ]:
+        assert not (await send("Mode", 1, **change))["ok"]
+    link.registers[626] = 0
+    assert not (await send("Mode", 1))["ok"]
+    link.registers[626] = 12851
+    for bad in range(limit + 1, 6):
+        assert not (await send("Mode", bad))["ok"]
+    assert not link.writes
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert settings[f"secondary{group}StartP2"] == 830
+    assert (await send("Start", 900.0))["readBack"] == 900
+    assert (await send("End", 1800, expectedStart=900))["readBack"] == 1800
+    assert (await send("Mode", limit, expectedStart=900, expectedEnd=1800))["readBack"] == limit
+    assert not (await send("End", 1900, expectedMode=limit, expectedStart=900, expectedEnd=1800))[
+        "ok"
+    ]
+    assert link.writes == [(start, 900), (start + 1, 1800), (mode, limit)]
+    for end in [830, 600]:
+        link.registers.update({mode: 4, start: 830, start + 1: end})
+        assert (await send("Mode", 0, expectedMode=4, expectedEnd=end))["ok"]
+        assert not (await send("Mode", 1, expectedEnd=end))["ok"]
+    link.registers[start + 1] = 1715
+    link.drift = True
+    assert not (await send("Mode", 1))["ok"]

@@ -135,6 +135,17 @@ async def _read_classic_ratings(
     return words
 
 
+async def _read_window(link: RegisterLink, base: int, timeout_s: float) -> list[int]:
+    mode, start, _ = WINDOW_GROUPS[base]
+    if start.address == mode.address + 1:
+        return await link.read_registers(base, 3, timeout_s=timeout_s)
+    first = await link.read_registers(base, 1, timeout_s=timeout_s)
+    if len(first) != 1:
+        return []
+    pair = await link.read_registers(start.address, 2, timeout_s=timeout_s)
+    return first + pair if len(pair) == 2 else []
+
+
 async def _read_optional_word(
     link: RegisterLink, setting: SmgSetting, timeout_s: float
 ) -> list[int]:
@@ -414,14 +425,18 @@ class SmgSettingsExecutor(BaseExecutor):
                 )
                 if ratings:
                     values.update(enumerate(ratings, 320))
-        if include_display and self.protocol_number in (3, 4, 5, 6):
+        if include_display:
             for base, group in WINDOW_GROUPS.items():
+                if group[0] not in self.settings:
+                    continue
                 with suppress(TransactionFailed, TimeoutError):
-                    words = await self._link.read_registers(base, 3, timeout_s=self._timeout_s)
+                    words = await _read_window(self._link, base, self._timeout_s)
                     if len(words) == 3 and all(
                         type(v) is int and s.contains(v) for s, v in zip(group, words, strict=True)
                     ):
-                        values.update(enumerate(words, base))
+                        values.update(
+                            (field.address, v) for field, v in zip(group, words, strict=True)
+                        )
         if include_display and self.protocol_number in (4, 6):
             # A missing OP2 block must not hide the other settings.
             with suppress(TransactionFailed, TimeoutError):
@@ -891,10 +906,14 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         # The phone can sign an integral double. Convert only the validated
         # target to a Modbus word and leave the signed payload untouched.
         word = setting.to_raw(payload["value"])
-        target[setting.address - base] = word
+        target[WINDOW_GROUPS[base].index(setting)] = word
 
         async def matches(values):
-            words = await session.read_registers(base, 3, timeout_s=self._timeout_s)
+            words = await _read_window(session, base, self._timeout_s)
+            if setting in P2_CONTROLS and not await self._classic_matches(
+                session, 0x2300, P2_FIRMWARE
+            ):
+                return False
             protocol = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
             device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
             return (

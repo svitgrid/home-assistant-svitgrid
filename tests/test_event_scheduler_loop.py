@@ -2182,6 +2182,8 @@ async def test_reading_value_uses_current_target_and_keeps_profile_gate(number):
         "overloadRestartP2",
         "overTempRestartP2",
         "overloadBypassP2",
+        "secondaryOutputStartP2",
+        "secondaryChargeModeP2",
         "secondaryChargeModeA11",
         "secondaryOutputStartA11",
         "overloadRestartP1",
