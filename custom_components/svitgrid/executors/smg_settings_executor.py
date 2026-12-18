@@ -26,18 +26,27 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from ..eybond_at.identity import REG_PROTOCOL, DeviceIdentity
+from ..eybond_at.identity import (
+    FIRMWARE_REGISTERS,
+    REG_DEVICE_TYPE,
+    REG_FIRMWARE,
+    REG_PROTOCOL,
+    DeviceIdentity,
+)
 from ..eybond_at.register_map import MAX_BLOCK_GAP, MAX_BLOCK_REGISTERS
 from ..eybond_at.session import TransactionFailed, WriteRefused
 from ..eybond_at.smg_settings import (
-    MANUAL_A11_BY_KEY,
+    MANUAL_SMG_BY_KEY,
     OP2_SETTINGS,
-    OPTIONAL_A11_WORDS,
+    OPTIONAL_MANUAL_WORDS,
+    P1_FIRMWARE,
+    P1_SWITCHES,
     STRICT_A11_SETTINGS,
     SmgSetting,
+    matches_p1_switches,
     smg_settings_for,
     unevaluatable_constraints_for,
-    valid_manual_a11_target,
+    valid_manual_smg_target,
     validate_smg_settings,
 )
 from ..settings_read_plan import SMG_SYNC_SPANS, blocks_body
@@ -153,15 +162,15 @@ async def write_register_verified(
                     message="Incomplete or invalid OP2 settings",
                 )
             current = [op2[address]]
-        elif address in OPTIONAL_A11_WORDS:
-            current = await _read_optional_word(link, OPTIONAL_A11_WORDS[address], timeout_s)
+        elif address in OPTIONAL_MANUAL_WORDS:
+            current = await _read_optional_word(link, OPTIONAL_MANUAL_WORDS[address], timeout_s)
             if not current:
                 return VerifiedWrite(
                     ok=False,
                     skipped=False,
                     written=value,
                     read_back=None,
-                    message="Missing or invalid Com A11 word",
+                    message="Missing or invalid SMG word",
                 )
         else:
             current = await link.read_registers(address, 1, timeout_s=timeout_s)
@@ -184,7 +193,7 @@ async def write_register_verified(
                 message=f"register {address} already holds {value}",
             )
     except TransactionFailed:
-        if address in _PANEL_MAX or address in _OP2_ADDRESSES or address in OPTIONAL_A11_WORDS:
+        if address in _PANEL_MAX or address in _OP2_ADDRESSES or address in OPTIONAL_MANUAL_WORDS:
             raise
         # Could not pre-read. Fall through and attempt the write anyway: the
         # read-back below is what decides the outcome.
@@ -356,12 +365,12 @@ class SmgSettingsExecutor(BaseExecutor):
             - set(display)
             - {681}
             - _OP2_ADDRESSES
-            - OPTIONAL_A11_WORDS.keys()
+            - OPTIONAL_MANUAL_WORDS.keys()
         )
         values: dict[int, int] = {}
         if include_display:
             for setting in self.settings:
-                if setting.address in OPTIONAL_A11_WORDS:
+                if setting.address in OPTIONAL_MANUAL_WORDS:
                     with suppress(TransactionFailed, TimeoutError):
                         words = await _read_optional_word(self._link, setting, self._timeout_s)
                         if words:
@@ -429,7 +438,7 @@ class SmgSettingsExecutor(BaseExecutor):
                 message=f'unknown setting "{key}"',
             )
 
-        if (key in _PANEL_MODES or key in MANUAL_A11_BY_KEY) and not setting.accepts_manual_value(
+        if (key in _PANEL_MODES or key in MANUAL_SMG_BY_KEY) and not setting.accepts_manual_value(
             display_value
         ):
             return VerifiedWrite(
@@ -453,7 +462,7 @@ class SmgSettingsExecutor(BaseExecutor):
                 ),
             )
 
-        if key in _PANEL_MODES or key in MANUAL_A11_BY_KEY:
+        if key in _PANEL_MODES or key in MANUAL_SMG_BY_KEY:
             return await write_register_verified(
                 self._link,
                 address=setting.address,
@@ -721,7 +730,12 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         ):
             body["deviceType"] = identity.device_type
             if identity.firmware.strip():
-                body["firmware"] = identity.firmware.strip()
+                # The P1 switches require an exact match, including padding.
+                body["firmware"] = (
+                    identity.firmware
+                    if identity.device_type == 0x3501
+                    else identity.firmware.strip()
+                )
 
     async def read_sync_body(self) -> dict | None:
         """The settings snapshot body from the collector connected right now.
@@ -753,23 +767,23 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             )
         protocol_words = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
         protocol_number = protocol_words[0] if protocol_words else 0
+        current: dict[str, Any] = {"protocolNumber": protocol_number}
+        self._add_session_identity(session, current)
         if command_name == "set_inverter_setting":
-            current: dict[str, Any] = {"protocolNumber": protocol_number}
-            self._add_session_identity(session, current)
             key = payload.get("setting")
             if not isinstance(key, str):
                 return {"ok": False, "readBack": None, "message": "Unknown setting"}
-            if key in MANUAL_A11_BY_KEY and (
+            if key in MANUAL_SMG_BY_KEY and (
                 not self._inverter_id
                 or payload.get("inverterId") != self._inverter_id
-                or not valid_manual_a11_target(payload)
+                or not valid_manual_smg_target(payload)
             ):
                 return {
                     "ok": False,
                     "readBack": None,
-                    "message": "Invalid Com A11 setting or target",
+                    "message": "Invalid SMG setting or target",
                 }
-            if MANUAL_A11_BY_KEY.get(key) in STRICT_A11_SETTINGS and (
+            if MANUAL_SMG_BY_KEY.get(key) in STRICT_A11_SETTINGS and (
                 ("firmware" in payload) != ("firmware" in current)
             ):
                 return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
@@ -798,6 +812,18 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             nominal_pack_voltage=self._nominal_pack_voltage,
             timeout_s=self._timeout_s,
         )
+        if matches_p1_switches(current):
+            if command_name == "set_inverter_setting" and MANUAL_SMG_BY_KEY.get(key) in P1_SWITCHES:
+                device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
+                words = await session.read_registers(
+                    REG_FIRMWARE, FIRMWARE_REGISTERS, timeout_s=self._timeout_s
+                )
+                expected = P1_FIRMWARE.encode("ascii") + bytes(1)
+                if device != [0x3501] or words != [
+                    int.from_bytes(expected[i : i + 2], "big") for i in range(0, len(expected), 2)
+                ]:
+                    return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
+            inner.settings.extend(P1_SWITCHES)
         result = await inner.dispatch(command_name, payload)
         if command_name == "read_inverter_settings":
             # In cloud mode no settings mirror reaches the app, so the raw sync

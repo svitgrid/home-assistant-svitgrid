@@ -3383,3 +3383,25 @@ async def test_pending_command_polls_fastest_on_an_unwatched_island(tmp_path, mo
 async def test_cloud_station_box_keeps_the_fast_idle_poll(tmp_path, monkeypatch):
     hass, _queue, _clock = _island_hass(tmp_path, monkeypatch, true_island=False)
     assert _json(await _poll(hass))["pollIntervalMs"] == edge_api.POLL_INTERVAL_IDLE_MS
+
+
+@pytest.mark.asyncio
+async def test_p1_switch_firmware_keeps_the_exact_last_byte():
+    from custom_components.svitgrid.settings_read_plan import SMG_SYNC_SPANS
+
+    store = _FakeReadingStore()
+    hass = _hass_with_store(_keystore(_box()), store)
+    body = {
+        "inverterId": "inv-1",
+        "modelId": "anenji_anj_4200",
+        "protocolNumber": 1,
+        "deviceType": 0x3501,
+        "firmware": "3501_A6250322v1 ",
+        "blocks": [
+            {"startRegister": span.start, "registers": [1] * span.count}
+            for span in SMG_SYNC_SPANS[1]
+        ],
+    }
+    resp = await _call(edge_api.EdgeSyncSettingsView, "post", hass, api_key=BOX_KEY, body=body)
+    assert _json(resp) == {"ok": True}
+    assert store.snapshots["inv-1"]["body"]["firmware"] == body["firmware"]

@@ -352,6 +352,7 @@ async def test_op2_relay_refuses_invalid_command_before_enqueue(tmp_path, change
         ("overloadBypassA11", "2.198.99"),
         ("dryContactModeA11", "2.198.99"),
         ("autoMainsOutputA11", "2.198.99"),
+        ("overloadRestartP1", "2.200.99"),
         ("outputVoltageA11", "2.199.99"),
         ("outputFrequencyA11", "2.199.99"),
         ("bulkTimeA11", "2.199.99"),
@@ -425,19 +426,24 @@ async def test_protection_relay_requires_matching_snapshot(tmp_path, change):
 @pytest.mark.parametrize(
     "address,key,value,raw",
     [
+        (308, "overloadRestartP1", 1, 0),
+        (309, "overTempRestartP1", 1, 0),
+        (310, "overloadBypassP1", 1, 0),
         (606, "outputVoltageA11", 230, 2200),
         (607, "outputFrequencyA11", 60, 5000),
         (639, "bulkTimeA11", 0, 900),
     ],
 )
-async def test_adopted_a11_output_requires_valid_preimage_and_readback(
+async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
     tmp_path, address, key, value, raw
 ):
     class Store:
         async def get_edge_box_state(self, device_id):
-            return {"version": "2.200.0"}
+            return {"version": "2.201.0" if address < 400 else "2.200.0"}
 
     identity = {"protocolNumber": 4, "deviceType": 0x8401, "firmware": "unit"}
+    if address < 400:
+        identity = {"protocolNumber": 1, "deviceType": 0x3501, "firmware": "3501_A6250322v1"}
     body = dict(identity)
 
     async def settings_for(_):
@@ -462,7 +468,7 @@ async def test_adopted_a11_output_requires_valid_preimage_and_readback(
             signing={**SIGNING, "signedEventData": {**payload, "deviceId": "EC-1"}},
         )
 
-    start = 600 if address < 630 else 630
+    start = 305 if address < 400 else 600 if address < 630 else 630
     words = [0] * (10 if start == 600 else 27)
     for bad in (None, 65535, True):
         if bad is not None:
@@ -474,7 +480,7 @@ async def test_adopted_a11_output_requires_valid_preimage_and_readback(
     payload.pop("firmware")
     with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
         await send()
-    payload["firmware"] = "unit"
+    payload["firmware"] = identity["firmware"]
     for received in (value, value + 1, None, False):
         result, _ = await asyncio.gather(
             send(),

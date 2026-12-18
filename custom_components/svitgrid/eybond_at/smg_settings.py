@@ -371,21 +371,43 @@ OUTPUT_AND_TIME_A11 = (
 )
 STRICT_A11_SETTINGS = (*OUTPUT_AND_TIME_A11, *PROTECTION_A11_SETTINGS)
 _SHARED_A11 = (_INPUT, *STRICT_A11_SETTINGS)
-OPTIONAL_A11_WORDS = {s.address: s for s in (_OVERLOAD, *_SHARED_A11)}
-MANUAL_A11_BY_KEY = {s.key: s for s in (*OP2_SETTINGS, *OPTIONAL_A11_WORDS.values())}
+# Owner report and support archives in groove-max/ha-eybond-local#88.
+# Other models share 0x3501. Match all three fields before offering a write.
+P1_SWITCHES = (
+    SmgSetting("overloadRestartP1", 308, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("overTempRestartP1", 309, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("overloadBypassP1", 310, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+)
+P1_FIRMWARE = "3501_A6250322v1"
 
 
-def is_manual_a11_write(command: str, payload: dict) -> bool:
+def matches_p1_switches(identity: dict) -> bool:
+    return (
+        type(identity.get("protocolNumber")) is int
+        and identity["protocolNumber"] == 1
+        and type(identity.get("deviceType")) is int
+        and identity["deviceType"] == 0x3501
+        and identity.get("firmware") == P1_FIRMWARE
+    )
+
+
+OPTIONAL_MANUAL_WORDS = {s.address: s for s in (_OVERLOAD, *_SHARED_A11, *P1_SWITCHES)}
+MANUAL_SMG_BY_KEY = {s.key: s for s in (*OP2_SETTINGS, *OPTIONAL_MANUAL_WORDS.values())}
+
+
+def is_manual_smg_write(command: str, payload: dict) -> bool:
     """Only the signed LAN settings route may dispatch these writes."""
     key = payload.get("setting")
-    return command == "set_inverter_setting" and isinstance(key, str) and key in MANUAL_A11_BY_KEY
+    return command == "set_inverter_setting" and isinstance(key, str) and key in MANUAL_SMG_BY_KEY
 
 
-def valid_manual_a11_target(payload: dict) -> bool:
+def valid_manual_smg_target(payload: dict) -> bool:
     number = payload.get("protocolNumber")
     device = payload.get("deviceType")
     value = payload.get("value")
-    setting = MANUAL_A11_BY_KEY[payload["setting"]]
+    setting = MANUAL_SMG_BY_KEY[payload["setting"]]
+    if setting in P1_SWITCHES:
+        return matches_p1_switches(payload) and setting.accepts_manual_value(value)
     return (
         type(number) is int
         and number in ((3, 4, 5, 6) if setting in _SHARED_A11 else (4, 6))
