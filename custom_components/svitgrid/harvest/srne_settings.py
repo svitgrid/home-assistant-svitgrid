@@ -41,7 +41,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .priority_profile import MANUAL_RECEIPT_PREFIX
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -399,6 +398,10 @@ async def _locked(
     if back[setting.address] != raw:
         return _refused("readback_mismatch", setting.to_display(back[setting.address]))
     if priority and record_manual is not None:
+        # Imported here: priority_profile imports brand_commands, which
+        # imports settings_read_plan, which imports this module.
+        from .priority_profile import MANUAL_RECEIPT_PREFIX
+
         await record_manual(f"{MANUAL_RECEIPT_PREFIX}{int(time.time() * 1000)}")
     return _answer(True, setting.to_display(raw))
 
