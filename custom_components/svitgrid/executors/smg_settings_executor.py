@@ -52,6 +52,7 @@ from ..eybond_at.smg_settings import (
     P11_PRIORITIES,
     P11_PRIORITY_DEVICE_TYPE,
     P11_WORDS,
+    SOC_A11,
     STRICT_A11_SETTINGS,
     WINDOW_BASE,
     WINDOW_FIELDS,
@@ -475,6 +476,8 @@ class SmgSettingsExecutor(BaseExecutor):
         for address in [*addresses[1:], -1]:
             break_here = (
                 address < 0
+                # Protocols 3 and 5 do not define 649: read 650 on its own.
+                or previous == 648
                 or address - previous > MAX_BLOCK_GAP
                 or address - start + 1 > MAX_BLOCK_REGISTERS
             )
@@ -529,6 +532,23 @@ class SmgSettingsExecutor(BaseExecutor):
                 message=f'unknown setting "{key}"',
             )
 
+        if setting.read_only:
+            return VerifiedWrite(
+                ok=False,
+                skipped=False,
+                written=0,
+                read_back=None,
+                message=f"{key} is read-only",
+            )
+        # The SOC words hold whole percent. Never round a fraction into one.
+        if setting in SOC_A11 and not setting.accepts_manual_value(display_value):
+            return VerifiedWrite(
+                ok=False,
+                skipped=False,
+                written=0,
+                read_back=None,
+                message=f"Expected a whole percent from {setting.raw_min} to {setting.raw_max}.",
+            )
         if (key in _PANEL_MODES or key in MANUAL_SMG_BY_KEY) and not setting.accepts_manual_value(
             display_value
         ):

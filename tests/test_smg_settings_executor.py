@@ -1023,6 +1023,13 @@ async def test_optional_a11_registers_read_independently(missing, key, other):
         ("outputVoltageA11", 606, 230, 240, 2300, 2400, 200, 2000),
         ("outputFrequencyA11", 607, 50, 60, 5000, 6000, 55, 5500),
         ("bulkTimeA11", 639, 0, 900, 0, 900, 901, 901),
+        # Com A11 battery rows (D-2304).
+        ("maxDischargeCurrentA11", 642, 0, 500, 0, 500, 501, 501),
+        ("equalizationEnabledA11", 651, 0, 1, 0, 1, 2, 2),
+        ("equalizationMinutesA11", 653, 60, 900, 60, 900, 901, 901),
+        ("equalizationTimeoutA11", 654, 120, 0, 120, 0, 901, 901),
+        ("equalizationIntervalA11", 655, 30, 1, 30, 1, 0, 0),
+        ("lithiumAutoActivationA11", 858, 0, 1, 0, 1, 2, 2),
     ],
 )
 async def test_a11_rating_or_timer(
@@ -1618,3 +1625,45 @@ async def test_primary_priority_stays_read_only_without_a_source(protocol, devic
     )
     assert not result["ok"]
     assert not link.writes
+
+
+@pytest.mark.parametrize("protocol", [1, 2, 3, 4, 5, 6, 11])
+async def test_soc_thresholds_need_650_below_647_below_648(protocol):
+    """D-2304: 647 and 648 on protocols 3 to 6, with 650 read-only."""
+    # 649 is absent: protocols 3 and 5 do not define it.
+    session = FakeLink({184: protocol, 647: 30, 648: 90, 650: 20})
+    session.identity = DeviceIdentity(protocol, 0x8401, "unit", "test")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv"
+    )
+
+    async def send(key, value):
+        return await ex.dispatch(
+            "set_inverter_setting", {"inverterId": "inv", "setting": key, "value": value}
+        )
+
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    if protocol not in (3, 4, 5, 6):
+        assert "socBackToUtility" not in settings
+        assert not (await send("socBackToUtility", 40))["ok"]
+        assert not session.writes
+        return
+    assert settings["socBackToUtility"] == 30
+    assert settings["socBackToBattery"] == 90
+    assert settings["socLowDcCutoff"] == 20
+    for key, value in (
+        ("socBackToUtility", 95),
+        ("socBackToUtility", 20),
+        ("socBackToUtility", 35.5),
+        ("socBackToBattery", 25),
+        ("socBackToBattery", 101),
+        ("socLowDcCutoff", 5),
+    ):
+        assert not (await send(key, value))["ok"], (key, value)
+    assert not session.writes
+    assert (await send("socBackToUtility", 40))["readBack"] == 40
+    assert (await send("socBackToBattery", 95))["readBack"] == 95
+    assert session.writes == [(647, 40), (648, 95)]
+    del session.registers[650]
+    assert not (await send("socBackToUtility", 35))["ok"]
+    assert session.writes == [(647, 40), (648, 95)]

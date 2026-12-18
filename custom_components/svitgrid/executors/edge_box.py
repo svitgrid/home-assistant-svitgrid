@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..bms_roster import parse_semver
 from ..eybond_at.smg_settings import (
+    BATTERY_A11,
     MANUAL_SMG_BY_KEY,
     OPTIONAL_MANUAL_WORDS,
     OUTPUT_AND_TIME_A11,
@@ -53,6 +54,8 @@ SMG_P1_SWITCH_MIN_S3 = (2, 201, 0)
 SMG_OUTPUT_MIN_S3 = (2, 200, 0)
 # Output and charger priority by hand, refused under a priority profile.
 SMG_PRIORITY_MIN_S3 = (2, 207, 0)
+# Com A11 battery rows on protocols 3 to 6 (D-2304).
+SMG_BATTERY_MIN_S3 = (2, 207, 0)
 
 # The commands the box refuses without a phone signature
 # (`command_requires_signature`, firmware `command_auth.c`), vendored from the
@@ -185,10 +188,16 @@ class EdgeBoxExecutor(BaseExecutor):
             priority = manual in PRIMARY_PRIORITIES
             protection = classic or priority or manual in STRICT_A11_SETTINGS
             require_readback = (
-                window is not None or classic or priority or manual in OUTPUT_AND_TIME_A11
+                window is not None
+                or classic
+                or priority
+                or manual in OUTPUT_AND_TIME_A11
+                or manual in BATTERY_A11
             )
             if priority:
                 minimum = SMG_PRIORITY_MIN_S3
+            elif manual in BATTERY_A11:
+                minimum = SMG_BATTERY_MIN_S3
             elif window is not None:
                 minimum = (2, 206, 0) if manual in P2_CONTROLS else (2, 203, 0)
             elif manual == P1_BULK or manual in P2_RATINGS:

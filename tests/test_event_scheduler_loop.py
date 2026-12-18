@@ -2192,6 +2192,9 @@ async def test_reading_value_uses_current_target_and_keeps_profile_gate(number):
         "outputVoltageA11",
         "outputFrequencyA11",
         "bulkTimeA11",
+        "maxDischargeCurrentA11",
+        "equalizationMinutesA11",
+        "lithiumAutoActivationA11",
     ],
 )
 @pytest.mark.parametrize("relay", [False, True])

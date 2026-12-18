@@ -367,6 +367,12 @@ async def test_op2_relay_refuses_invalid_command_before_enqueue(tmp_path, change
         ("outputVoltageA11", "2.199.99"),
         ("outputFrequencyA11", "2.199.99"),
         ("bulkTimeA11", "2.199.99"),
+        ("maxDischargeCurrentA11", "2.206.99"),
+        ("equalizationEnabledA11", "2.206.99"),
+        ("equalizationMinutesA11", "2.206.99"),
+        ("equalizationTimeoutA11", "2.206.99"),
+        ("equalizationIntervalA11", "2.206.99"),
+        ("lithiumAutoActivationA11", "2.206.99"),
     ],
 )
 async def test_manual_a11_requires_new_firmware(tmp_path, setting, version):
@@ -466,6 +472,9 @@ async def test_protection_relay_requires_matching_snapshot(tmp_path, change):
         (606, "outputVoltageA11", 230, 2200),
         (607, "outputFrequencyA11", 60, 5000),
         (639, "bulkTimeA11", 0, 900),
+        (642, "maxDischargeCurrentA11", 500, 0),
+        (655, "equalizationIntervalA11", 1, 30),
+        (858, "lithiumAutoActivationA11", 1, 0),
     ],
 )
 async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
@@ -486,6 +495,8 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
                 if address in (302, 303, 338)
                 else "2.201.0"
                 if address < 400
+                else "2.207.0"
+                if address in (642, 655, 858)
                 else "2.200.0"
             }
 
@@ -532,7 +543,16 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
         321: (313, 31),
         338: (313, 31),
         330: (313, 31),
-    }.get(address, (305, 6) if address < 400 else (600, 10) if address < 630 else (630, 27))
+    }.get(
+        address,
+        (305, 6)
+        if address < 400
+        else (600, 10)
+        if address < 630
+        else (858, 1)
+        if address == 858
+        else (630, 27),
+    )
     words = [0] * count
     for bad in (None, 65535, True):
         if bad is not None:

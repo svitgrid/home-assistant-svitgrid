@@ -1044,6 +1044,9 @@ async def test_loop_hands_the_polls_envelope_switch_to_each_command(
         "outputVoltageA11",
         "outputFrequencyA11",
         "bulkTimeA11",
+        "maxDischargeCurrentA11",
+        "equalizationMinutesA11",
+        "lithiumAutoActivationA11",
     ],
 )
 @pytest.mark.parametrize("signed_setting", [None, "backlight"])

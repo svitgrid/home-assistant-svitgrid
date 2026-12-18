@@ -65,6 +65,9 @@ class SmgSetting:
     # SmgSettingsExecutor).
     bounds_derived: bool = False
 
+    # Shown but never written: no source gives its definition and bounds.
+    read_only: bool = False
+
     @property
     def is_measured_pack_setpoint(self) -> bool:
         """A DC setpoint whose bounds were measured on the pack itself."""
@@ -424,9 +427,28 @@ A11_PRIORITIES = (
     SmgSetting("outputPriorityA11", 601, 1, "", 0, 1, 3, SmgRisk.PROTECTIVE),
     SmgSetting("chargerPriorityA11", 632, 1, "", 0, 1, 4, SmgRisk.PROTECTIVE),
 )
+# Com A11 battery rows on protocols 3 to 6 (D-2304). The ranges are the
+# Com A11 ones: 642 0-500 A, 651 and 858 off or on, 653 and 654 0-900 min,
+# 655 1-90 days.
+BATTERY_A11 = (
+    SmgSetting("maxDischargeCurrentA11", 642, 1, "A", 0, 0, 500, SmgRisk.PROTECTIVE),
+    SmgSetting("equalizationEnabledA11", 651, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("equalizationMinutesA11", 653, 1, "min", 0, 0, 900, SmgRisk.PROTECTIVE),
+    SmgSetting("equalizationTimeoutA11", 654, 1, "min", 0, 0, 900, SmgRisk.PROTECTIVE),
+    SmgSetting("equalizationIntervalA11", 655, 1, "d", 0, 1, 90, SmgRisk.PROTECTIVE),
+    SmgSetting("lithiumAutoActivationA11", 858, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+)
+# SOC thresholds with the bounds of Svitgrid's protocol 4 catalogue. Com A11
+# gives 650 no definition, so it is read for the constraints only.
+SOC_A11 = (
+    SmgSetting("socBackToUtility", 647, 1, "%", 0, 0, 100, SmgRisk.PROTECTIVE),
+    SmgSetting("socBackToBattery", 648, 1, "%", 0, 0, 100, SmgRisk.PROTECTIVE),
+    SmgSetting("socLowDcCutoff", 650, 1, "%", 0, 0, 100, SmgRisk.PROTECTIVE, read_only=True),
+)
 STRICT_A11_SETTINGS = (
     *OUTPUT_AND_TIME_A11,
     *PROTECTION_A11_SETTINGS,
+    *BATTERY_A11,
     *A11_WINDOWS,
     *A11_PRIORITIES,
 )
@@ -592,6 +614,7 @@ def smg_settings_for(*, protocol_number: int, nominal_pack_voltage: int) -> list
             SmgSetting("backlight", 679, 1, "", 0, 0, 1),
             SmgSetting("autoReturn", 680, 1, "", 0, 0, 1),
             SmgSetting("powerSavingA11", 681, 1, "", 0, 0, 1),
+            *SOC_A11,
         ]
     if protocol_number != smg_ii_protocol_number:
         return []
@@ -639,6 +662,12 @@ _CONSTRAINTS: tuple[_Constraint, ...] = (
     # Return to battery only above the point we left it.
     _Constraint("backToUtilityBelowBackToBattery", 341, 342, _strictly_below),
 )
+# The same two SOC rules at the SmartESS addresses (protocols 3 to 6). The
+# address ranges are disjoint, so a snapshot of one map skips the other's.
+_SMARTESS_CONSTRAINTS: tuple[_Constraint, ...] = (
+    _Constraint("lowDcCutoffBelowBackToUtility", 650, 647, _strictly_below),
+    _Constraint("backToUtilityBelowBackToBattery", 647, 648, _strictly_below),
+)
 
 
 def validate_smg_settings(values: dict[int, int]) -> list[SmgConstraintViolation]:
@@ -653,7 +682,7 @@ def validate_smg_settings(values: dict[int, int]) -> list[SmgConstraintViolation
     poor way to spend it.
     """
     violations: list[SmgConstraintViolation] = []
-    for c in _CONSTRAINTS:
+    for c in (*_CONSTRAINTS, *_SMARTESS_CONSTRAINTS):
         low = values.get(c.low)
         high = values.get(c.high)
         if low is None or high is None:
@@ -678,7 +707,7 @@ def unevaluatable_constraints_for(address: int, values: dict[int, int]) -> list[
     `validate_smg_settings` reports every violation: the write path is slow.
     """
     missing: list[tuple[str, int]] = []
-    for c in _CONSTRAINTS:
+    for c in (*_CONSTRAINTS, *_SMARTESS_CONSTRAINTS):
         if c.low == address:
             partner = c.high
         elif c.high == address:
