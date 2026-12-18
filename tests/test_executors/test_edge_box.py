@@ -352,6 +352,7 @@ async def test_op2_relay_refuses_invalid_command_before_enqueue(tmp_path, change
         ("overloadBypassA11", "2.198.99"),
         ("dryContactModeA11", "2.198.99"),
         ("autoMainsOutputA11", "2.198.99"),
+        ("secondaryOutputModeP2", "2.205.99"),
         ("outputVoltageP2", "2.204.99"),
         ("bulkTimeP1", "2.204.99"),
         ("powerSavingP2", "2.203.99"),
@@ -433,6 +434,7 @@ async def test_protection_relay_requires_matching_snapshot(tmp_path, change):
     "address,key,value,raw",
     [
         (330, "bulkTimeP1", 10, 0),
+        (318, "secondaryOutputModeP2", 2, 0),
         (320, "outputVoltageP2", 240.0, 2200),
         (321, "outputFrequencyP2", 60, 5000),
         (320, "outputVoltageP1", 240.0, 2200),
@@ -460,7 +462,9 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
     class Store:
         async def get_edge_box_state(self, device_id):
             return {
-                "version": "2.205.0"
+                "version": "2.206.0"
+                if address == 318
+                else "2.205.0"
                 if address == 330 or key in ("outputVoltageP2", "outputFrequencyP2")
                 else "2.204.0"
                 if address in (320, 321) or key.endswith("P2")
@@ -500,7 +504,10 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
             signing={**SIGNING, "signedEventData": {**payload, "deviceId": "EC-1"}},
         )
 
+    if address == 318:
+        payload.update(expectedMode=0, expectedStart=830, expectedEnd=1715)
     start, count = {
+        318: (313, 31),
         302: (300, 3),
         303: (303, 1),
         320: (313, 31),
@@ -516,6 +523,14 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
         with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
             await send()
     words[address - start] = raw
+    if address == 318:
+        with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+            await send()
+        times = [0, 830, 1716] + [0] * 6
+        body["blocks"].append({"startRegister": 344, "registers": times})
+        with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+            await send()
+        times[2] = 1715
     if address == 330:
         with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
             await send()

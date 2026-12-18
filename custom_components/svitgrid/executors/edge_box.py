@@ -180,7 +180,7 @@ class EdgeBoxExecutor(BaseExecutor):
             protection = classic or manual in STRICT_A11_SETTINGS
             require_readback = window is not None or classic or manual in OUTPUT_AND_TIME_A11
             if window is not None:
-                minimum = (2, 203, 0)
+                minimum = (2, 206, 0) if manual in P2_CONTROLS else (2, 203, 0)
             elif manual == P1_BULK or manual in P2_RATINGS:
                 minimum = (2, 205, 0)
             elif manual in P1_RATINGS or manual in P2_CONTROLS:
@@ -267,7 +267,12 @@ class EdgeBoxExecutor(BaseExecutor):
                     # A stored operating state cannot prove standby. The S3
                     # checks register 201 immediately before changing a rating.
                     expected = (
-                        {window + i: payload[field] for i, field in enumerate(WINDOW_FIELDS)}
+                        {
+                            item.address: payload[field]
+                            for item, field in zip(
+                                WINDOW_GROUPS[window], WINDOW_FIELDS, strict=True
+                            )
+                        }
                         if window is not None
                         else {}
                     )

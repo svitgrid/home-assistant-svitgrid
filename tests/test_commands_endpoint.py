@@ -748,6 +748,8 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("overTempRestartP1", 309),
             ("overloadBypassP1", 310),
             ("secondaryOutputModeA11", 602),
+            ("secondaryOutputModeP2", 318),
+            ("secondaryChargeModeP2", 319),
             ("outputVoltageA11", 606),
             ("outputFrequencyA11", 607),
             ("bulkTimeA11", 639),
@@ -818,6 +820,10 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
                 if p2
                 else {}
             ),
+            345: 830,
+            346: 1715,
+            347: 830,
+            348: 1715,
             603: 830,
             604: 1715,
             609: 0,
@@ -846,7 +852,7 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
             payload.update(protocolNumber=protocol, deviceType=0x7803)
         if address in (606, 607, 639, 682, 683, 684, 689, 690):
             payload["firmware"] = "7803_A6260126v1"
-        if address == 602:
+        if address in (318, 319, 602):
             payload.update(
                 protocolNumber=protocol,
                 deviceType=0x7803,

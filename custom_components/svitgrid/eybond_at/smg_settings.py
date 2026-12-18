@@ -102,7 +102,7 @@ class SmgSetting:
     def contains(self, raw: int) -> bool:
         if self.key == "bulkTimeP1":
             return type(raw) is int and 0 <= raw <= 900 and raw % 5 == 0
-        if self.address in (603, 604, 634, 635):
+        if self.unit == "HHMM":
             return type(raw) is int and 0 <= raw <= 2359 and raw % 100 < 60
         if self.address == 606 or self.key in ("outputVoltageP1", "outputVoltageP2"):
             return raw in (2200, 2300, 2400)
@@ -374,18 +374,27 @@ OUTPUT_AND_TIME_A11 = (
     SmgSetting("outputFrequencyA11", 607, 0.01, "Hz", 2, 5000, 6000, SmgRisk.PROTECTIVE),
     SmgSetting("bulkTimeA11", 639, 1, "min", 0, 0, 900, SmgRisk.PROTECTIVE),
 )
-# Com A11 associates each secondary mode with two decimal HHMM words.
+# GM6200 protocol 2 stores each mode separately from its decimal HHMM pair.
 WINDOW_FIELDS = ("expectedMode", "expectedStart", "expectedEnd")
 WINDOW_GROUPS = {
-    base: (
-        SmgSetting(f"secondary{group}ModeA11", base, 1, "", 0, 0, limit, SmgRisk.PROTECTIVE),
+    mode: (
+        SmgSetting(f"secondary{group}Mode{family}", mode, 1, "", 0, 0, limit, SmgRisk.PROTECTIVE),
         SmgSetting(
-            f"secondary{group}StartA11", base + 1, 1, "HHMM", 0, 0, 2359, SmgRisk.PROTECTIVE
+            f"secondary{group}Start{family}", start, 1, "HHMM", 0, 0, 2359, SmgRisk.PROTECTIVE
         ),
-        SmgSetting(f"secondary{group}EndA11", base + 2, 1, "HHMM", 0, 0, 2359, SmgRisk.PROTECTIVE),
+        SmgSetting(
+            f"secondary{group}End{family}", start + 1, 1, "HHMM", 0, 0, 2359, SmgRisk.PROTECTIVE
+        ),
     )
-    for group, base, limit in (("Output", 602, 3), ("Charge", 633, 4))
+    for group, family, mode, start, limit in (
+        ("Output", "A11", 602, 603, 3),
+        ("Charge", "A11", 633, 634, 4),
+        ("Output", "P2", 318, 345, 4),
+        ("Charge", "P2", 319, 347, 4),
+    )
 }
+A11_WINDOWS = (*WINDOW_GROUPS[602], *WINDOW_GROUPS[633])
+P2_WINDOWS = (*WINDOW_GROUPS[318], *WINDOW_GROUPS[319])
 WINDOW_BASE = {s.key: base for base, group in WINDOW_GROUPS.items() for s in group}
 WINDOW_SETTINGS = tuple(s for group in WINDOW_GROUPS.values() for s in group)
 
@@ -402,11 +411,12 @@ def valid_window_change(setting: SmgSetting, payload: dict) -> bool:
     if not setting.accepts_manual_value(target):
         return False
     if setting.address == base:
-        return target == 0 or start < end
+        # Read SUF and ZEC but never enable export or assume a CT is installed.
+        return target == 0 or (start < end and (base != 318 or target in (1, 2)))
     return mode == 0
 
 
-STRICT_A11_SETTINGS = (*OUTPUT_AND_TIME_A11, *PROTECTION_A11_SETTINGS, *WINDOW_SETTINGS)
+STRICT_A11_SETTINGS = (*OUTPUT_AND_TIME_A11, *PROTECTION_A11_SETTINGS, *A11_WINDOWS)
 _SHARED_A11 = (_INPUT, *STRICT_A11_SETTINGS)
 # Owner report and support archives in groove-max/ha-eybond-local#88.
 # Other models share 0x3501. Match all three fields before offering a write.
@@ -450,6 +460,7 @@ P2_RATINGS = (
 )
 CLASSIC_RATINGS = (*P1_RATINGS, *P2_RATINGS)
 P2_CONTROLS = (
+    *P2_WINDOWS,
     *P2_RATINGS,
     SmgSetting("acInputRangeP2", 302, 1, "", 0, 0, 2, SmgRisk.PROTECTIVE),
     SmgSetting("buzzerModeP2", 303, 1, "", 0, 0, 3),
@@ -489,7 +500,11 @@ def valid_manual_smg_target(payload: dict) -> bool:
     value = payload.get("value")
     setting = MANUAL_SMG_BY_KEY[payload["setting"]]
     if setting in P2_CONTROLS:
-        return matches_p2_controls(payload) and setting.accepts_manual_value(value)
+        return matches_p2_controls(payload) and (
+            valid_window_change(setting, payload)
+            if setting in P2_WINDOWS
+            else setting.accepts_manual_value(value)
+        )
     if setting in P1_CONTROLS:
         return matches_p1_controls(payload) and setting.accepts_manual_value(value)
     return (
