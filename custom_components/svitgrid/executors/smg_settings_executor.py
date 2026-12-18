@@ -950,42 +950,49 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         A lost reply gets one readback and never a second write.
         """
         spec = row.spec
+        pack = self._nominal_pack_voltage
 
-        async def identity_ok() -> bool:
+        async def identity() -> tuple[int, int] | None:
+            """The live protocol and device type when the row applies to them."""
             number = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
             device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
             if (
-                number != [spec.protocol]
+                len(number) != 1
+                or type(number[0]) is not int
+                or number[0] not in row.row_protocols
                 or len(device) != 1
-                or type(device[0]) is not int
-                or device[0] not in (row.device_types or spec.device_types)
+                or not row.allows_device_type(device[0])
             ):
-                return False
+                return None
             if spec.firmware is not None and not await self._classic_matches(
                 session, device[0], spec.firmware
             ):
-                return False
-            return self._hub.session_for(self._inverter_serial) is session
+                return None
+            if self._hub.session_for(self._inverter_serial) is not session:
+                return None
+            return number[0], device[0]
 
-        async def read_words() -> dict[int, int]:
+        async def read_words(protocol: int) -> dict[int, int]:
             words: dict[int, int] = {}
-            for address in row.context:
+            for address in row.context(protocol):
                 got = await session.read_registers(address, 1, timeout_s=self._timeout_s)
                 if len(got) == 1 and type(got[0]) is int:
                     words[address] = got[0]
             return words
 
         raw = row.raw_for(value)
-        if raw is None or not row.fits_pack(self._nominal_pack_voltage):
+        if raw is None or not row.fits_pack(pack):
             return {"ok": False, "readBack": None, "message": "Invalid battery setting"}
         async with self._group_lock:
             try:
-                if not await identity_ok():
+                live = await identity()
+                if live is None:
                     return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
-                before = await read_words()
+                protocol, device = live
+                before = await read_words(protocol)
             except (TransactionFailed, TimeoutError):
                 return {"ok": False, "readBack": None, "message": "Unconfirmed inverter settings"}
-            reason = row.refusal(before, raw)
+            reason = row.refusal(before, raw, protocol=protocol, pack=pack, device_type=device)
             if reason is not None:
                 return {"ok": False, "readBack": None, "message": reason}
             if before[row.address] != raw:
@@ -1002,14 +1009,14 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     # A missing reply is inconclusive. Never resend the write.
                     pass
                 try:
-                    after = await read_words()
-                    same = await identity_ok()
+                    after = await read_words(protocol)
+                    same = await identity() == live
                 except (TransactionFailed, TimeoutError):
                     after, same = {}, False
                 if (
                     not same
                     or after.get(row.address) != raw
-                    or not row.battery_allows(after.get(322))
+                    or not row.battery_allows(after.get(spec.battery_type_address))
                 ):
                     return {"ok": False, "readBack": None, "message": "Unconfirmed setting change"}
             return {"ok": True, "readBack": row.to_display(raw)}
@@ -1234,7 +1241,9 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             rows = battery_rows_for(current, self._nominal_pack_voltage)
             if rows:
                 with suppress(TransactionFailed, TimeoutError):
-                    battery = await session.read_registers(322, 1, timeout_s=self._timeout_s)
+                    battery = await session.read_registers(
+                        rows[0].spec.battery_type_address, 1, timeout_s=self._timeout_s
+                    )
                     if len(battery) == 1 and type(battery[0]) is int and 0 <= battery[0] <= 8:
                         result.setdefault("batteryTypeRaw", battery[0])
             for row in rows:

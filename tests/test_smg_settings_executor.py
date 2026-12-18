@@ -23,7 +23,11 @@ from custom_components.svitgrid.executors.smg_settings_executor import (
 )
 from custom_components.svitgrid.eybond_at.identity import DeviceIdentity
 from custom_components.svitgrid.eybond_at.session import TransactionFailed
-from custom_components.svitgrid.eybond_at.smg_settings import P1_RATINGS, smg_ii_protocol_number
+from custom_components.svitgrid.eybond_at.smg_settings import (
+    BATTERY_BY_KEY,
+    P1_RATINGS,
+    smg_ii_protocol_number,
+)
 
 
 class FakeLink:
@@ -1692,6 +1696,7 @@ _BATTERY_CASES = {
             342: 95,
             343: 10,
             351: 0,
+            644: 2,
         },
         24,
     ),
@@ -1707,10 +1712,14 @@ _BATTERY_CASES = {
                     strict=True,
                 )
             ),
+            338: 0,
             341: 30,
             342: 95,
             343: 20,
+            344: 1000,
             351: 0,
+            643: 5500,
+            644: 4,
         },
         48,
     ),
@@ -1720,6 +1729,11 @@ _BATTERY_CASES = {
             171: 0x7801,
             322: 2,
             302: 0,
+            308: 0,
+            309: 0,
+            310: 0,
+            324: 284,
+            326: 0,
             327: 230,
             329: 210,
             330: 0,
@@ -1731,10 +1745,27 @@ _BATTERY_CASES = {
             352: 220,
             353: 50,
             354: 1,
+            644: 2,
         },
         24,
     ),
 }
+# D-2304 batch 4: the other pack of P1 and P2, and Com A11 on a P4 0x8003.
+_BATTERY_CASES[(1, 48)] = (
+    _BATTERY_CASES[1][0],
+    {**_BATTERY_CASES[1][1], 323: 640, 324: 564, 325: 540, 327: 460, 329: 420, 334: 584, 644: 4},
+    48,
+)
+_BATTERY_CASES[(2, 24)] = (
+    _BATTERY_CASES[2][0],
+    {**_BATTERY_CASES[2][1], 323: 320, 324: 282, 325: 270, 327: 230, 329: 210, 334: 292, 644: 2},
+    24,
+)
+_A11_WORDS = {
+    630: 2, 631: 630, 637: 564, 638: 540, 640: 1000, 641: 800, 643: 0, 644: 460,
+    645: 440, 646: 420, 647: 20, 648: 95, 649: 15, 650: 10, 652: 584,
+}  # fmt: skip
+_BATTERY_CASES[4] = (DeviceIdentity(4, 0x8003, "unit", ""), {171: 0x8003, **_A11_WORDS}, 48)
 
 
 @pytest.mark.parametrize(
@@ -1747,6 +1778,23 @@ _BATTERY_CASES = {
         (2, "bulkTimeP2", 330, 10, 10, 7, None, True),
         (11, "op2CutoffSocP11", 344, 12, 12, 31, 25, False),
         (11, "op1CutoffVoltageP11", 352, 21.5, 215, 27.5, 20.5, True),
+        # D-2304 batch 4.
+        ((1, 48), "maxChargeVoltageP1", 324, 57.0, 570, 62.1, 53.0, True),
+        ((1, 48), "backToBatteryVoltageP1", 326, 52.0, 520, 60.1, 55.0, True),
+        ((2, 24), "maxChargeVoltageP2", 324, 29.0, 290, 30.1, 26.0, True),
+        ((2, 24), "lowVoltageCutoffOnMainsP2", 327, 24.0, 240, 28.7, 27.5, True),
+        (2, "autoMainsOutputP2", 338, 1, 1, 2, None, False),
+        (2, "pvGridMaxPowerP2", 344, 3000, 3000, 6201, 6000, False),
+        (11, "overloadBypassP11", 310, 1, 1, 2, None, False),
+        (11, "backToBatteryVoltageP11", 326, 25.0, 250, 29.1, 27.5, True),
+        (4, "maxChargeVoltageA11", 637, 57.0, 570, 62.1, 53.0, True),
+        (4, "batteryOverVoltageA11", 631, 60.0, 600, 66.1, 57.0, True),
+        (4, "backToUtilityVoltageA11", 644, 45.0, 450, 57.3, 44.0, True),
+        (4, "op1CutoffVoltageA11", 645, 43.0, 430, 54.1, 41.0, True),
+        (4, "lowVoltageCutoffOffGridA11", 646, 41.0, 410, 54.1, 45.0, True),
+        (4, "maxMainsChargeCurrentA11", 641, 60, 600, 121, 100, False),
+        (4, "op1CutoffSocA11", 649, 18, 18, 31, 20, False),
+        (4, "socLowDcCutoffA11", 650, 5, 5, 2, 16, False),
     ],
 )
 async def test_battery_rows_check_type_relations_and_readback(
@@ -1755,6 +1803,8 @@ async def test_battery_rows_check_type_relations_and_readback(
     from custom_components.svitgrid.eybond_at.session import WriteRefused
 
     identity, words, pack = _BATTERY_CASES[protocol]
+    protocol = identity.protocol_number
+    type_address = 630 if protocol in (3, 4, 5, 6) else 322
 
     class BatteryLink(FakeLink):
         refuse = False
@@ -1766,7 +1816,7 @@ async def test_battery_rows_check_type_relations_and_readback(
                 raise WriteRefused(code=3, reason="illegal data value", message="refused")
             await super().write_register(address, value, timeout_s)
             if self.disturb:
-                self.registers[322] = 6
+                self.registers[type_address] = 6
             if self.drop_ack:
                 raise TimeoutError
 
@@ -1791,8 +1841,8 @@ async def test_battery_rows_check_type_relations_and_readback(
 
     read = await ex.dispatch("read_inverter_settings", {})
     assert read["batteryTypeRaw"] == 2
-    scale = 0.1 if "Voltage" in key else 1
-    assert read["settings"][key] == round(link.registers[address] * scale, 1)
+    row = BATTERY_BY_KEY[key]
+    assert read["settings"][key] == row.to_display(link.registers[address])
     # Out of range, off step, wrong identity: nothing reaches the inverter.
     for v in (bad_value, True, None, -1, str(value)):
         assert not (await send(v))["ok"]
@@ -1801,9 +1851,14 @@ async def test_battery_rows_check_type_relations_and_readback(
         result = await send(relation_value)
         assert result["message"] == "relation_violated"
     if user_only:
-        link.registers[322] = 6
-        assert (await send(value))["message"] == "user_battery_required"
-        link.registers[322] = 2
+        link.registers[type_address] = 6
+        assert (await send(value))["message"].endswith("battery_required")
+        link.registers[type_address] = 2
+    if row.cells:
+        # The rated cell count at 644 must match the pack.
+        link.registers[644] = 4 if pack == 24 else 2
+        assert (await send(value))["message"] == "cells_mismatch"
+        link.registers[644] = pack // 12
     link.registers.pop(address)
     assert not (await send(value))["ok"]
     link.registers[address] = words[address]
@@ -1816,9 +1871,7 @@ async def test_battery_rows_check_type_relations_and_readback(
     # Change, then restore.
     assert (await send(value))["readBack"] == value
     original = words[address]
-    restore = original * (0.1 if "Voltage" in key else 1)
-    restore = round(restore, 1) if "Voltage" in key else restore
-    assert (await send(restore))["ok"]
+    assert (await send(row.to_display(original)))["ok"]
     assert link.registers[address] == original
     # A lost reply is reconciled by one readback and never resent.
     link.drop_ack = True
@@ -1870,6 +1923,82 @@ async def test_battery_rows_never_reach_another_pack_or_device():
         )
     )["ok"]
     assert link.writes == [(344, 12)]
+
+
+def _a11_executor(protocol: int, device: int, extra: dict[int, int] | None = None):
+    link = FakeLink({184: protocol, 171: device, **_A11_WORDS, **(extra or {})})
+    link.identity = DeviceIdentity(protocol, device, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}),
+        inverter_serial="unit",
+        inverter_id="inv",
+        nominal_pack_voltage=48,
+    )
+
+    async def send(key, value):
+        return await ex.dispatch(
+            "set_inverter_setting",
+            {
+                "inverterId": "inv",
+                "protocolNumber": protocol,
+                "deviceType": device,
+                "setting": key,
+                "value": value,
+            },
+        )
+
+    return ex, link, send
+
+
+@pytest.mark.parametrize(
+    "device,amps",
+    [(0x7300, 160), (0x8000, 160), (0x8003, 160), (0x8401, 160), (0x8100, 140), (0x7400, 140)],
+)
+async def test_a11_charge_current_reaches_160_a_only_on_four_types(device, amps):
+    _, link, send = _a11_executor(4, device)
+    assert (await send("maxChargeCurrentA11", 150))["ok"] is (amps == 160)
+    assert (await send("maxChargeCurrentA11", 161))["ok"] is False
+
+
+async def test_a11_lib_caps_the_bulk_voltage_at_58_v():
+    _, link, send = _a11_executor(4, 0x8003, {630: 8})
+    assert (await send("maxChargeVoltageA11", 58.5))["message"] == "battery_type_cap"
+    assert not link.writes
+    assert (await send("maxChargeVoltageA11", 58.0))["ok"]
+    link.registers[630] = 2
+    assert (await send("maxChargeVoltageA11", 58.5))["ok"]
+
+
+async def test_a11_stored_soc_below_3_reads_but_is_never_written():
+    ex, link, send = _a11_executor(4, 0x8003, {649: 0, 650: 2})
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert settings["op1CutoffSocA11"] == 0 and settings["socLowDcCutoffA11"] == 2
+    assert not (await send("socLowDcCutoffA11", 2))["ok"]
+    assert not (await send("socLowDcCutoffA11", 1))["ok"]
+    assert (await send("op1CutoffSocA11", 10))["ok"]
+    assert (await send("socLowDcCutoffA11", 3))["ok"]
+
+
+@pytest.mark.parametrize("protocol", [3, 5])
+async def test_a11_p3_and_p5_relate_646_and_650_to_644_and_647(protocol):
+    _, _, send = _a11_executor(protocol, 0x7300)
+    assert not (await send("op1CutoffVoltageA11", 43.0))["ok"]
+    assert (await send("lowVoltageCutoffOffGridA11", 45.0))["ok"]
+    assert (await send("lowVoltageCutoffOffGridA11", 46.0))["message"] == "relation_violated"
+    assert (await send("socLowDcCutoffA11", 19))["ok"]
+    assert (await send("socLowDcCutoffA11", 20))["message"] == "relation_violated"
+
+
+async def test_a11_ful_643_reads_as_637_minus_half_a_volt():
+    _, link, send = _a11_executor(4, 0x8003)
+    assert (await send("backToUtilityVoltageA11", 55.8))["ok"]
+    assert (await send("backToUtilityVoltageA11", 55.9))["message"] == "relation_violated"
+    assert (await send("backToBatteryVoltageA11", 55.8))["message"] == "relation_violated"
+    # 643 also stays 0.5 V under 637 (56.4 V): 55.9 V is the top.
+    assert (await send("backToBatteryVoltageA11", 56.0))["message"] == "relation_violated"
+    assert (await send("backToBatteryVoltageA11", 55.9))["ok"]
+    assert (await send("backToBatteryVoltageA11", 0))["ok"]
+    assert link.writes[-1] == (643, 0)
 
 
 # ── An Anenji's rule writes (svitgrid D-3873, executors/smg_rule_write.py) ──

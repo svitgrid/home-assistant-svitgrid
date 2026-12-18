@@ -316,8 +316,9 @@ class EdgeBoxExecutor(BaseExecutor):
                     if battery is not None:
                         # The S3 rechecks the type and every relation live.
                         required = {battery.address: battery}
-                        if battery.address != 322:
-                            required[322] = BatteryNeed(battery)
+                        type_address = battery.spec.battery_type_address
+                        if battery.address != type_address:
+                            required[type_address] = BatteryNeed(battery)
                     elif manual == P1_BULK:
                         required = {322: P1_USER, 330: P1_BULK}
                     elif manual in P1_RATINGS or manual in P2_RATINGS:

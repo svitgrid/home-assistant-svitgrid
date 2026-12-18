@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
@@ -551,13 +551,14 @@ def matches_p11_priorities(identity: dict) -> bool:
     )
 
 
-# Battery and HEL setting rows on SmartESS protocols 1, 2 and 11 (D-2304).
-# `smg_classic_battery_settings.json` is a verbatim copy of
+# Battery and HEL setting rows on SmartESS protocols 1, 2, 3 to 6 and 11
+# (D-2304). `smg_classic_battery_settings.json` is a verbatim copy of
 # `packages/inverter_protocol/smg-classic-battery-settings.json` in the
 # svitgrid repository, which the Dart, C and TypeScript hosts also read. A row
-# is written only when its identity matches, the battery type at 322 permits
-# it and every relation still holds with the new value. The host confirms the
-# change from a fresh read of the same words.
+# is written only when its identity matches, the battery type (322, or 630 on
+# Com A11) permits it, the rated cell count at 644 matches the pack when the
+# row needs it, and every relation still holds with the new value. The host
+# confirms the change from a fresh read of the same words.
 BATTERY_ROWS_MIN_S3 = (2, 207, 0)
 BATTERY_TYPE_ADDRESS = 322
 
@@ -565,26 +566,72 @@ _DATA = json.loads((Path(__file__).parent / "smg_classic_battery_settings.json")
 _NEEDS: dict[str, tuple[int, ...] | None] = {
     need: None if words is None else tuple(words) for need, words in _DATA["batteryRules"].items()
 }
+_NEED_REFUSALS = {
+    "any": "unverified",
+    "equalization": "equalization_battery_required",
+    "user": "user_battery_required",
+    "userOrLib": "user_or_lib_battery_required",
+}
+
+
+def _per_pack(values: dict | None) -> dict[int, object]:
+    return {} if values is None else {int(pack): value for pack, value in values.items()}
+
+
+@dataclass(frozen=True)
+class BatteryRelation:
+    """`low + gap <= high` in raw words, on some protocols only."""
+
+    low: int
+    high: int
+    gap: int
+    pack_gap: dict[int, int] = field(default_factory=dict, hash=False)
+    protocols: tuple[int, ...] | None = None
+
+    def gap_for(self, pack: int | None) -> int:
+        return self.pack_gap.get(pack, self.gap)
+
+    def holds_on(self, protocol: int) -> bool:
+        return self.protocols is None or protocol in self.protocols
 
 
 @dataclass(frozen=True)
 class BatteryVariant:
     id: str
-    protocol: int
+    protocols: tuple[int, ...]
+    # Empty: any readable device type.
     device_types: tuple[int, ...]
     firmware: str | None
-    ful_offset: int
-    relations: tuple[tuple[int, int, int], ...]
+    battery_type_address: int
+    cells_address: int | None
+    # `ful_address` holds 0 for FUL, read as ful_base - ful_offset[pack].
+    ful_address: int
+    ful_base: int
+    ful_offset: dict[int, int] = field(hash=False)
+    relations: tuple[BatteryRelation, ...]
 
 
 VARIANTS = {
     vid: BatteryVariant(
         vid,
-        v["protocol"],
+        tuple(v["protocols"]),
         tuple(v["deviceTypes"]),
         v["firmware"],
-        v["fulOffset"],
-        tuple((r["low"], r["high"], r["gap"]) for r in v["relations"]),
+        v["batteryTypeAddress"],
+        v["cellsAddress"],
+        v["fulAddress"],
+        v["fulBase"],
+        _per_pack(v["fulOffset"]),
+        tuple(
+            BatteryRelation(
+                r["low"],
+                r["high"],
+                r["gap"],
+                _per_pack(r["packGap"]),
+                None if r["protocols"] is None else tuple(r["protocols"]),
+            )
+            for r in v["relations"]
+        ),
     )
     for vid, v in _DATA["variants"].items()
 }
@@ -592,17 +639,35 @@ VARIANTS = {
 
 @dataclass(frozen=True)
 class BatteryRow(SmgSetting):
+    """One row. The catalogue row accepts the words of every pack and type it
+    lists; `for_target` gives the row with one pack's and type's bounds."""
+
     variant: str = ""
     step: int = 1
     zero_allowed: bool = False
     choices: tuple[int, ...] | None = None
     battery: str = "any"
-    pack: int | None = None
+    packs: dict[int, tuple[int, int]] | None = field(default=None, hash=False)
+    cells: bool = False
     device_types: tuple[int, ...] = field(default=())
+    protocols: tuple[int, ...] = field(default=())
+    type_max: tuple[tuple[int, ...], int] | None = None
+    battery_cap: tuple[tuple[int, ...], int] | None = None
+    stored_min: int | None = None
+    # True once raw_min and raw_max belong to one pack and device type.
+    bound: bool = False
 
     @property
     def spec(self) -> BatteryVariant:
         return VARIANTS[self.variant]
+
+    @property
+    def row_protocols(self) -> tuple[int, ...]:
+        return self.protocols or self.spec.protocols
+
+    @property
+    def row_device_types(self) -> tuple[int, ...]:
+        return self.device_types or self.spec.device_types
 
     @property
     def is_measured_pack_setpoint(self) -> bool:
@@ -612,122 +677,206 @@ class BatteryRow(SmgSetting):
         value = round(raw * self.scale, self.decimals)
         return int(value) if self.decimals == 0 else value
 
-    def contains(self, raw: int) -> bool:
+    def bounds(self, pack: int | None, device_type: int | None) -> tuple[int, int] | None:
+        """Raw bounds for one pack and device type, or None when the row has none."""
+        low, high = self.raw_min, self.raw_max
+        if self.packs is not None:
+            if pack not in self.packs:
+                return None
+            low, high = self.packs[pack]
+        if self.type_max is not None and device_type in self.type_max[0]:
+            high = self.type_max[1]
+        return low, high
+
+    def _all_bounds(self) -> list[tuple[int, int]]:
+        if self.bound:
+            return [(self.raw_min, self.raw_max)]
+        packs = list(self.packs) if self.packs is not None else [None]
+        raised = self.type_max[0][0] if self.type_max is not None else None
+        return [self.bounds(pack, raised) for pack in packs]
+
+    def accepts(self, raw: object, *, stored: bool) -> bool:
+        """`raw` within the bounds; a stored word may also sit at or above stored_min."""
         if type(raw) is not int:
             return False
         if self.choices is not None:
             return raw in self.choices
         if raw == 0 and self.zero_allowed:
             return True
-        return self.raw_min <= raw <= self.raw_max and (raw - self.raw_min) % self.step == 0
+        for low, high in self._all_bounds():
+            floor = self.stored_min if stored and self.stored_min is not None else low
+            if floor <= raw <= high and (raw < low or (raw - low) % self.step == 0):
+                return True
+        return False
+
+    def contains(self, raw: int) -> bool:
+        return self.accepts(raw, stored=True)
 
     def raw_for(self, value: object) -> int | None:
-        """The exact raw word for a display value, or None."""
+        """The exact raw word for a new display value, or None."""
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             return None
         raw = round(value / self.scale)
-        if abs(raw * self.scale - value) > 1e-6 or not self.contains(raw):
+        if abs(raw * self.scale - value) > 1e-6 or not self.accepts(raw, stored=False):
             return None
         return raw
 
     def accepts_manual_value(self, value: object) -> bool:
         return self.raw_for(value) is not None
 
+    def allows_device_type(self, device: object) -> bool:
+        if type(device) is not int:
+            return False
+        types = self.row_device_types
+        return 0 < device < 0xFFFF if not types else device in types
+
     def applies_to(self, identity: dict) -> bool:
         """Protocol, device type and, for P1 and P2, the exact firmware."""
         spec = self.spec
-        device = identity.get("deviceType")
         number = identity.get("protocolNumber")
         return (
             type(number) is int
-            and number == spec.protocol
-            and type(device) is int
-            and device in (self.device_types or spec.device_types)
+            and number in self.row_protocols
+            and self.allows_device_type(identity.get("deviceType"))
             and (spec.firmware is None or identity.get("firmware") == spec.firmware)
         )
 
+    def for_target(self, pack: int | None, device_type: int | None) -> BatteryRow | None:
+        """This row with the bounds of `pack` and `device_type`, or None."""
+        bounds = self.bounds(pack, device_type)
+        if bounds is None:
+            return None
+        return replace(self, raw_min=bounds[0], raw_max=bounds[1], bound=True)
+
     def fits_pack(self, nominal_pack_voltage: int | None) -> bool:
-        return self.pack is None or nominal_pack_voltage == self.pack
+        return self.packs is None or nominal_pack_voltage in self.packs
 
     def battery_allows(self, battery_type: int | None) -> bool:
         need = _NEEDS[self.battery]
         return type(battery_type) is int and (need is None or battery_type in need)
 
-    @property
-    def relations(self) -> tuple[tuple[int, int, int], ...]:
-        return tuple(r for r in self.spec.relations if self.address in r[:2])
+    def relations(self, protocol: int) -> tuple[BatteryRelation, ...]:
+        spec = self.spec
+        touched = {self.address}
+        if self.address == spec.ful_base:
+            touched.add(spec.ful_address)
+        return tuple(
+            r
+            for r in spec.relations
+            if r.holds_on(protocol) and (r.low in touched or r.high in touched)
+        )
 
-    @property
-    def context(self) -> tuple[int, ...]:
-        """Every word the guarded edit reads: the row, 322 and the partners."""
-        addresses = [self.address, BATTERY_TYPE_ADDRESS]
-        for low, high, _ in self.relations:
-            addresses += [low, high]
-            if 326 in (low, high) and self.spec.ful_offset:
-                addresses.append(324)
-        return tuple(dict.fromkeys(addresses))
+    def context(self, protocol: int) -> tuple[int, ...]:
+        """Every word the guarded edit reads: the row, the battery type, the
+        rated cell count when needed and the partners."""
+        spec = self.spec
+        addresses = {self.address, spec.battery_type_address}
+        if self.cells and spec.cells_address is not None:
+            addresses.add(spec.cells_address)
+        for r in self.relations(protocol):
+            addresses |= {r.low, r.high}
+        if spec.ful_address in addresses:
+            addresses.add(spec.ful_base)
+        return tuple(sorted(addresses))
 
-    def refusal(self, words: dict[int, int], raw: int) -> str | None:
+    def refusal(
+        self,
+        words: dict[int, int],
+        raw: int,
+        *,
+        protocol: int,
+        pack: int | None,
+        device_type: int | None,
+    ) -> str | None:
         """Why the change from `words` to `raw` is refused, or None."""
-        for address in self.context:
+        spec = self.spec
+        for address in self.context(protocol):
             if type(words.get(address)) is not int:
                 return "unverified"
-        if not self.contains(words[self.address]) or not self.contains(raw):
+        if (
+            self.cells
+            and spec.cells_address is not None
+            and (pack is None or words[spec.cells_address] * 12 != pack)
+        ):
+            return "cells_mismatch"
+        target = self.for_target(pack, device_type)
+        if target is None:
             return "invalid value"
-        battery = raw if self.address == BATTERY_TYPE_ADDRESS else words[BATTERY_TYPE_ADDRESS]
+        if not target.accepts(words[self.address], stored=True) or not target.accepts(
+            raw, stored=False
+        ):
+            return "invalid value"
+        battery = (
+            raw if self.address == spec.battery_type_address else words[spec.battery_type_address]
+        )
         if not self.battery_allows(battery):
-            return (
-                "user_battery_required"
-                if self.battery == "user"
-                else "equalization_battery_required"
-            )
+            return _NEED_REFUSALS[self.battery]
+        if (
+            self.battery_cap is not None
+            and battery in self.battery_cap[0]
+            and raw > self.battery_cap[1]
+        ):
+            return "battery_type_cap"
         proposed = {**words, self.address: raw}
+        full = spec.ful_offset.get(pack, 0)
 
         def value(address: int) -> int:
             word = proposed[address]
-            if address == 326 and word == 0 and self.spec.ful_offset:
-                return proposed[324] - self.spec.ful_offset
+            if address == spec.ful_address and word == 0:
+                return proposed[spec.ful_base] - full
             return word
 
-        for low, high, gap in self.relations:
-            if value(low) + gap > value(high):
+        for r in self.relations(protocol):
+            if value(r.low) + r.gap_for(pack) > value(r.high):
                 return "relation_violated"
         return None
 
 
-BATTERY_ROWS: tuple[BatteryRow, ...] = tuple(
-    BatteryRow(
+def _row(r: dict) -> BatteryRow:
+    packs = None if r["packs"] is None else {int(p): tuple(b) for p, b in r["packs"].items()}
+    low, high = (r["rawMin"], r["rawMax"]) if packs is None else packs[min(packs)]
+    cap = lambda c: None if c is None else (tuple(c["types"]), c["rawMax"])  # noqa: E731
+    return BatteryRow(
         key=r["key"],
         address=r["address"],
         scale=r["scale"],
         unit=r["unit"],
         decimals=r["decimals"],
-        raw_min=r["rawMin"],
-        raw_max=r["rawMax"],
+        raw_min=low,
+        raw_max=high,
         risk=SmgRisk(r["risk"]),
         variant=r["variant"],
         step=r["step"],
         zero_allowed=r["zeroAllowed"],
         choices=None if r["choices"] is None else tuple(r["choices"]),
         battery=r["battery"],
-        pack=r["pack"],
+        packs=packs,
+        cells=r["cells"],
         device_types=tuple(r["deviceTypes"] or ()),
+        protocols=tuple(r["protocols"] or ()),
+        type_max=cap(r["typeMax"]),
+        battery_cap=cap(r["batteryCap"]),
+        stored_min=r["storedMin"],
     )
-    for r in _DATA["rows"]
-)
+
+
+BATTERY_ROWS: tuple[BatteryRow, ...] = tuple(_row(r) for r in _DATA["rows"])
 BATTERY_BY_KEY = {row.key: row for row in BATTERY_ROWS}
 
 
 def battery_rows_for(identity: dict, nominal_pack_voltage: int | None) -> list[BatteryRow]:
-    return [
-        row
-        for row in BATTERY_ROWS
-        if row.applies_to(identity) and row.fits_pack(nominal_pack_voltage)
-    ]
+    """The rows for this identity, each with its pack's and type's bounds."""
+    rows = []
+    for row in BATTERY_ROWS:
+        if row.applies_to(identity):
+            target = row.for_target(nominal_pack_voltage, identity.get("deviceType"))
+            if target is not None:
+                rows.append(target)
+    return rows
 
 
 class BatteryNeed:
-    """The mirror check for 322: the stored battery type must permit the row."""
+    """The mirror check for the battery type: the stored type must permit the row."""
 
     def __init__(self, row: BatteryRow):
         self._row = row

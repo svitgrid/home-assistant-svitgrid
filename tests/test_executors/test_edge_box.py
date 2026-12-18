@@ -622,6 +622,18 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
             2,
         ),
         ({"protocolNumber": 11, "deviceType": 0x7801}, "op2CutoffSocP11", 12, 344, 15, 0),
+        # D-2304 batch 4.
+        ({"protocolNumber": 11, "deviceType": 0x7803}, "overloadBypassP11", 1, 310, 0, 0),
+        (
+            {"protocolNumber": 2, "deviceType": 0x2300, "firmware": "2300_B0250426p1"},
+            "pvGridMaxPowerP2",
+            3000,
+            344,
+            1000,
+            0,
+        ),
+        ({"protocolNumber": 4, "deviceType": 0x8003}, "maxChargeVoltageA11", 57.0, 637, 564, 2),
+        ({"protocolNumber": 4, "deviceType": 0x8003}, "socLowDcCutoffA11", 5, 650, 2, 0),
     ],
 )
 async def test_battery_row_relay_needs_s3_207_identity_and_battery_type(
@@ -633,8 +645,12 @@ async def test_battery_row_relay_needs_s3_207_identity_and_battery_type(
         async def get_edge_box_state(self, device_id):
             return {"version": version}
 
+    a11 = identity["protocolNumber"] in (3, 4, 5, 6)
+    start = 600 if a11 else 300
+    # The battery type: 630 on Com A11, 322 on the classic maps.
+    type_index = (630 if a11 else 322) - start
     words = [0] * 60
-    body = {**identity, "blocks": [{"startRegister": 300, "registers": words}]}
+    body = {**identity, "blocks": [{"startRegister": start, "registers": words}]}
 
     async def settings_for(_):
         return {"kind": "smg", "body": body}
@@ -662,21 +678,21 @@ async def test_battery_row_relay_needs_s3_207_identity_and_battery_type(
     with pytest.raises(NotImplementedError, match="unsupported_lcd_firmware"):
         await send()
     version = "2.207.0"
-    words[22] = battery
-    words[address - 300] = 999
+    words[type_index] = battery
+    words[address - start] = 65534
     with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
         await send()
-    words[address - 300] = raw
+    words[address - start] = raw
     if battery == 2:
         # Battery type 6 permits neither equalization nor the USER rows.
-        words[22] = 6
+        words[type_index] = 6
         with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
             await send()
-        words[22] = battery
+        words[type_index] = battery
     for wrong in (
         {"deviceType": 0x7803 if identity["protocolNumber"] != 11 else 0x7804},
         {"value": value + 0.05},
-        {"protocolNumber": 3},
+        {"protocolNumber": 11 if a11 else 3},
     ):
         with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
             await send(**wrong)
