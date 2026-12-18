@@ -92,7 +92,11 @@ from .preset_refresh import refresh_entry_inverters
 from .reading_sender import Cadence, run_sender_loop
 from .reading_store import ReadingStore, history_box_inverters, history_keeps_inverters
 from .readings_publisher import run_loop as run_readings_loop
-from .settings_sync import edge_control_settings, edge_executor_settings
+from .settings_sync import (
+    edge_control_settings,
+    edge_executor_settings,
+    find_settings_snapshot,
+)
 from .settings_sync import settings_sync_loop as run_settings_sync_loop
 from .telegram.liveness_source import (
     entry_for_inverter,
@@ -1472,6 +1476,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     # check on them, and records each run's date here.
                     maintenance_for=maintenance_store.settings,
                     record_maintenance_run=maintenance_store.async_record_run,
+                    # The last settings read of an inverter Home Assistant
+                    # harvests itself: an SRNE schedule action reads the
+                    # unit's identity and schedule from it (svitgrid D-4094).
+                    native_settings_for=lambda inverter_id: find_settings_snapshot(
+                        hass, inverter_id
+                    ),
                 ),
                 name="svitgrid_event_scheduler",
             )

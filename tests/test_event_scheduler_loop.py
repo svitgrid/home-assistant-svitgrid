@@ -2220,3 +2220,186 @@ async def test_legacy_action_cannot_dispatch_manual_op2(setting, relay):
     executor.dispatch.assert_not_awaited()
     assert failure.reason == "unsupported_field"
     assert results == []
+
+
+# ───────────── The SRNE schedule action on a true island (svitgrid D-4094) ─────
+
+
+class _SrneExecutor:
+    """The add-on's SRNE writer over a fake logger, as WriteExecutor runs it."""
+
+    def __init__(self, inv):
+        self.inv = inv
+        self.calls: list[tuple[str, dict]] = []
+
+    async def dispatch(self, command, payload):
+        from custom_components.svitgrid.harvest import srne_settings as srne
+
+        self.calls.append((command, payload))
+
+        async def no_sleep(_s):
+            return None
+
+        return await srne.apply_srne_schedule(
+            command=command,
+            payload=payload,
+            read_ranges=self.inv.read_ranges,
+            write_word=self.inv.write_word,
+            sleep=no_sleep,
+        )
+
+
+def _srne_rule_event(exec_state=None) -> dict:
+    return {
+        "id": "evt-srne",
+        "name": "Нічний заряд",
+        "inverterId": "inv-1",
+        "enabled": True,
+        "mode": "custom",
+        "schedule": {"startTime": "10:00", "endTime": "11:00", "recurrence": "daily"},
+        "config": {
+            "customActions": [
+                {
+                    "type": "srne_schedule",
+                    "values": {
+                        "chargeSlot1Start": "23:00",
+                        "chargeSlot1End": "05:00",
+                        "timedDischargeEnable": 1,
+                    },
+                }
+            ],
+            "customConditions": [],
+        },
+        "executionState": exec_state or {},
+    }
+
+
+def _srne_read(inv) -> dict:
+    """The add-on's last settings read of *inv*, as settings_sync caches it."""
+    from custom_components.svitgrid.harvest import srne_settings as srne
+
+    return {"kind": "srne", "model_id": "srne_anenji_12k", "body": srne.snapshot_body(inv.words)}
+
+
+async def _srne_tick(event_store, executor, inv, now):
+    from custom_components.svitgrid.harvest.event_scheduler_loop import _tick
+
+    await _tick(
+        FakeStore([_reading_at()]),
+        event_store,
+        lambda _i: executor,
+        "UTC",
+        now,
+        model_for=lambda _i: "srne_anenji_12k",
+        native_settings_for=lambda _i: _srne_read(inv),
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_srne_schedule_sets_keeps_its_record_across_a_restart_and_restores(tmp_path):
+    from custom_components.svitgrid.island_event_store import IslandEventStore
+    from tests.harvest.test_srne_settings import IDENTITY, FakeSrne
+
+    db = str(tmp_path / "island_events.db")
+    store = IslandEventStore(db)
+    await store.async_upsert_event(_srne_rule_event())
+    inv = FakeSrne()
+    executor = _SrneExecutor(inv)
+
+    # The first in-window tick starts the condition timer; the next one sets.
+    await _srne_tick(store, executor, inv, _NOW_IN_WINDOW)
+    await _srne_tick(store, executor, inv, _NOW_IN_WINDOW)
+    assert executor.calls[0][0] == "set_srne_schedule"
+    assert executor.calls[0][1]["identity"] == IDENTITY
+    # 11:00 UTC plus the board's margin.
+    assert (
+        executor.calls[0][1]["deadline"]
+        == int(datetime(2026, 6, 29, 11, 0, tzinfo=UTC).timestamp()) + 600
+    )
+    assert inv.words[57383] == 5 * 256 and inv.words[57395] == 1
+
+    # A restart: a new store over the same file still holds the record.
+    store = IslandEventStore(db)
+    state = (await store.async_get_event("evt-srne"))["executionState"]
+    assert state["status"] == "active"
+    assert state["srneSchedule"] == {
+        "identity": IDENTITY,
+        "prev": {"chargeSlot1Start": "22:00", "chargeSlot1End": "06:00", "timedDischargeEnable": 0},
+        "applied": {
+            "chargeSlot1Start": "23:00",
+            "chargeSlot1End": "05:00",
+            "timedDischargeEnable": 1,
+        },
+    }
+
+    # The owner moves the discharge switch back by hand during the event.
+    inv.words[57395] = 0
+    await _srne_tick(store, executor, inv, _NOW_OUT_WINDOW)
+    assert executor.calls[1] == (
+        "restore_srne_schedule",
+        {
+            "identity": IDENTITY,
+            "values": {
+                "chargeSlot1Start": "22:00",
+                "chargeSlot1End": "06:00",
+                "timedDischargeEnable": 0,
+            },
+            "expected": {
+                "chargeSlot1Start": "23:00",
+                "chargeSlot1End": "05:00",
+                "timedDischargeEnable": 1,
+            },
+        },
+    )
+    # Both charge words go back; the switch the owner moved is kept.
+    assert inv.words[57382] == 22 * 256 and inv.words[57383] == 6 * 256
+    assert inv.words[57395] == 0
+    state = (await store.async_get_event("evt-srne"))["executionState"]
+    assert "srneSchedule" not in state and state["status"] == "idle"
+
+    # Restored once: later ticks send nothing.
+    await _srne_tick(store, executor, inv, _NOW_OUT_WINDOW)
+    assert len(executor.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_srne_set_is_retried_and_keeps_what_it_read():
+    from tests.harvest.test_srne_settings import FakeSrne
+
+    inv = FakeSrne(keep_old=True)
+    event_store = FakeEventStore([_srne_rule_event()])
+    executor = _SrneExecutor(inv)
+    await _srne_tick(event_store, executor, inv, _NOW_IN_WINDOW)
+    await _srne_tick(event_store, executor, inv, _NOW_IN_WINDOW)
+    state = event_store._events["evt-srne"]["executionState"]
+    assert state.get("status") != "active"
+    assert state["lastCommandError"]["reason"] == "readback_mismatch"
+    assert "dispatchRetryAt" in state
+    # The owner's values it read stay, so a retry or the window end can restore.
+    # Every named word is read before the first write, so all three are kept.
+    assert state["srneSchedule"]["prev"] == {
+        "chargeSlot1Start": "22:00",
+        "chargeSlot1End": "06:00",
+        "timedDischargeEnable": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_failed_srne_restore_keeps_the_record_and_is_retried():
+    from tests.harvest.test_srne_settings import IDENTITY, FakeSrne
+
+    held = {
+        "status": "active",
+        "srneSchedule": {
+            "identity": IDENTITY,
+            "prev": {"chargeSlot1End": "06:00"},
+            "applied": {"chargeSlot1End": "05:00"},
+        },
+    }
+    inv = FakeSrne(words={57383: 5 * 256}, keep_old=True)
+    event_store = FakeEventStore([_srne_rule_event(held)])
+    await _srne_tick(event_store, _SrneExecutor(inv), inv, _NOW_OUT_WINDOW)
+    state = event_store._events["evt-srne"]["executionState"]
+    assert state["status"] == "active"
+    assert state["srneSchedule"] == held["srneSchedule"]
+    assert state["lastCommandError"]["command"] == "restore_srne_schedule"

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from custom_components.svitgrid.harvest.event_evaluator import (
     evaluate_event,
 )
@@ -1637,3 +1639,198 @@ def test_the_scheduler_keeps_an_anenji_ack_prior_once():
     }
     capture_priors(state, [("set_grid_charge_current", {"prevSmgGridChargeCurrentA": 20})])
     assert state["previousSmgGridChargeCurrentA"] == 32.5
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# The SRNE schedule action on a true island (svitgrid D-4094)
+# ══════════════════════════════════════════════════════════════════════════════
+
+_SRNE_IDENTITY = {"versions": [1, 2, 3, 4], "serial": "AJ2412000123"}
+_SRNE_EDGE = {"modelId": "srne_anenji_12k", "transport": "solarman_v5", "protocolId": None}
+
+
+def _srne_snapshot(optional: bool = False, identity=_SRNE_IDENTITY, **words) -> dict:
+    """An SRNE settings read: charge 1 at 22:00-06:00 and on, discharge 1 at
+    17:30-21:45 and off, then *words* (raw, by address)."""
+    schedule = [22 * 256, 6 * 256, 0, 0, 0, 0, 1, 17 * 256 + 30, 21 * 256 + 45, 0, 0, 0, 0, 0]
+    for address, word in words.items():
+        schedule[int(address[1:]) - 57382] = word
+    blocks = [{"startRegister": 57382, "registers": schedule}]
+    if optional:
+        blocks.append({"startRegister": 57403, "registers": [90] * 6})
+    body = {"protocol": "srne", "blocks": blocks}
+    if identity is not None:
+        body["identity"] = identity
+    return {"inverter_id": "inv-1", "model_id": "srne_anenji_12k", "kind": "srne", "body": body}
+
+
+def _srne_event(values: dict, schedule=None, event_id: str = "e-srne") -> dict:
+    return {
+        "id": event_id,
+        "name": "Нічний заряд",
+        "inverterId": "inv-1",
+        "mode": "custom",
+        "schedule": schedule or _in_window_schedule(),
+        "config": {
+            "customActions": [{"type": "srne_schedule", "values": values}],
+            "customConditions": [],
+        },
+    }
+
+
+_SRNE_VALUES = {"chargeSlot1Start": "23:00", "chargeSlot1End": "05:00", "timedChargeEnable": 1}
+_SRNE_HELD = {
+    "identity": _SRNE_IDENTITY,
+    "prev": {"chargeSlot1Start": "22:00", "chargeSlot1End": "06:00", "timedChargeEnable": 1},
+    "applied": dict(_SRNE_VALUES),
+}
+
+
+def _srne(event, state, settings=None, *, edge: bool = False, others=()):
+    kw = {"inverter": _SRNE_EDGE} if edge else {"model_id": "srne_anenji_12k"}
+    return evaluate_event(
+        event, {}, state, _NOW, TZ, others, settings=settings or _srne_snapshot(), **kw
+    )
+
+
+@pytest.mark.parametrize("edge", [False, True])
+def test_an_srne_schedule_sets_its_values_with_the_event_end_as_deadline(edge):
+    event = _srne_event(
+        _SRNE_VALUES, {"recurrence": "daily", "startTime": "14:00", "endTime": "16:00"}
+    )
+    result = _srne(event, _pending(), edge=edge)
+    assert result.action == "activate"
+    # 16:00 Kyiv is 13:00 UTC; the board's margin is added as for a profile.
+    deadline = int(datetime(2026, 6, 29, 13, 0, tzinfo=UTC).timestamp()) + 600
+    assert result.commands == [
+        (
+            "set_srne_schedule",
+            {"identity": _SRNE_IDENTITY, "values": _SRNE_VALUES, "deadline": deadline},
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "values,settings,reason",
+    [
+        ({"chargeSlot1Start": "23:00"}, None, "window_incomplete"),
+        ({"lowSocAlarm": 20}, None, "setting_not_writable"),
+        ({"chargeSlot1Start": "23:00", "chargeSlot1End": "25:00"}, None, "value_out_of_range"),
+        ({"chargeSlot2Start": "04:00", "chargeSlot2End": "07:00"}, None, "window_overlap"),
+        ({"chargeSlot2Start": "05:00", "chargeSlot2End": "05:00"}, None, "window_start_equals_end"),
+        # Discharge 17:30-21:45 is off on the unit; switching it on while charge
+        # 1 is moved over it clashes.
+        (
+            {"chargeSlot1Start": "18:00", "chargeSlot1End": "20:00", "timedDischargeEnable": 1},
+            None,
+            "charge_discharge_overlap",
+        ),
+        ({"chargeSlot1StopSoc": 80}, None, "register_not_read"),
+        ({"timedChargeEnable": 0}, {"kind": "deye", "body": {}}, "settings_not_read"),
+        ({"timedChargeEnable": 0}, _srne_snapshot(identity=None), "identity_unknown"),
+    ],
+)
+def test_an_srne_schedule_that_fails_a_check_is_skipped_unsent(values, settings, reason):
+    result = _srne(_srne_event(values), _pending(), settings)
+    assert result.action == "skip" and result.skip_reason == reason
+    assert result.commands == []
+    assert result.new_state["skipReason"] == reason
+
+
+def test_an_srne_schedule_checks_the_windows_against_the_live_read():
+    # The same values pass while charge 2 is unset and fail once the read
+    # shows the owner set it by hand.
+    values = {"chargeSlot1Start": "23:00", "chargeSlot1End": "05:00"}
+    assert _srne(_srne_event(values), _pending()).action == "activate"
+    clash = _srne_snapshot(E57384=4 * 256, E57385=7 * 256)
+    assert _srne(_srne_event(values), _pending(), clash).skip_reason == "window_overlap"
+
+
+def test_an_srne_schedule_optional_row_passes_once_it_was_read():
+    result = _srne(
+        _srne_event({"chargeSlot1StopSoc": 80}), _pending(), _srne_snapshot(optional=True)
+    )
+    assert result.action == "activate"
+
+
+def test_one_srne_schedule_event_at_a_time():
+    other = {
+        **_srne_event(_SRNE_VALUES, event_id="e-other"),
+        "executionState": _active(srneSchedule=_SRNE_HELD),
+    }
+    result = _srne(_srne_event({"timedDischargeEnable": 0}), _pending(), others=[other])
+    assert result.action == "skip" and result.skip_reason == "schedule_held_by_other"
+    # Another inverter's event holds nothing here.
+    elsewhere = {**other, "inverterId": "inv-2"}
+    assert (
+        _srne(_srne_event({"timedDischargeEnable": 0}), _pending(), others=[elsewhere]).action
+        == "activate"
+    )
+
+
+@pytest.mark.parametrize("edge", [False, True])
+def test_an_srne_schedule_restores_what_the_set_reported_at_the_end(edge):
+    event = _srne_event(_SRNE_VALUES, _out_window_schedule())
+    result = _srne(event, _active(srneSchedule=_SRNE_HELD), edge=edge)
+    assert result.action == "deactivate"
+    assert result.commands == [
+        (
+            "restore_srne_schedule",
+            {
+                "identity": _SRNE_IDENTITY,
+                "values": _SRNE_HELD["prev"],
+                "expected": _SRNE_HELD["applied"],
+            },
+        )
+    ]
+    assert "srneSchedule" not in result.new_state
+    assert result.new_state["status"] == "idle"
+    # Restored: the next evaluation sends nothing more.
+    again = _srne(event, result.new_state, edge=edge)
+    assert again.commands == []
+
+
+def test_an_srne_schedule_restores_only_the_words_it_held():
+    held = {**_SRNE_HELD, "prev": {"chargeSlot1Start": "22:00", "chargeSlot1End": "06:00"}}
+    result = _srne(_srne_event(_SRNE_VALUES, _out_window_schedule()), _active(srneSchedule=held))
+    assert result.commands[0][1]["values"] == held["prev"]
+    assert result.commands[0][1]["expected"] == {
+        "chargeSlot1Start": "23:00",
+        "chargeSlot1End": "05:00",
+    }
+
+
+def test_an_srne_schedule_that_never_reached_the_inverter_restores_nothing():
+    result = _srne(_srne_event(_SRNE_VALUES, _out_window_schedule()), _active())
+    assert result.commands == []
+
+
+def test_an_srne_schedule_rule_restores_when_its_condition_goes():
+    event = _srne_event(_SRNE_VALUES)
+    event["config"]["customConditions"] = [{"type": "battery_soc", "op": "lte", "threshold": 30}]
+    state = _active(srneSchedule=_SRNE_HELD, conditionLostSince=_ago(30))
+    result = evaluate_event(
+        event,
+        {"batterySoc": 80},
+        state,
+        _NOW,
+        TZ,
+        settings=_srne_snapshot(),
+        model_id="srne_anenji_12k",
+    )
+    assert result.action == "deactivate"
+    assert result.commands[0][0] == "restore_srne_schedule"
+
+
+def test_an_srne_schedule_rule_renews_its_deadline_before_it_runs_out():
+    event = _srne_event(_SRNE_VALUES, {"recurrence": "always"})
+    soon = int(_NOW.timestamp()) + 600 + 10 * 60  # 10 minutes of hold left
+    state = _active(srneSchedule=_SRNE_HELD, srneScheduleDeadline=soon)
+    result = _srne(event, state, edge=True)
+    assert result.action == "update"
+    name, payload = result.commands[0]
+    assert name == "set_srne_schedule" and payload["deadline"] > soon
+    assert result.new_state["srneScheduleDeadline"] == payload["deadline"]
+    # Plenty of hold left: nothing is sent.
+    later = _srne(event, {**state, "srneScheduleDeadline": soon + 3 * 3600}, edge=True)
+    assert later.commands == []

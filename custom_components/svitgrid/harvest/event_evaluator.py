@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo
 
 from ..battery_maintenance import is_maintenance_due
 from . import priority_profile as pp
+from . import srne_settings as srne
 from .brand_commands import (
     BATTERY_CHARGE_CURRENT_CAPABLE_MODELS,
     DEYE_REGISTER_WRITABLE_MODELS,
@@ -1028,9 +1029,10 @@ def _custom_write(action: dict) -> _Write | None:
             (command, dict(restore)) if restore else None,
         )
     kind = action.get("type")
-    if kind in ("priority_profile", "smart_device", "smart_device_except"):
+    if kind in ("priority_profile", "smart_device", "smart_device_except", "srne_schedule"):
         # Written through the box's priority profile, never a register; a
-        # socket action is the scheduler's (socket_actions).
+        # socket action is the scheduler's (socket_actions); the SRNE
+        # schedule is _evaluate_srne_schedule's (svitgrid D-4094).
         return None
     try:
         if kind == "tou_slots":
@@ -1474,7 +1476,12 @@ def evaluate_event(
     if model_id is None and inverter is not None:
         model_id = inverter.get("modelId")
     decision = None
-    if inverter is not None and _cloud_skip_reason(event) is None:
+    if _cloud_skip_reason(event) is None and _runs_on_srne_schedule(event, model_id):
+        # The add-on writes it itself, or relays it to the adopted Edge board.
+        decision = _evaluate_srne_schedule(
+            event, reading, exec_state, now_utc, tz, others, settings
+        )
+    elif inverter is not None and _cloud_skip_reason(event) is None:
         kind = brand_kind(inverter, settings)
         protocol = priority_profile_protocol(
             inverter.get("modelId"), inverter.get("transport"), inverter.get("protocolId")
@@ -3085,10 +3092,13 @@ def _threshold_activate_payload(action: dict, event: dict, now_utc: datetime, tz
 
 def needs_settings(event: dict) -> bool:
     """True for an event with a threshold action, which reads the owner's
-    voltages from the box's settings when it activates."""
+    voltages from the box's settings when it activates, or an SRNE schedule
+    action, which reads the unit's identity and schedule (svitgrid D-4094)."""
     actions = (event.get("config") or {}).get("customActions") or []
     return event.get("mode") == "custom" and any(
-        isinstance(a, dict) and a.get("type") in _THRESHOLDS for a in actions
+        isinstance(a, dict)
+        and (a.get("type") in _THRESHOLDS or a.get("type") == SRNE_SCHEDULE_ACTION)
+        for a in actions
     )
 
 
@@ -3317,3 +3327,220 @@ def _evaluate_smg_rules(
         commands.append((rule.activate, dict(zip(rule.values, values, strict=True))))
     decision.commands = commands
     return decision
+
+
+# ─────────────────── The SRNE schedule action (svitgrid D-4094) ──────────────
+#
+# «Розклад заряду/розряду SRNE» on an SRNE Anenji 12 kW the add-on reads
+# itself or an adopted Edge board holds. The activation checks the action's
+# windows against the last settings read, then sends ``set_srne_schedule``
+# with the read's identity and a ``deadline``: the window end (or six hours,
+# for a rule) plus the board's margin, after which an Edge board restores by
+# itself. The scheduler keeps the set's ``prev`` and the values it applied
+# (``SRNE_SCHEDULE_KEY``, in the persisted execution state), and the end
+# sends ``restore_srne_schedule`` with the applied values as ``expected``, so
+# a word the owner changed meanwhile is kept. Only one event at a time may
+# hold an inverter's schedule.
+
+SRNE_SCHEDULE_ACTION = "srne_schedule"
+SRNE_SET_COMMAND = srne.SET_SCHEDULE_COMMAND
+SRNE_RESTORE_COMMAND = srne.RESTORE_SCHEDULE_COMMAND
+# ``{"identity", "prev", "applied"}``: what the set reported and wrote.
+SRNE_SCHEDULE_KEY = "srneSchedule"
+# The deadline the last set sent, epoch seconds.
+SRNE_DEADLINE_KEY = "srneScheduleDeadline"
+SRNE_HELD_BY_OTHER = "schedule_held_by_other"
+_SRNE_PLAN_REASONS = {
+    "setting_not_writable": "setting_not_writable",
+    "setting_out_of_range": "value_out_of_range",
+}
+
+
+def _srne_action(event: dict) -> dict | None:
+    actions = _priority_actions(event)
+    if (
+        len(actions) == 1
+        and isinstance(actions[0], dict)
+        and actions[0].get("type") == SRNE_SCHEDULE_ACTION
+    ):
+        return actions[0]
+    return None
+
+
+def _runs_on_srne_schedule(event: dict, model_id: str | None) -> bool:
+    """A custom event on an SRNE settings model whose one inverter action is
+    the schedule action."""
+    return (
+        event.get("mode") == "custom"
+        and srne.is_srne_model(model_id)
+        and _srne_action(event) is not None
+    )
+
+
+def srne_schedule_held(exec_state: dict) -> dict | None:
+    """The schedule record an event holds, or None."""
+    record = (exec_state or {}).get(SRNE_SCHEDULE_KEY)
+    if not isinstance(record, dict):
+        return None
+    prev, applied = record.get("prev"), record.get("applied")
+    if not isinstance(prev, dict) or not isinstance(applied, dict) or not prev:
+        return None
+    if not srne.valid_identity(record.get("identity")):
+        return None
+    return record
+
+
+def _srne_words(settings: dict | None) -> tuple[dict[str, int] | None, dict | None]:
+    """The raw schedule words by key and the identity of an SRNE settings read."""
+    if not isinstance(settings, dict) or settings.get("kind") != "srne":
+        return None, None
+    body = settings.get("body")
+    if not isinstance(body, dict):
+        return None, None
+    by_address: dict[int, int] = {}
+    for block in body.get("blocks") or []:
+        start = block.get("startRegister") if isinstance(block, dict) else None
+        registers = block.get("registers") if isinstance(block, dict) else None
+        if type(start) is int and isinstance(registers, list):
+            by_address.update({start + i: w for i, w in enumerate(registers) if type(w) is int})
+    words = {
+        s.key: by_address[s.address]
+        for s in srne.CATALOGUE.settings
+        if s.key in srne.SCHEDULE_KEYS and s.address in by_address
+    }
+    identity = body.get("identity")
+    return words, identity if srne.valid_identity(identity) else None
+
+
+def _srne_refusal(values, settings: dict | None) -> tuple[str | None, dict | None]:
+    """Why the action cannot be set, and the identity to set it with."""
+    words, identity = _srne_words(settings)
+    if words is None or any(
+        k not in words for k in srne.SCHEDULE_KEYS if k.endswith(("Start", "End", "Enable"))
+    ):
+        return "settings_not_read", None
+    if identity is None:
+        return "identity_unknown", None
+    reason, _key, plan = srne._plan_schedule(values, srne.CATALOGUE)
+    if reason is not None:
+        return _SRNE_PLAN_REASONS.get(reason, reason), None
+    incomplete = srne.schedule_incomplete_window(values)
+    if incomplete is not None:
+        return incomplete, None
+    if any(setting.key not in words for setting, _raw in plan):
+        return "register_not_read", None
+    merged = {**words, **{setting.key: raw for setting, raw in plan}}
+    return srne.schedule_window_refusal(merged), identity
+
+
+def _srne_skip(event: dict, exec_state: dict, reason: str) -> EvaluatorDecision:
+    new_state = copy.deepcopy(exec_state)
+    if reason != exec_state.get("skipReason"):
+        _LOGGER.warning("Event %s: SRNE schedule not set: %s", event.get("id"), reason)
+    new_state["skipReason"] = reason
+    if new_state.get("status") == "pending_condition":
+        new_state["status"] = "idle"
+        new_state.pop("conditionMetSince", None)
+    return EvaluatorDecision(action="skip", commands=[], new_state=new_state, skip_reason=reason)
+
+
+def _srne_restore(event: dict, exec_state: dict) -> EvaluatorDecision:
+    """Write back what the set reported, only where the unit still holds what
+    it wrote. Nothing held (the set never reached the unit): nothing to send."""
+    new_state = copy.deepcopy(exec_state)
+    commands = []
+    record = srne_schedule_held(exec_state)
+    if record is not None:
+        keys = [k for k in record["prev"] if k in record["applied"]]
+        if keys:
+            commands.append(
+                (
+                    SRNE_RESTORE_COMMAND,
+                    {
+                        "identity": record["identity"],
+                        "values": {k: record["prev"][k] for k in keys},
+                        "expected": {k: record["applied"][k] for k in keys},
+                    },
+                )
+            )
+    for key in (SRNE_SCHEDULE_KEY, SRNE_DEADLINE_KEY):
+        new_state.pop(key, None)
+    new_state["status"] = "idle"
+    new_state["conditionLostSince"] = None
+    return EvaluatorDecision(action="deactivate", commands=commands, new_state=new_state)
+
+
+def _srne_other_holder(event: dict, others) -> dict | None:
+    for other in others or ():
+        if other.get("id") == event.get("id") or other.get("inverterId") != event.get("inverterId"):
+            continue
+        state = other.get("executionState") or {}
+        if srne_schedule_held(state) is not None or (
+            state.get("status") == "active" and _srne_action(other) is not None
+        ):
+            return other
+    return None
+
+
+def _evaluate_srne_schedule(
+    event: dict,
+    reading: dict,
+    exec_state: dict,
+    now_utc: datetime,
+    tz: str,
+    others,
+    settings: dict | None,
+) -> EvaluatorDecision:
+    schedule = event.get("schedule") or {}
+    held = srne_schedule_held(exec_state)
+    if not is_event_in_window(schedule, now_utc, tz):
+        if held is not None or exec_state.get("status") == "active":
+            return _srne_restore(event, exec_state)
+        new_state = copy.deepcopy(exec_state)
+        if new_state.get("status") == "pending_condition":
+            new_state["status"] = "idle"
+            new_state.pop("conditionMetSince", None)
+        return EvaluatorDecision(action="hold", commands=[], new_state=new_state)
+
+    new_state = copy.deepcopy(exec_state)
+    decision = _eval_custom(event, reading, exec_state, new_state, now_utc, smg_rules=True)
+    if decision.action == "deactivate":
+        return _srne_restore(event, exec_state)
+    values = (_srne_action(event) or {}).get("values")
+    if decision.action != "activate":
+        if exec_state.get("status") == "active" and held is not None:
+            renewal = _srne_renewal(
+                exec_state, decision.new_state, values, held, now_utc, tz, schedule
+            )
+            if renewal is not None:
+                return renewal
+        return decision
+
+    if _srne_other_holder(event, others) is not None:
+        return _srne_skip(event, exec_state, SRNE_HELD_BY_OTHER)
+    reason, identity = _srne_refusal(values, settings)
+    if reason is not None:
+        return _srne_skip(event, exec_state, reason)
+    deadline = pp.custom_priority_revert_at(schedule, now_utc, tz)
+    decision.new_state.pop("skipReason", None)
+    decision.new_state[SRNE_DEADLINE_KEY] = deadline
+    decision.commands = [
+        (SRNE_SET_COMMAND, {"identity": identity, "values": dict(values), "deadline": deadline})
+    ]
+    return decision
+
+
+def _srne_renewal(exec_state, new_state, values, held, now_utc, tz, schedule):
+    """Send the set again with a later deadline before an Edge board's runs out
+    (a rule holds six hours at a time). The writer leaves words it already
+    holds alone, so the add-on writes nothing."""
+    next_deadline = pp.custom_priority_revert_at(schedule, now_utc, tz)
+    if not pp.custom_priority_renewal_due(
+        exec_state.get(SRNE_DEADLINE_KEY), next_deadline, _now_ms(now_utc)
+    ):
+        return None
+    new_state[SRNE_DEADLINE_KEY] = next_deadline
+    payload = {"identity": held["identity"], "values": dict(values), "deadline": next_deadline}
+    return EvaluatorDecision(
+        action="update", commands=[(SRNE_SET_COMMAND, payload)], new_state=new_state
+    )

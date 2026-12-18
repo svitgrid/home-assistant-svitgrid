@@ -59,6 +59,7 @@ from homeassistant.config_entries import ConfigEntryState
 from .api_client import async_integration_version
 from .battery_maintenance import battery_maintenance_store, valid_settings
 from .bms_packs import valid_report as valid_bms_report
+from .bms_roster import parse_semver
 from .bms_temperature import has_bms_temperature, household_bms_states
 from .command_auth import verify_signed_command
 from .const import (
@@ -91,6 +92,7 @@ from .harvest.event_evaluator import (
     plausible_inverter_temperature,
 )
 from .harvest.reading_metrics import reading_metrics, valid_metric_condition
+from .harvest.srne_settings import is_srne_model
 from .harvest_config_apply import apply_read_source_change, probe_modbus_reachable
 from .inverter_entry import harvest_config_from_api
 from .island_auth import island_key_present_and_valid
@@ -726,6 +728,7 @@ class SvitgridIslandStatusView(HomeAssistantView):
                 if is_smg_priority_inverter(adopted):
                     snapshot = await edge_control_settings(hass, key)
                     inverters[key].update(island_writes(adopted, snapshot))
+            await _advertise_edge_srne_schedule(hass, box, inverters)
         await _advertise_condition_types(hass, entry, inverters, edge_island=bool(boxes))
         if inverters:
             body["inverters"] = inverters
@@ -755,12 +758,53 @@ def _inverter_adverts(hass, boxes: list[EdgeBoxEntry]) -> dict[str, dict]:
                         inverter,
                         (state.get("settings_snapshots") or {}).get(inverter_id),
                     ),
+                    **_native_srne_writes(inverter),
                 }
     for box in boxes:
         for inverter_id in box.inverter_ids:
             adopted = box.inverters.get(inverter_id) or {}
             adverts[inverter_id] = {"host": "edge", **island_writes(adopted)}
     return adverts
+
+
+# The SRNE schedule action (svitgrid D-4094): the add-on writes it over its
+# own Solarman or Modbus TCP link (harvest/srne_settings.py), and an adopted
+# Edge board from S3 2.207.0, the first release with the SRNE writer.
+SRNE_SCHEDULE_ACTION = "srne_schedule"
+_SRNE_NATIVE_PROTOCOLS = ("solarman_v5", "modbus_tcp")
+_SRNE_SCHEDULE_MIN_S3 = (2, 207, 0)
+
+
+def _native_srne_writes(inverter: dict) -> dict:
+    config = inverter.get("harvest_config") or {}
+    if (
+        not isinstance(config, dict)
+        or not is_srne_model(config.get("model_id"))
+        or config.get("protocol") not in _SRNE_NATIVE_PROTOCOLS
+    ):
+        return {}
+    return {"writableActions": [SRNE_SCHEDULE_ACTION], "modes": []}
+
+
+async def _advertise_edge_srne_schedule(hass, box: EdgeBoxEntry, adverts: dict[str, dict]) -> None:
+    """List the schedule action for a box's SRNE 12 kW once the box runs S3
+    2.207.0 or later; the add-on relays the commands to it."""
+    srne = [
+        key
+        for key in box.inverter_ids
+        if is_srne_model((box.inverters.get(key) or {}).get("modelId"))
+    ]
+    if not srne:
+        return
+    store = _first_store(hass)
+    contact = (await store.get_edge_box_state(box.device_id) if store is not None else None) or {}
+    version = parse_semver(contact.get("version"))
+    if version is None or version < _SRNE_SCHEDULE_MIN_S3:
+        return
+    for key in srne:
+        actions = adverts[key].setdefault("writableActions", [])
+        if SRNE_SCHEDULE_ACTION not in actions:
+            actions.append(SRNE_SCHEDULE_ACTION)
 
 
 def _native_smg_writes(hub, inverter: dict, snapshot: dict | None = None) -> dict:

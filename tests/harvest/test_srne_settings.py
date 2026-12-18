@@ -826,6 +826,8 @@ async def _schedule(inv: FakeSrne, command, values, *, expected=None, identity=I
         payload["identity"] = identity
     if expected is not None:
         payload["expected"] = expected
+    if "deadline" in kw:
+        payload["deadline"] = kw.pop("deadline")
     return await srne.apply_srne_schedule(
         command=command,
         payload=payload,
@@ -856,6 +858,8 @@ async def test_set_writes_one_word_per_changed_key_and_reads_each_back():
     assert result == {
         "ok": True,
         "written": ["chargeSlot1End", "timedDischargeEnable"],
+        # The live values before the write, for the island's restore (D-4094).
+        "prev": {"chargeSlot1Start": "22:00", "chargeSlot1End": "06:00", "timedDischargeEnable": 0},
         "readBack": {
             "chargeSlot1Start": "22:00",
             "chargeSlot1End": "05:30",
@@ -1183,3 +1187,107 @@ async def test_a_lan_schedule_command_off_its_signature_is_refused(hass, monkeyp
     )
     assert status == 403 and data["error"] == "command_mismatch"
     assert inv.writes == [] and inv.words[57383] == 7 * 256
+
+
+@pytest.mark.asyncio
+async def test_a_failed_set_still_reports_the_prev_of_every_word_it_read():
+    inv = FakeSrne(keep_old=True)
+    result = await _schedule(inv, "set_srne_schedule", {"chargeSlot1End": "05:00"})
+    assert result["ok"] is False and result["prev"] == {"chargeSlot1End": "06:00"}
+    refused = await _schedule(FakeSrne(), "set_srne_schedule", {"chargeSlot1End": "25:00"})
+    assert refused["prev"] == {}
+
+
+@pytest.mark.asyncio
+async def test_a_set_takes_a_deadline_the_add_on_has_no_use_for():
+    # The S3 keeps a restore receipt until the deadline; the add-on's own
+    # island scheduler restores, so it only checks the field's type.
+    ok = await _schedule(
+        FakeSrne(), "set_srne_schedule", {"chargeSlot1End": "05:00"}, deadline=1_800_000_000
+    )
+    assert ok["ok"] is True
+    for bad in ("soon", -1, 1.5, True):
+        result = await _schedule(
+            FakeSrne(), "set_srne_schedule", {"chargeSlot1End": "05:00"}, deadline=bad
+        )
+        assert result["reason"] == "setting_out_of_range"
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_restore_after_a_verified_one_writes_nothing():
+    inv = FakeSrne(words={57383: 7 * 256})
+    restore = {"expected": {"chargeSlot1End": "07:00"}}
+    first = await _schedule(inv, "restore_srne_schedule", {"chargeSlot1End": "06:00"}, **restore)
+    assert first["written"] == ["chargeSlot1End"]
+    second = await _schedule(inv, "restore_srne_schedule", {"chargeSlot1End": "06:00"}, **restore)
+    assert second["ok"] is True and second["written"] == []
+    assert second["superseded"] == ["chargeSlot1End"]
+    assert inv.writes == [(57383, 6 * 256)]
+
+
+def test_the_signed_binding_holds_the_deadline_too():
+    payload = {"identity": IDENTITY, "values": {"chargeSlot1End": "06:00"}, "deadline": 100}
+    bind = srne.schedule_binding_failure
+    assert bind("set_srne_schedule", payload, payload) is None
+    assert bind("set_srne_schedule", {**payload, "deadline": 200}, payload) == "schedule_binding"
+
+
+# ── The window checks (the same rules as the API and the phone) ────────
+
+
+def _words(**clocks) -> dict:
+    """Schedule words by key: every window not set and both switches on, then *clocks*."""
+    words = {k: 0 for k in srne.SCHEDULE_KEYS if k.endswith(("Start", "End"))}
+    words.update(timedChargeEnable=1, timedDischargeEnable=1)
+    for key, value in clocks.items():
+        if isinstance(value, str):
+            h, m = value.split(":")
+            value = int(h) * 256 + int(m)
+        words[key] = value
+    return words
+
+
+_C1 = {"chargeSlot1Start": "23:00", "chargeSlot1End": "06:00"}
+
+
+@pytest.mark.parametrize(
+    "clocks,reason",
+    [
+        ({}, None),
+        # 00:00-00:00 is a window not set; 23:00-06:00 crosses midnight.
+        (_C1, None),
+        ({"chargeSlot1Start": "05:00", "chargeSlot1End": "05:00"}, "window_start_equals_end"),
+        ({**_C1, "chargeSlot2Start": "05:00", "chargeSlot2End": "07:00"}, "window_overlap"),
+        # Touching ends do not overlap.
+        ({**_C1, "chargeSlot2Start": "06:00", "chargeSlot2End": "07:00"}, None),
+        (
+            {**_C1, "dischargeSlot1Start": "03:00", "dischargeSlot1End": "08:00"},
+            "charge_discharge_overlap",
+        ),
+        # A group switched off never acts, so it cannot clash with the other.
+        (
+            {
+                **_C1,
+                "dischargeSlot1Start": "03:00",
+                "dischargeSlot1End": "08:00",
+                "timedDischargeEnable": 0,
+            },
+            None,
+        ),
+    ],
+)
+def test_the_window_checks(clocks, reason):
+    assert srne.schedule_window_refusal(_words(**clocks)) == reason
+
+
+@pytest.mark.parametrize(
+    "values,reason",
+    [
+        (_C1, None),
+        ({"chargeSlot1Start": "23:00"}, "window_incomplete"),
+        ({"dischargeSlot2End": "01:00"}, "window_incomplete"),
+        ({"timedChargeEnable": 1, "chargeSlot1StopSoc": 80}, None),
+    ],
+)
+def test_a_window_is_set_whole(values, reason):
+    assert srne.schedule_incomplete_window(values) == reason

@@ -452,7 +452,7 @@ SET_SCHEDULE_COMMAND = "set_srne_schedule"
 RESTORE_SCHEDULE_COMMAND = "restore_srne_schedule"
 SCHEDULE_COMMANDS = frozenset({SET_SCHEDULE_COMMAND, RESTORE_SCHEDULE_COMMAND})
 SCHEDULE_GROUP = "schedule"
-SCHEDULE_BOUND_FIELDS = ("identity", "values", "expected")
+SCHEDULE_BOUND_FIELDS = ("identity", "values", "expected", "deadline")
 
 
 SCHEDULE_KEYS = frozenset(s.key for s in CATALOGUE.settings if s.group == SCHEDULE_GROUP)
@@ -552,6 +552,11 @@ async def apply_srne_schedule(
         missing = next((s.key for s, _raw in plan if s.key not in expected_raw), None)
         if missing is not None or len(expected_raw) != len(plan):
             return _schedule_refused("setting_out_of_range", missing, restore)
+    # The S3 keeps a restore receipt until ``deadline`` (epoch seconds). This
+    # add-on's own island scheduler restores, so it only checks the type.
+    deadline = payload.get("deadline")
+    if deadline is not None and (type(deadline) is not int or deadline < 0):
+        return _schedule_refused("setting_out_of_range", None, restore)
     identity = payload.get("identity")
     if not valid_identity(identity):
         return _schedule_refused("inverter_unidentified", None, restore)
@@ -593,7 +598,8 @@ async def _schedule_locked(
         if s.write_guard == HIGH_BYTE_ZERO and words[s.address] >> 8 != 0:
             return _schedule_refused("constraint_failed", s.key, restore)
 
-    read_back = {s.key: s.to_display(words[s.address]) for s, _raw in plan}
+    prev = {s.key: s.to_display(words[s.address]) for s, _raw in plan}
+    read_back = dict(prev)
     written: list[str] = []
     superseded: list[str] = []
 
@@ -601,6 +607,10 @@ async def _schedule_locked(
         out: dict[str, Any] = {"ok": ok, "written": list(written)}
         if restore:
             out["superseded"] = list(superseded)
+        else:
+            # The live values before this set: the island scheduler keeps
+            # them for its restore (svitgrid D-4094).
+            out["prev"] = dict(prev)
         out["readBack"] = dict(read_back)
         out["message"] = reason
         if reason is not None:
@@ -638,7 +648,74 @@ def _schedule_refused(reason: str, key: str | None, restore: bool) -> dict[str, 
     out: dict[str, Any] = {"ok": False, "written": []}
     if restore:
         out["superseded"] = []
+    else:
+        out["prev"] = {}
     out.update({"readBack": {}, "message": reason, "reason": reason})
     if key is not None:
         out["failedKey"] = key
     return out
+
+
+# ── The window checks (svitgrid D-4094) ────────────────────────────────
+#
+# The same rules as the API's ``srneScheduleValueRefusal`` and the phone's
+# schedule page. A window whose start and end are both 00:00 is not set and
+# never clashes. Any other window with its start equal to its end is empty.
+# A window whose end is before its start crosses midnight; overlap is judged
+# on the 24-hour circle, and windows that only touch do not overlap. Charge
+# and discharge windows clash only while both switches are on.
+
+_GROUPS = {
+    "charge": ("timedChargeEnable", tuple(f"chargeSlot{n}" for n in (1, 2, 3))),
+    "discharge": ("timedDischargeEnable", tuple(f"dischargeSlot{n}" for n in (1, 2, 3))),
+}
+_DAY_MIN = 24 * 60
+
+
+def schedule_incomplete_window(values: dict[str, Any]) -> str | None:
+    """``window_incomplete`` when *values* names one end of a window only."""
+    for _enable, slots in _GROUPS.values():
+        for slot in slots:
+            if (f"{slot}Start" in values) != (f"{slot}End" in values):
+                return "window_incomplete"
+    return None
+
+
+def _spans(start: int, end: int) -> list[tuple[int, int]]:
+    if end > start:
+        return [(start, end)]
+    return [(start, _DAY_MIN), (0, end)]
+
+
+def _overlap(a: tuple[int, int], b: tuple[int, int]) -> bool:
+    return any(max(s1, s2) < min(e1, e2) for s1, e1 in _spans(*a) for s2, e2 in _spans(*b))
+
+
+def _minutes(raw: int) -> int:
+    return (raw >> 8) * 60 + (raw & 0xFF)
+
+
+def schedule_window_refusal(words: dict[str, int]) -> str | None:
+    """The first window check *words* (raw words by key) fails, or None.
+
+    ``window_start_equals_end``, then ``window_overlap`` inside a group, then
+    ``charge_discharge_overlap``.
+    """
+    windows: dict[str, list[tuple[int, int]]] = {}
+    for group, (_enable, slots) in _GROUPS.items():
+        windows[group] = []
+        for slot in slots:
+            start, end = words[f"{slot}Start"], words[f"{slot}End"]
+            if start == end == 0:
+                continue
+            if start == end:
+                return "window_start_equals_end"
+            windows[group].append((_minutes(start), _minutes(end)))
+    for spans in windows.values():
+        for i, a in enumerate(spans):
+            if any(_overlap(a, b) for b in spans[i + 1 :]):
+                return "window_overlap"
+    both_on = words.get("timedChargeEnable") == 1 and words.get("timedDischargeEnable") == 1
+    if both_on and any(_overlap(a, b) for a in windows["charge"] for b in windows["discharge"]):
+        return "charge_discharge_overlap"
+    return None

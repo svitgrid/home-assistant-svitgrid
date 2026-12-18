@@ -4800,3 +4800,77 @@ async def test_a_native_anenji_advertises_its_soc_range_from_the_last_settings_r
     }
     assert "actionBounds" not in advert["agm"]
     assert "actionBounds" not in advert["unread"]
+
+
+# ── The SRNE schedule action on a true island (svitgrid D-4094) ─────────────
+
+
+async def test_a_native_srne_12k_advertises_the_schedule_action(hass: HomeAssistant):
+    """The add-on writes the SRNE Anenji 12 kW's schedule over its own Solarman
+    or Modbus TCP link, so the island lists the action with host `ha`. Any
+    other SRNE model, or a link the writer has no FC06 on, lists nothing."""
+    await _keystore(hass, _Admin())
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        data={
+            "api_key": "k",
+            "edge_device_id": "ed-1",
+            "cloud_ingest_enabled": False,
+            "inverters": [
+                {
+                    "inverter_id": inverter_id,
+                    "harvest_config": {"model_id": model_id, "protocol": protocol},
+                }
+                for inverter_id, model_id, protocol in (
+                    ("srne", "srne_anenji_12k", "solarman_v5"),
+                    ("srne-tcp", "srne_anenji_12k", "modbus_tcp"),
+                    ("srne-rtu", "srne_anenji_12k", "modbus_rtu"),
+                    ("hf", "srne_hf_3k6", "solarman_v5"),
+                )
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+    _entry_state(hass, entry)
+    advert = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
+    for key in ("srne", "srne-tcp"):
+        assert advert[key]["host"] == "ha"
+        assert advert[key]["writableActions"] == ["srne_schedule"]
+        assert advert[key]["modes"] == []
+    for key in ("srne-rtu", "hf"):
+        assert "writableActions" not in advert[key]
+    assert "srne_schedule" in _VOCAB["actionTypes"]
+
+
+@pytest.mark.parametrize(
+    "version,listed", [("2.207.0", True), ("2.210.1", True), ("2.206.9", False), (None, False)]
+)
+async def test_an_edge_srne_12k_advertises_the_schedule_action_from_s3_2_207_0(
+    hass: HomeAssistant, tmp_path, version, listed
+):
+    """An adopted Edge board writes the schedule from S3 2.207.0, the first
+    release with the SRNE writer; the add-on relays the commands to it."""
+    from custom_components.svitgrid.edge_command_queue import EdgeCommandQueue
+
+    admin = _Admin()
+    await _keystore(hass, admin)
+    entry = _ha_entry(hass, "inv-ha")
+    states = {"EC-1": {"version": version}} if version else {}
+    _entry_state(
+        hass,
+        entry,
+        store=_EdgeStore(box_states=states),
+        queue=EdgeCommandQueue(str(tmp_path / "q.db"), None),
+    )
+    await _adopt(
+        hass,
+        admin,
+        "EC-1",
+        _inv("i-srne", modelId="srne_anenji_12k", transport="solarman_v5", protocolId=None),
+        _inv("i-hsi", modelId="srne_hsi_1500", transport=None, protocolId=None),
+    )
+    advert = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
+    assert advert["i-srne"]["host"] == "edge"
+    assert ("srne_schedule" in advert["i-srne"]["writableActions"]) is listed
+    assert "srne_schedule" not in advert["i-hsi"]["writableActions"]
