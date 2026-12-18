@@ -43,6 +43,9 @@ from ..eybond_at.smg_settings import (
     P1_CONTROLS,
     P1_FIRMWARE,
     P1_RATINGS,
+    P2_CONTROLS,
+    P2_FIRMWARE,
+    P2_WORDS,
     STRICT_A11_SETTINGS,
     WINDOW_BASE,
     WINDOW_FIELDS,
@@ -50,6 +53,7 @@ from ..eybond_at.smg_settings import (
     WINDOW_SETTINGS,
     SmgSetting,
     matches_p1_controls,
+    matches_p2_controls,
     smg_settings_for,
     unevaluatable_constraints_for,
     valid_manual_smg_target,
@@ -165,7 +169,7 @@ async def write_register_verified(
     is worse than reporting uncertainty.
     """
     # Register 303 also belongs to the independent protocol 11 catalogue.
-    optional = OPTIONAL_MANUAL_WORDS.get(address)
+    optional = (P2_WORDS if protocol_number == 2 else OPTIONAL_MANUAL_WORDS).get(address)
     if optional in P1_CONTROLS and protocol_number != 1:
         optional = None
     # Skip a write that would change nothing. Fewer writes to an unproven
@@ -393,7 +397,7 @@ class SmgSettingsExecutor(BaseExecutor):
             for setting in self.settings:
                 if setting in WINDOW_SETTINGS or setting in P1_RATINGS:
                     continue
-                if setting == OPTIONAL_MANUAL_WORDS.get(setting.address):
+                if setting in P2_CONTROLS or setting == OPTIONAL_MANUAL_WORDS.get(setting.address):
                     with suppress(TransactionFailed, TimeoutError):
                         words = await _read_optional_word(self._link, setting, self._timeout_s)
                         if words:
@@ -784,20 +788,22 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         ):
             body["deviceType"] = identity.device_type
             if identity.firmware.strip():
-                # The P1 switches require an exact match, including padding.
+                # The classic switches require an exact match, including padding.
                 body["firmware"] = (
                     identity.firmware
-                    if identity.device_type == 0x3501
+                    if identity.device_type in (0x3501, 0x2300)
                     else identity.firmware.strip()
                 )
 
-    async def _p1_matches(self, session: RegisterLink) -> bool:
+    async def _classic_matches(
+        self, session: RegisterLink, device_type: int, firmware: str
+    ) -> bool:
         device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
         words = await session.read_registers(
             REG_FIRMWARE, FIRMWARE_REGISTERS, timeout_s=self._timeout_s
         )
-        expected = P1_FIRMWARE.encode("ascii") + bytes(1)
-        return device == [0x3501] and words == [
+        expected = firmware.encode("ascii") + bytes(1)
+        return device == [device_type] and words == [
             int.from_bytes(expected[i : i + 2], "big") for i in range(0, len(expected), 2)
         ]
 
@@ -811,7 +817,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             if (
                 protocol != [1]
                 or type(protocol[0]) is not int
-                or not await self._p1_matches(session)
+                or not await self._classic_matches(session, 0x3501, P1_FIRMWARE)
             ):
                 return None
             pair = await _read_p1_ratings(session, self._timeout_s)
@@ -972,12 +978,20 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             nominal_pack_voltage=self._nominal_pack_voltage,
             timeout_s=self._timeout_s,
         )
+        if matches_p2_controls(current):
+            if (
+                command_name == "set_inverter_setting"
+                and MANUAL_SMG_BY_KEY.get(key) in P2_CONTROLS
+                and not await self._classic_matches(session, 0x2300, P2_FIRMWARE)
+            ):
+                return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
+            inner.settings.extend(P2_CONTROLS)
         if matches_p1_controls(current):
             if command_name == "set_inverter_setting" and MANUAL_SMG_BY_KEY.get(key) in P1_CONTROLS:
                 setting = MANUAL_SMG_BY_KEY[key]
                 if setting in P1_RATINGS:
                     return await self._write_p1_rating(session, setting, payload["value"])
-                if not await self._p1_matches(session):
+                if not await self._classic_matches(session, 0x3501, P1_FIRMWARE):
                     return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
             inner.settings.extend(P1_CONTROLS)
         result = await inner.dispatch(command_name, payload)

@@ -352,6 +352,7 @@ async def test_op2_relay_refuses_invalid_command_before_enqueue(tmp_path, change
         ("overloadBypassA11", "2.198.99"),
         ("dryContactModeA11", "2.198.99"),
         ("autoMainsOutputA11", "2.198.99"),
+        ("powerSavingP2", "2.203.99"),
         ("acInputRangeP1", "2.201.99"),
         ("outputVoltageP1", "2.203.99"),
         ("outputFrequencyP1", "2.203.99"),
@@ -431,6 +432,12 @@ async def test_protection_relay_requires_matching_snapshot(tmp_path, change):
     [
         (320, "outputVoltageP1", 240.0, 2200),
         (321, "outputFrequencyP1", 60, 5000),
+        (302, "acInputRangeP2", 2, 0),
+        (303, "buzzerModeP2", 3, 0),
+        (307, "powerSavingP2", 1, 0),
+        (308, "overloadRestartP2", 1, 0),
+        (309, "overTempRestartP2", 1, 0),
+        (310, "overloadBypassP2", 1, 0),
         (302, "acInputRangeP1", 2, 0),
         (303, "buzzerModeP1", 3, 0),
         (338, "autoMainsOutputP1", 1, 0),
@@ -449,7 +456,7 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
         async def get_edge_box_state(self, device_id):
             return {
                 "version": "2.204.0"
-                if address in (320, 321)
+                if address in (320, 321) or key.endswith("P2")
                 else "2.202.0"
                 if address in (302, 303, 338)
                 else "2.201.0"
@@ -460,6 +467,8 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
     identity = {"protocolNumber": 4, "deviceType": 0x8401, "firmware": "unit"}
     if address < 400:
         identity = {"protocolNumber": 1, "deviceType": 0x3501, "firmware": "3501_A6250322v1"}
+    if key.endswith("P2"):
+        identity = {"protocolNumber": 2, "deviceType": 0x2300, "firmware": "2300_B0250426p1"}
     body = dict(identity)
 
     async def settings_for(_):
