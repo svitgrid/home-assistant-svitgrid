@@ -1287,9 +1287,15 @@ async def test_secondary_window_rejects_changed_sibling_after_write():
         ("outputFrequencyP1", 321, 60, 6000, 55, 320),
     ],
 )
-async def test_p1_rating_checks_standby_last_and_verifies_the_pair(
-    key, address, value, raw, invalid, other
+@pytest.mark.parametrize(
+    "protocol,device,firmware", [(1, 0x3501, "3501_A6250322v1"), (2, 0x2300, "2300_B0250426p1")]
+)
+async def test_classic_rating_checks_standby_last_and_verifies_the_pair(
+    key, address, value, raw, invalid, other, protocol, device, firmware
 ):
+    key = key.replace("P1", f"P{protocol}")
+    fw = firmware.encode() + bytes(1)
+
     class RatingLink(FakeLink):
         disturb = False
         drop_ack = False
@@ -1310,15 +1316,15 @@ async def test_p1_rating_checks_standby_last_and_verifies_the_pair(
             return value
 
     registers = {
-        184: 1,
-        171: 0x3501,
+        184: protocol,
+        171: device,
         201: 1,
         320: 2200,
         321: 5000,
-        **dict(enumerate([13109, 12337, 24385, 13874, 13616, 13106, 12918, 12544], 626)),
+        **dict(enumerate([int.from_bytes(fw[i : i + 2], "big") for i in range(0, 16, 2)], 626)),
     }
     link = RatingLink(registers)
-    link.identity = DeviceIdentity(1, 0x3501, "unit", "3501_A6250322v1")
+    link.identity = DeviceIdentity(protocol, device, "unit", firmware)
     ex = EybondSmgSettingsExecutor(
         hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
     )
@@ -1328,9 +1334,9 @@ async def test_p1_rating_checks_standby_last_and_verifies_the_pair(
             "set_inverter_setting",
             dict(
                 inverterId="inv",
-                protocolNumber=1,
-                deviceType=0x3501,
-                firmware="3501_A6250322v1",
+                protocolNumber=protocol,
+                deviceType=device,
+                firmware=firmware,
                 setting=key,
                 value=value,
             )
@@ -1338,7 +1344,10 @@ async def test_p1_rating_checks_standby_last_and_verifies_the_pair(
         )
 
     settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
-    assert settings["outputVoltageP1"] == 220 and settings["outputFrequencyP1"] == 50
+    assert (
+        settings[f"outputVoltageP{protocol}"] == 220
+        and settings[f"outputFrequencyP{protocol}"] == 50
+    )
     for bad in [invalid, raw, 1.5, True, str(value), None]:
         assert not (await send(value=bad))["ok"]
     for change in [
@@ -1377,3 +1386,74 @@ async def test_p1_rating_checks_standby_last_and_verifies_the_pair(
 
 def test_p1_ratings_are_independent_of_the_battery_pack():
     assert not any(s.is_measured_pack_setpoint for s in P1_RATINGS)
+
+
+async def test_p1_bulk_verifies_user_mode_time_and_readback():
+    class BulkLink(FakeLink):
+        last_read = None
+        disturb = False
+
+        async def read_registers(self, address, count, timeout_s=5.0):
+            self.last_read = (address, count)
+            return await super().read_registers(address, count, timeout_s)
+
+        async def write_register(self, address, value, timeout_s=5.0):
+            assert self.last_read == (322, 1)
+            await super().write_register(address, value, timeout_s)
+            if self.disturb:
+                self.registers[322] = 1
+            return value
+
+    link = BulkLink(
+        {
+            184: 1,
+            171: 0x3501,
+            322: 2,
+            330: 0,
+            **dict(enumerate([13109, 12337, 24385, 13874, 13616, 13106, 12918, 12544], 626)),
+        }
+    )
+    link.identity = DeviceIdentity(1, 0x3501, "unit", "3501_A6250322v1")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+
+    async def send(value):
+        return await ex.dispatch(
+            "set_inverter_setting",
+            dict(
+                inverterId="inv",
+                protocolNumber=1,
+                deviceType=0x3501,
+                firmware="3501_A6250322v1",
+                setting="bulkTimeP1",
+                value=value,
+            ),
+        )
+
+    for value in [True, 1, 4, 6, 899, 901, 5.1]:
+        assert not (await send(value))["ok"]
+    for reg, bad in [(322, 1), (322, 6), (322, None), (330, 6), (330, 65535), (626, 0)]:
+        old = link.registers[reg]
+        link.registers[reg] = bad
+        assert not (await send(5))["ok"]
+        link.registers[reg] = old
+    assert not link.writes
+    result = await ex.dispatch("read_inverter_settings", {})
+    assert result["batteryTypeRaw"] == 2 and result["settings"]["bulkTimeP1"] == 0
+    for value in [5.0, 900, 0]:
+        assert (await send(value))["readBack"] == value
+    link.disturb = True
+    assert not (await send(10))["ok"]
+    assert link.writes == [(330, 5), (330, 900), (330, 0), (330, 10)]
+
+
+async def test_p1_bulk_fallback_requires_user_not_standby():
+    from custom_components.svitgrid.eybond_at.smg_settings import P1_BULK
+
+    link = FakeLink({322: 2, 330: 0})
+    executor = SmgSettingsExecutor(link=link, protocol_number=1, nominal_pack_voltage=24)
+    executor.settings.append(P1_BULK)
+    refusal = await executor.apply("bulkTimeP1", 5)
+    assert not refusal.ok and "USER" in refusal.message
+    assert not link.writes

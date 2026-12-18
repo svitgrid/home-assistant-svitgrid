@@ -730,6 +730,9 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("overloadBypassA11", 684),
             ("dryContactModeA11", 689),
             ("autoMainsOutputA11", 690),
+            ("outputVoltageP2", 320),
+            ("outputFrequencyP2", 321),
+            ("bulkTimeP1", 330),
             ("outputVoltageP1", 320),
             ("outputFrequencyP1", 321),
             ("acInputRangeP1", 302),
@@ -772,9 +775,17 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
     p2 = setting.endswith("P2")
     if protocol in (1, 2, 11) and not (p1 or p2):
         address = {"backlight": 305, "autoReturn": 306}[setting]
-    value = {302: 2, 303: 3, 320: 240.0, 321: 60, 606: 230, 607: 60, 608: 100, 639: 900}.get(
-        address, 1
-    )
+    value = {
+        302: 2,
+        303: 3,
+        330: 5,
+        320: 240.0,
+        321: 60,
+        606: 230,
+        607: 60,
+        608: 100,
+        639: 900,
+    }.get(address, 1)
     raw = {320: 2400, 321: 6000, 606: 2300, 607: 6000}.get(address, value)
     # The approval adapter sends whole display values as doubles.
     if address == 602 and protocol == 4:
@@ -786,6 +797,7 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
             **(
                 {
                     171: 0x3501,
+                    322: 2,
                     201: 1,
                     320: 2200,
                     321: 5000,
@@ -796,6 +808,9 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
                 if p1
                 else {
                     171: 0x2300,
+                    201: 1,
+                    320: 2200,
+                    321: 5000,
                     **dict(
                         enumerate([12851, 12336, 24386, 12338, 13616, 13362, 13936, 12544], 626)
                     ),

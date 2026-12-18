@@ -70,7 +70,7 @@ class SmgSetting:
         """A DC setpoint whose bounds were measured on the pack itself."""
         return (
             self.address != 606
-            and self.key != "outputVoltageP1"
+            and self.key not in ("outputVoltageP1", "outputVoltageP2")
             and self.unit == "V"
             and self.risk is SmgRisk.PROTECTIVE
             and not self.bounds_derived
@@ -100,11 +100,13 @@ class SmgSetting:
         return round(display / self.scale)
 
     def contains(self, raw: int) -> bool:
+        if self.key == "bulkTimeP1":
+            return type(raw) is int and 0 <= raw <= 900 and raw % 5 == 0
         if self.address in (603, 604, 634, 635):
             return type(raw) is int and 0 <= raw <= 2359 and raw % 100 < 60
-        if self.address == 606 or self.key == "outputVoltageP1":
+        if self.address == 606 or self.key in ("outputVoltageP1", "outputVoltageP2"):
             return raw in (2200, 2300, 2400)
-        if self.address == 607 or self.key == "outputFrequencyP1":
+        if self.address == 607 or self.key in ("outputFrequencyP1", "outputFrequencyP2"):
             return raw in (5000, 6000)
         return self.raw_min <= raw <= self.raw_max
 
@@ -424,7 +426,9 @@ P1_RATINGS = (
     SmgSetting("outputVoltageP1", 320, 0.1, "V", 1, 2200, 2400, SmgRisk.PROTECTIVE),
     SmgSetting("outputFrequencyP1", 321, 0.01, "Hz", 2, 5000, 6000, SmgRisk.PROTECTIVE),
 )
-P1_CONTROLS = (*P1_SWITCHES, *P1_MODES, *P1_RATINGS)
+P1_BULK = SmgSetting("bulkTimeP1", 330, 1, "min", 0, 0, 900, SmgRisk.PROTECTIVE)
+P1_USER = SmgSetting("batteryTypeRaw", 322, 1, "", 0, 2, 2)
+P1_CONTROLS = (*P1_SWITCHES, *P1_MODES, *P1_RATINGS, P1_BULK)
 P1_FIRMWARE = "3501_A6250322v1"
 
 
@@ -440,7 +444,13 @@ def matches_p1_controls(identity: dict) -> bool:
 
 # GM6200 protocol 2 uses some P1 addresses but has a separate catalogue.
 P2_FIRMWARE = "2300_B0250426p1"
+P2_RATINGS = (
+    SmgSetting("outputVoltageP2", 320, 0.1, "V", 1, 2200, 2400, SmgRisk.PROTECTIVE),
+    SmgSetting("outputFrequencyP2", 321, 0.01, "Hz", 2, 5000, 6000, SmgRisk.PROTECTIVE),
+)
+CLASSIC_RATINGS = (*P1_RATINGS, *P2_RATINGS)
 P2_CONTROLS = (
+    *P2_RATINGS,
     SmgSetting("acInputRangeP2", 302, 1, "", 0, 0, 2, SmgRisk.PROTECTIVE),
     SmgSetting("buzzerModeP2", 303, 1, "", 0, 0, 3),
     SmgSetting("powerSavingP2", 307, 1, "", 0, 0, 1),
