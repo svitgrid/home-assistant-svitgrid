@@ -68,7 +68,12 @@ class SmgSetting:
     @property
     def is_measured_pack_setpoint(self) -> bool:
         """A DC setpoint whose bounds were measured on the pack itself."""
-        return self.unit == "V" and self.risk is SmgRisk.PROTECTIVE and not self.bounds_derived
+        return (
+            self.address != 606
+            and self.unit == "V"
+            and self.risk is SmgRisk.PROTECTIVE
+            and not self.bounds_derived
+        )
 
     def fits_double_pack(self, raw: int | None) -> bool:
         """Whether `raw` is a setpoint of a pack with twice this one's voltage."""
@@ -94,7 +99,20 @@ class SmgSetting:
         return round(display / self.scale)
 
     def contains(self, raw: int) -> bool:
+        if self.address == 606:
+            return raw in (2200, 2300, 2400)
+        if self.address == 607:
+            return raw in (5000, 6000)
         return self.raw_min <= raw <= self.raw_max
+
+    def accepts_manual_value(self, value: object) -> bool:
+        """Only whole display values from the menu, never rounded raw input."""
+        return (
+            type(value) in (int, float)
+            and value
+            in range(int(self.to_display(self.raw_min)), int(self.to_display(self.raw_max)) + 1)
+            and self.contains(self.to_raw(value))
+        )
 
 
 # Settings whose meaning and bounds do not depend on pack voltage: currents in
@@ -337,8 +355,24 @@ OP2_SETTINGS = (
 # These words are independent of the 609–611 block and of each other.
 _OVERLOAD = SmgSetting("op2OverloadWarningA11", 608, 1, "%", 0, 10, 100, SmgRisk.PROTECTIVE)
 _INPUT = SmgSetting("acInputRangeA11", 677, 1, "", 0, 0, 2, SmgRisk.PROTECTIVE)
-OPTIONAL_A11_WORDS = {s.address: s for s in (_OVERLOAD, _INPUT)}
-MANUAL_A11_BY_KEY = {s.key: s for s in (*OP2_SETTINGS, _OVERLOAD, _INPUT)}
+# Com A11 defines these five independent switches on protocols 3 through 6.
+# Register 690 controls mains output with the power button off.
+PROTECTION_A11_SETTINGS = (
+    SmgSetting("overloadRestartA11", 682, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("overTempRestartA11", 683, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("overloadBypassA11", 684, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("dryContactModeA11", 689, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("autoMainsOutputA11", 690, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+)
+OUTPUT_AND_TIME_A11 = (
+    SmgSetting("outputVoltageA11", 606, 0.1, "V", 1, 2200, 2400, SmgRisk.PROTECTIVE),
+    SmgSetting("outputFrequencyA11", 607, 0.01, "Hz", 2, 5000, 6000, SmgRisk.PROTECTIVE),
+    SmgSetting("bulkTimeA11", 639, 1, "min", 0, 0, 900, SmgRisk.PROTECTIVE),
+)
+STRICT_A11_SETTINGS = (*OUTPUT_AND_TIME_A11, *PROTECTION_A11_SETTINGS)
+_SHARED_A11 = (_INPUT, *STRICT_A11_SETTINGS)
+OPTIONAL_A11_WORDS = {s.address: s for s in (_OVERLOAD, *_SHARED_A11)}
+MANUAL_A11_BY_KEY = {s.key: s for s in (*OP2_SETTINGS, *OPTIONAL_A11_WORDS.values())}
 
 
 def is_manual_a11_write(command: str, payload: dict) -> bool:
@@ -354,11 +388,10 @@ def valid_manual_a11_target(payload: dict) -> bool:
     setting = MANUAL_A11_BY_KEY[payload["setting"]]
     return (
         type(number) is int
-        and number in ((3, 4, 5, 6) if setting is _INPUT else (4, 6))
+        and number in ((3, 4, 5, 6) if setting in _SHARED_A11 else (4, 6))
         and type(device) is int
         and 0 < device < 65535
-        and type(value) in (int, float)
-        and value in range(setting.raw_min, setting.raw_max + 1)
+        and setting.accepts_manual_value(value)
     )
 
 
@@ -382,7 +415,7 @@ def smg_settings_for(*, protocol_number: int, nominal_pack_voltage: int) -> list
     if protocol_number in (3, 4, 5, 6):
         return [
             *((_OVERLOAD, *OP2_SETTINGS) if protocol_number in (4, 6) else ()),
-            _INPUT,
+            *_SHARED_A11,
             SmgSetting("buzzerModeA11", 678, 1, "", 0, 0, 3),
             SmgSetting("backlight", 679, 1, "", 0, 0, 1),
             SmgSetting("autoReturn", 680, 1, "", 0, 0, 1),

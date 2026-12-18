@@ -362,6 +362,20 @@ def _snapshot_from_settings_body(box: EdgeBoxEntry, body) -> tuple[dict | None, 
         brand_body, error = onboarding_body("smg", brand_body)
         if error is not None:
             return None, error
+        # Keep the identity from this authenticated sweep alongside its blocks.
+        # Older boxes can still supply readable settings without a device type.
+        device_type = body.get("deviceType")
+        if type(device_type) is int and 0 < device_type < 65535:
+            brand_body["deviceType"] = device_type
+            firmware = body.get("firmware")
+            if (
+                isinstance(firmware, str)
+                and 1 <= len(firmware) <= 32
+                and firmware.isascii()
+                and firmware.isprintable()
+                and firmware.strip()
+            ):
+                brand_body["firmware"] = firmware.strip()
     return {
         "inverter_id": inverter_id,
         "model_id": model_id,

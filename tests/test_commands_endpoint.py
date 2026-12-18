@@ -718,12 +718,21 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("powerSavingA11", 681),
             ("op2OverloadWarningA11", 608),
             ("acInputRangeA11", 677),
+            ("overloadRestartA11", 682),
+            ("overTempRestartA11", 683),
+            ("overloadBypassA11", 684),
+            ("dryContactModeA11", 689),
+            ("autoMainsOutputA11", 690),
+            ("outputVoltageA11", 606),
+            ("outputFrequencyA11", 607),
+            ("bulkTimeA11", 639),
             ("op2OutputA11", 609),
             ("op2OnHourA11", 610),
             ("op2OffHourA11", 611),
         )
         if address not in (608, 609, 610, 611) or protocol in (4, 6)
-        if address not in (677, 678, 681) or protocol in (3, 4, 5, 6)
+        if address not in (606, 607, 639, 677, 678, 681, 682, 683, 684, 689, 690)
+        or protocol in (3, 4, 5, 6)
     ],
 )
 async def test_signed_display_reaches_eybond_once(hass, protocol, setting, address):
@@ -737,7 +746,8 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
 
     if protocol in (1, 2, 11):
         address = {"backlight": 305, "autoReturn": 306}[setting]
-    value = 100 if address == 608 else 1
+    value = {606: 230, 607: 60, 608: 100, 639: 900}.get(address, 1)
+    raw = {606: 2300, 607: 6000}.get(address, value)
     inverter = FakeAnenji(
         {
             **CAPTURED_REGISTERS,
@@ -745,7 +755,7 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
             609: 0,
             610: 0,
             611: 0,
-            address: 10 if address == 608 else 0,
+            address: {606: 2200, 607: 5000, 608: 10}.get(address, 0),
         }
     )
     hub = await connected_link(inverter)
@@ -764,8 +774,10 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
             "value": value,
             "nominalPackVoltage": 48,
         }
-        if setting.startswith("op2") or address == 677:
+        if setting.startswith("op2") or address in (606, 607, 639, 677, 682, 683, 684, 689, 690):
             payload.update(protocolNumber=protocol, deviceType=0x7803)
+        if address in (606, 607, 639, 682, 683, 684, 689, 690):
+            payload["firmware"] = "7803_A6260126v1"
         body = _make_signed_body(
             private_key,
             "admin-key-1",
@@ -785,7 +797,7 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
                 assert reply["result"]["ok"] and reply["result"]["readBack"] == value
             else:
                 assert reply["deduped"]
-        assert inverter.writes == [(address, value)]
+        assert inverter.writes == [(address, raw)]
     finally:
         await inverter.close()
         await hub.stop()
@@ -801,6 +813,11 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         "powerSavingA11",
         "op2OverloadWarningA11",
         "acInputRangeA11",
+        "overloadRestartA11",
+        "overTempRestartA11",
+        "overloadBypassA11",
+        "dryContactModeA11",
+        "autoMainsOutputA11",
         "op2OutputA11",
         "op2OnHourA11",
         "op2OffHourA11",
@@ -835,13 +852,34 @@ async def test_signed_display_command_survives_the_edge_relay(hass, tmp_path, se
     class Store:
         async def get_edge_box_state(self, device_id):
             assert device_id == board
+            if setting in (
+                "overloadRestartA11",
+                "overTempRestartA11",
+                "overloadBypassA11",
+                "dryContactModeA11",
+                "autoMainsOutputA11",
+            ):
+                return {"version": "2.199.0"}
             if setting in ("acInputRangeA11", "op2OverloadWarningA11"):
                 return {"version": "2.197.0"}
             return {"version": "2.196.0" if setting.startswith("op2") else "2.195.0"}
 
+    async def settings_for(inverter_id):
+        assert inverter_id == INVERTER_ID
+        return {
+            "kind": "smg",
+            "body": {"protocolNumber": 4, "deviceType": 0x8401, "firmware": "bench"},
+        }
+
     store = Store()
     executor = EdgeBoxExecutor(
-        queue, board, INVERTER_ID, ack_timeout_s=5, store=store, inverter=box.inverters[INVERTER_ID]
+        queue,
+        board,
+        INVERTER_ID,
+        ack_timeout_s=5,
+        store=store,
+        inverter=box.inverters[INVERTER_ID],
+        settings_for=settings_for,
     )
     _install_executor(hass, INVERTER_ID, executor)
     hass.data[DOMAIN]["keystore"] = keystore

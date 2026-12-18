@@ -1398,7 +1398,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # direct-harvest inverter with a settings read plan (Deye family,
         # LuxPower SNA, MUST and Solis hybrids over solarman_v5/modbus_tcp;
         # SMG II through the EyBond hub, which it finds in hass.data). Only
-        # the Deye read is POSTed, hash-gated + 30-min heartbeat.
+        # Deye and identified native EyBond reads can upload on change or heartbeat.
         # Relay/preset-only entries are a no-op tick (settings_sync_tick's
         # eligibility filter skips them) — spawned unconditionally so a later
         # set_read_source switch to native picks it up without a reload. Every

@@ -471,7 +471,6 @@ class SvitgridApiClient:
         be rejected forever): the caller backs this inverter off instead of
         retrying every cycle, rather than looping on a request that can
         never succeed (the A2 permanent-403-loop gap)."""
-        url = f"{self._base}/api/v1/edge-devices/sync-settings"
         body = {
             "inverterId": inverter_id,
             "modelId": model_id,
@@ -480,6 +479,19 @@ class SvitgridApiClient:
         }
         if battery_mode_register is not None:
             body["batteryModeRegister"] = battery_mode_register
+        return await self._post_settings(api_key, body)
+
+    async def sync_smg_settings(
+        self, *, api_key: str, inverter_id: str, model_id: str, body: dict
+    ) -> bool:
+        """Send a native EyBond sweep with the same disjoint blocks as Edge."""
+        return await self._post_settings(
+            api_key, {**body, "inverterId": inverter_id, "modelId": model_id}
+        )
+
+    async def _post_settings(self, api_key: str, body: dict) -> bool:
+        url = f"{self._base}/api/v1/edge-devices/sync-settings"
+        inverter_id = body["inverterId"]
         try:
             async with self._session.post(url, headers={"x-api-key": api_key}, json=body) as resp:
                 if 200 <= resp.status < 300:

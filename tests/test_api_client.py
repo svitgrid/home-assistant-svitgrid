@@ -534,6 +534,33 @@ class TestSyncSettings:
     settings_sync must back off this inverter) from 5xx/transport
     (transient — retry next cycle, unchanged)."""
 
+    @pytest.mark.parametrize("status", [200, 403, 503])
+    async def test_smg_sync_posts_identity_and_disjoint_blocks(self, status):
+        session, _ = _mock_session_with_response(status, {})
+        client = SvitgridApiClient(session, api_base="https://api.example")
+        body = {
+            "protocolNumber": 4,
+            "deviceType": 0x8401,
+            "firmware": "bench",
+            "blocks": [
+                {"startRegister": 600, "registers": [0, 1]},
+                {"startRegister": 677, "registers": [1, 0]},
+            ],
+        }
+        request = client.sync_smg_settings(
+            api_key="key", inverter_id="inv-smg", model_id="anenji_anj_11kw", body=body
+        )
+        if status == 403:
+            with pytest.raises(SettingsSyncRejected):
+                await request
+        else:
+            assert await request is (status == 200)
+        session.post.assert_called_once_with(
+            "https://api.example/api/v1/edge-devices/sync-settings",
+            headers={"x-api-key": "key"},
+            json={"inverterId": "inv-smg", "modelId": "anenji_anj_11kw", **body},
+        )
+
     async def test_2xx_returns_true(self):
         session, _ = _mock_session_with_response(200, {})
         client = SvitgridApiClient(session, api_base="https://api.example")
