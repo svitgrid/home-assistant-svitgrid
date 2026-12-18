@@ -37,14 +37,17 @@ from ..eybond_at.identity import (
 from ..eybond_at.register_map import MAX_BLOCK_GAP, MAX_BLOCK_REGISTERS
 from ..eybond_at.session import TransactionFailed, WriteRefused
 from ..eybond_at.smg_settings import (
+    CLASSIC_RATINGS,
     MANUAL_SMG_BY_KEY,
     OP2_SETTINGS,
     OPTIONAL_MANUAL_WORDS,
+    P1_BULK,
     P1_CONTROLS,
     P1_FIRMWARE,
     P1_RATINGS,
     P2_CONTROLS,
     P2_FIRMWARE,
+    P2_RATINGS,
     P2_WORDS,
     STRICT_A11_SETTINGS,
     WINDOW_BASE,
@@ -120,11 +123,13 @@ async def _read_op2(link: RegisterLink, timeout_s: float) -> dict[int, int]:
     return result
 
 
-async def _read_p1_ratings(link: RegisterLink, timeout_s: float) -> list[int] | None:
+async def _read_classic_ratings(
+    link: RegisterLink, timeout_s: float, protocol: int
+) -> list[int] | None:
+    pair = P2_RATINGS if protocol == 2 else P1_RATINGS
     words = await link.read_registers(320, 2, timeout_s=timeout_s)
     if len(words) != 2 or not all(
-        type(word) is int and field.contains(word)
-        for field, word in zip(P1_RATINGS, words, strict=True)
+        type(word) is int and field.contains(word) for field, word in zip(pair, words, strict=True)
     ):
         return None
     return words
@@ -395,16 +400,18 @@ class SmgSettingsExecutor(BaseExecutor):
         values: dict[int, int] = {}
         if include_display:
             for setting in self.settings:
-                if setting in WINDOW_SETTINGS or setting in P1_RATINGS:
+                if setting in WINDOW_SETTINGS or setting in CLASSIC_RATINGS:
                     continue
                 if setting in P2_CONTROLS or setting == OPTIONAL_MANUAL_WORDS.get(setting.address):
                     with suppress(TransactionFailed, TimeoutError):
                         words = await _read_optional_word(self._link, setting, self._timeout_s)
                         if words:
                             values[setting.address] = words[0]
-        if include_display and P1_RATINGS[0] in self.settings:
+        if include_display and any(r in self.settings for r in CLASSIC_RATINGS):
             with suppress(TransactionFailed, TimeoutError):
-                ratings = await _read_p1_ratings(self._link, self._timeout_s)
+                ratings = await _read_classic_ratings(
+                    self._link, self._timeout_s, self.protocol_number
+                )
                 if ratings:
                     values.update(enumerate(ratings, 320))
         if include_display and self.protocol_number in (3, 4, 5, 6):
@@ -469,13 +476,15 @@ class SmgSettingsExecutor(BaseExecutor):
         approved.
         """
         setting = self._by_key(key)
-        if setting in P1_RATINGS:
+        if setting in CLASSIC_RATINGS or setting == P1_BULK:
             return VerifiedWrite(
                 ok=False,
                 skipped=False,
                 written=0,
                 read_back=None,
-                message="A live standby check is required",
+                message="A live USER battery check is required"
+                if setting == P1_BULK
+                else "A live standby check is required",
             )
         if setting in WINDOW_SETTINGS:
             return VerifiedWrite(
@@ -807,36 +816,51 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             int.from_bytes(expected[i : i + 2], "big") for i in range(0, len(expected), 2)
         ]
 
-    async def _write_p1_rating(
+    async def _write_classic_group(
         self, session: RegisterLink, setting: SmgSetting, value: float
     ) -> dict:
-        """Check live standby immediately before the write and verify both ratings."""
+        """Read the live prerequisite last and verify the whole group after writing."""
+        bulk = setting == P1_BULK
+        protocol, device, firmware = (
+            (2, 0x2300, P2_FIRMWARE) if setting in P2_RATINGS else (1, 0x3501, P1_FIRMWARE)
+        )
 
-        async def read_pair():
-            protocol = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
+        async def read_group():
+            words = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
             if (
-                protocol != [1]
-                or type(protocol[0]) is not int
-                or not await self._classic_matches(session, 0x3501, P1_FIRMWARE)
+                words != [protocol]
+                or type(words[0]) is not int
+                or not await self._classic_matches(session, device, firmware)
             ):
                 return None
-            pair = await _read_p1_ratings(session, self._timeout_s)
-            return pair if self._hub.session_for(self._inverter_serial) is session else None
+            if bulk:
+                group = await _read_optional_word(session, setting, self._timeout_s)
+            else:
+                group = await _read_classic_ratings(session, self._timeout_s, protocol)
+            return group if self._hub.session_for(self._inverter_serial) is session else None
+
+        async def ready():
+            address, required = (322, 2) if bulk else (201, 1)
+            words = await session.read_registers(address, 1, timeout_s=self._timeout_s)
+            return (
+                words == [required]
+                and type(words[0]) is int
+                and self._hub.session_for(self._inverter_serial) is session
+            )
 
         async with self._group_lock:
-            before = await read_pair()
+            before = await read_group()
             if not before:
-                return {"ok": False, "readBack": None, "message": "Unconfirmed P1 output ratings"}
+                return {"ok": False, "readBack": None, "message": "Unconfirmed inverter settings"}
             raw = setting.to_raw(value)
             target = before.copy()
-            target[setting.address - 320] = raw
-            state = await session.read_registers(201, 1, timeout_s=self._timeout_s)
-            if (
-                state != [1]
-                or type(state[0]) is not int
-                or self._hub.session_for(self._inverter_serial) is not session
-            ):
-                return {"ok": False, "readBack": None, "message": "Standby required"}
+            target[0 if bulk else setting.address - 320] = raw
+            if not await ready():
+                return {
+                    "ok": False,
+                    "readBack": None,
+                    "message": "USER battery required" if bulk else "Standby required",
+                }
             if before != target:
                 try:
                     await session.write_register(setting.address, raw, timeout_s=self._timeout_s)
@@ -850,11 +874,11 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                 except (TransactionFailed, TimeoutError):
                     # A missing reply is inconclusive. Never resend the write.
                     pass
-                if await read_pair() != target:
+                if await read_group() != target or (bulk and not await ready()):
                     return {
                         "ok": False,
                         "readBack": None,
-                        "message": "Unconfirmed P1 output change",
+                        "message": "Unconfirmed setting change",
                     }
             return {"ok": True, "readBack": setting.to_display(raw)}
 
@@ -979,6 +1003,10 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             timeout_s=self._timeout_s,
         )
         if matches_p2_controls(current):
+            if command_name == "set_inverter_setting" and MANUAL_SMG_BY_KEY.get(key) in P2_RATINGS:
+                return await self._write_classic_group(
+                    session, MANUAL_SMG_BY_KEY[key], payload["value"]
+                )
             if (
                 command_name == "set_inverter_setting"
                 and MANUAL_SMG_BY_KEY.get(key) in P2_CONTROLS
@@ -989,8 +1017,8 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         if matches_p1_controls(current):
             if command_name == "set_inverter_setting" and MANUAL_SMG_BY_KEY.get(key) in P1_CONTROLS:
                 setting = MANUAL_SMG_BY_KEY[key]
-                if setting in P1_RATINGS:
-                    return await self._write_p1_rating(session, setting, payload["value"])
+                if setting in CLASSIC_RATINGS or setting == P1_BULK:
+                    return await self._write_classic_group(session, setting, payload["value"])
                 if not await self._classic_matches(session, 0x3501, P1_FIRMWARE):
                     return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
             inner.settings.extend(P1_CONTROLS)
@@ -1010,6 +1038,13 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             except Exception:  # noqa: BLE001 — the catalogue answer stands on its own
                 body = None
             self._add_session_identity(session, result)
+            if matches_p1_controls(current):
+                with suppress(TransactionFailed, TimeoutError):
+                    battery = await session.read_registers(322, 1, timeout_s=self._timeout_s)
+                    if len(battery) == 1 and type(battery[0]) is int and 0 <= battery[0] <= 8:
+                        result["batteryTypeRaw"] = battery[0]
+                if result.get("batteryTypeRaw") != 2:
+                    result["settings"].pop(P1_BULK.key, None)
             if body is not None:
                 result["blocks"] = body["blocks"]
         return result

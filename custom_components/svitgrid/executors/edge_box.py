@@ -16,10 +16,13 @@ from ..eybond_at.smg_settings import (
     MANUAL_SMG_BY_KEY,
     OPTIONAL_MANUAL_WORDS,
     OUTPUT_AND_TIME_A11,
+    P1_BULK,
     P1_CONTROLS,
     P1_MODES,
     P1_RATINGS,
+    P1_USER,
     P2_CONTROLS,
+    P2_RATINGS,
     STRICT_A11_SETTINGS,
     WINDOW_BASE,
     WINDOW_FIELDS,
@@ -178,6 +181,8 @@ class EdgeBoxExecutor(BaseExecutor):
             require_readback = window is not None or classic or manual in OUTPUT_AND_TIME_A11
             if window is not None:
                 minimum = (2, 203, 0)
+            elif manual == P1_BULK or manual in P2_RATINGS:
+                minimum = (2, 205, 0)
             elif manual in P1_RATINGS or manual in P2_CONTROLS:
                 minimum = SMG_CLASSIC_204_MIN_S3
             elif manual in P1_MODES:
@@ -266,8 +271,11 @@ class EdgeBoxExecutor(BaseExecutor):
                         if window is not None
                         else {}
                     )
-                    if manual in P1_RATINGS:
-                        required = {rating.address: rating for rating in P1_RATINGS}
+                    if manual == P1_BULK:
+                        required = {322: P1_USER, 330: P1_BULK}
+                    elif manual in P1_RATINGS or manual in P2_RATINGS:
+                        pair = P1_RATINGS if manual in P1_RATINGS else P2_RATINGS
+                        required = {rating.address: rating for rating in pair}
                     elif window is not None:
                         required = {field.address: field for field in WINDOW_GROUPS[window]}
                     else:

@@ -352,6 +352,8 @@ async def test_op2_relay_refuses_invalid_command_before_enqueue(tmp_path, change
         ("overloadBypassA11", "2.198.99"),
         ("dryContactModeA11", "2.198.99"),
         ("autoMainsOutputA11", "2.198.99"),
+        ("outputVoltageP2", "2.204.99"),
+        ("bulkTimeP1", "2.204.99"),
         ("powerSavingP2", "2.203.99"),
         ("acInputRangeP1", "2.201.99"),
         ("outputVoltageP1", "2.203.99"),
@@ -430,6 +432,9 @@ async def test_protection_relay_requires_matching_snapshot(tmp_path, change):
 @pytest.mark.parametrize(
     "address,key,value,raw",
     [
+        (330, "bulkTimeP1", 10, 0),
+        (320, "outputVoltageP2", 240.0, 2200),
+        (321, "outputFrequencyP2", 60, 5000),
         (320, "outputVoltageP1", 240.0, 2200),
         (321, "outputFrequencyP1", 60, 5000),
         (302, "acInputRangeP2", 2, 0),
@@ -455,7 +460,9 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
     class Store:
         async def get_edge_box_state(self, device_id):
             return {
-                "version": "2.204.0"
+                "version": "2.205.0"
+                if address == 330 or key in ("outputVoltageP2", "outputFrequencyP2")
+                else "2.204.0"
                 if address in (320, 321) or key.endswith("P2")
                 else "2.202.0"
                 if address in (302, 303, 338)
@@ -499,6 +506,7 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
         320: (313, 31),
         321: (313, 31),
         338: (313, 31),
+        330: (313, 31),
     }.get(address, (305, 6) if address < 400 else (600, 10) if address < 630 else (630, 27))
     words = [0] * count
     for bad in (None, 65535, True):
@@ -508,6 +516,10 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
         with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
             await send()
     words[address - start] = raw
+    if address == 330:
+        with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+            await send()
+        words[322 - start] = 2
     if address in (320, 321):
         with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
             await send()
