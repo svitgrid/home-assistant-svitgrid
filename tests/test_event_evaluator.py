@@ -1533,3 +1533,107 @@ def test_reading_value_renews_smg_and_srne_priority_only_on_fresh_measurement():
                 assert d.commands[0][0] == "apply_priority_profile"
             else:
                 assert d.commands == []
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# An Anenji's catalogue actions on an inverter this integration reads (D-3873)
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+def _smg_event(*actions: dict) -> dict:
+    return {
+        "id": "e-smg",
+        "inverterId": "inv-1",
+        "mode": "custom",
+        "schedule": _in_window_schedule(),
+        "config": {"customActions": list(actions), "customConditions": []},
+    }
+
+
+_SMG_ACTIONS = (
+    {"type": "battery_charge_current", "currentA": 40},
+    {"type": "grid_charge_current", "currentA": 20},
+    {"type": "smg_soc_thresholds", "backToGridSoc": 25, "backToBatterySoc": 40},
+)
+
+
+def _pending() -> dict:
+    return {"status": "pending_condition", "conditionMetSince": _ago(5)}
+
+
+def test_an_anenji_rule_sends_its_values_not_the_deye_cap():
+    result = evaluate_event(
+        _smg_event(*_SMG_ACTIONS), {}, _pending(), _NOW, TZ, model_id="anenji_anj_4200"
+    )
+    assert result.action == "activate"
+    assert result.commands == [
+        ("set_battery_charge_current", {"batteryChargeCurrentA": 40}),
+        ("set_grid_charge_current", {"currentA": 20}),
+        ("set_smg_soc_thresholds", {"backToGridSoc": 25, "backToBatterySoc": 40}),
+    ]
+
+
+def test_an_anenji_rule_restores_the_owner_values_with_its_own():
+    event = {**_smg_event(*_SMG_ACTIONS), "schedule": _out_window_schedule()}
+    state = _active(
+        previousSmgBatteryChargeCurrentA=60,
+        previousSmgGridChargeCurrentA=30,
+        previousSmgBackToGridSoc=20,
+        previousSmgBackToBatterySoc=30,
+    )
+    result = evaluate_event(event, {}, state, _NOW, TZ, model_id="anenji_anj_4200")
+    assert result.action == "deactivate"
+    assert result.commands == [
+        (
+            "restore_battery_charge_current",
+            {"batteryChargeCurrentA": 60, "expectedBatteryChargeCurrentA": 40},
+        ),
+        ("restore_grid_charge_current", {"currentA": 30, "expectedCurrentA": 20}),
+        (
+            "restore_smg_soc_thresholds",
+            {
+                "backToGridSoc": 20,
+                "backToBatterySoc": 30,
+                "expectedBackToGridSoc": 25,
+                "expectedBackToBatterySoc": 40,
+            },
+        ),
+    ]
+    assert "previousSmgBackToGridSoc" not in result.new_state
+
+
+def test_an_anenji_restore_with_no_owner_value_is_reported():
+    event = {**_smg_event(_SMG_ACTIONS[1]), "schedule": _out_window_schedule()}
+    result = evaluate_event(event, {}, _active(), _NOW, TZ, model_id="anenji_anj_4200")
+    assert result.commands == []
+    assert result.new_state["lastCommandError"]["command"] == "restore_grid_charge_current"
+
+
+def test_a_deye_battery_charge_current_keeps_its_cap_path():
+    result = evaluate_event(
+        _smg_event(_SMG_ACTIONS[0]), {}, _pending(), _NOW, TZ, model_id="deye_sg04lp3"
+    )
+    assert result.commands[0][0] == "set_battery_charge_current"
+    assert "revertAtMs" in result.commands[0][1]
+
+
+def test_the_scheduler_keeps_an_anenji_ack_prior_once():
+    from custom_components.svitgrid.harvest.event_scheduler_loop import capture_priors
+
+    state: dict = {}
+    capture_priors(
+        state,
+        [
+            ("set_battery_charge_current", {"prevSmgBatteryChargeCurrentA": 60.0}),
+            ("set_grid_charge_current", {"prevSmgGridChargeCurrentA": 32.5}),
+            ("set_smg_soc_thresholds", {"prevSmgBackToGridSoc": 20, "prevSmgBackToBatterySoc": 30}),
+        ],
+    )
+    assert state == {
+        "previousSmgBatteryChargeCurrentA": 60.0,
+        "previousSmgGridChargeCurrentA": 32.5,
+        "previousSmgBackToGridSoc": 20,
+        "previousSmgBackToBatterySoc": 30,
+    }
+    capture_priors(state, [("set_grid_charge_current", {"prevSmgGridChargeCurrentA": 20})])
+    assert state["previousSmgGridChargeCurrentA"] == 32.5

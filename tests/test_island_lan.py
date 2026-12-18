@@ -4571,3 +4571,51 @@ async def test_reading_value_adverts_are_fresh_and_per_inverter(hass):
     for key in ("old", "missing"):
         assert "conditionTypes" not in advert[key]
         assert "readingConditions" not in advert[key]
+
+
+async def test_a_native_anenji_on_protocol_11_advertises_its_catalogue_actions(
+    hass: HomeAssistant,
+):
+    """svitgrid D-3873: an Anenji this integration reads over its own
+    collector lists the three catalogue actions it writes, once the unit
+    reports protocol 11; any other map lists nothing, as before."""
+    from types import SimpleNamespace
+
+    await _keystore(hass, _Admin())
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        data={
+            "api_key": "k",
+            "edge_device_id": "ed-1",
+            "cloud_ingest_enabled": False,
+            "inverters": [
+                {
+                    "inverter_id": f"inv-{protocol}",
+                    "harvest_config": {
+                        "model_id": "anenji_anj_4200",
+                        "inverter_serial": f"s-{protocol}",
+                    },
+                }
+                for protocol in (11, 4)
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+
+    class _Hub:
+        def session_for(self, serial):
+            protocol = int(serial.split("-")[1])
+            return SimpleNamespace(identity=SimpleNamespace(protocol_number=protocol))
+
+    state = _entry_state(hass, entry)
+    state["eybond_hub"] = _Hub()
+    advert = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
+    assert advert["inv-11"]["writableActions"] == [
+        "battery_charge_current",
+        "grid_charge_current",
+        "smg_soc_thresholds",
+    ]
+    assert advert["inv-11"]["modes"] == []
+    assert set(advert["inv-11"]["writableActions"]) <= set(_VOCAB["actionTypes"])
+    assert "writableActions" not in advert["inv-4"]

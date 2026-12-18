@@ -429,6 +429,13 @@ def _word(lo: int, hi: int):
     return parse
 
 
+def _amps(value):
+    """A charge current in amps, 0-160 A in 0.1 A steps, else None."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return round(float(value), 1) if 0 <= value <= 160 else None
+
+
 # (ACK key, execution-state key, parse): the prior values an activation keeps
 # for its restore. WriteExecutor names each ``prev<Field>`` after the payload
 # field it wrote, so a key means the same register whichever command reported
@@ -446,6 +453,11 @@ _PRIOR_CAPTURES = (
     ("prevEnergyPattern", "previousEnergyPattern", _word(0, 1)),
     # Max A Charge: the host's held prior, 0-350 A, where 0 is legal.
     ("prevBatteryChargeCurrentA", "previousBatteryChargeCurrentA", _word(0, 350)),
+    # An Anenji's catalogue writes (svitgrid D-3873, executors/smg_rule_write.py).
+    ("prevSmgBatteryChargeCurrentA", "previousSmgBatteryChargeCurrentA", _amps),
+    ("prevSmgGridChargeCurrentA", "previousSmgGridChargeCurrentA", _amps),
+    ("prevSmgBackToGridSoc", "previousSmgBackToGridSoc", _word(0, 100)),
+    ("prevSmgBackToBatterySoc", "previousSmgBackToBatterySoc", _word(0, 100)),
 )
 
 

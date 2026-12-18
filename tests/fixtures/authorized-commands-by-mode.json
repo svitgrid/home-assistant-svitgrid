@@ -59,6 +59,7 @@
     "priority_profile": ["apply_priority_profile", "restore_priority_profile"],
     "pi30_thresholds": ["set_pi30_thresholds", "restore_pi30_thresholds"],
     "must_thresholds": ["set_must_thresholds", "restore_must_thresholds"],
+    "smg_soc_thresholds": ["set_smg_soc_thresholds", "restore_smg_soc_thresholds"],
     "p17_thresholds": ["set_p17_hold", "restore_p17_hold"],
     "ev_charger": []
   },

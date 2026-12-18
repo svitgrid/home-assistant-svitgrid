@@ -1870,3 +1870,126 @@ async def test_battery_rows_never_reach_another_pack_or_device():
         )
     )["ok"]
     assert link.writes == [(344, 12)]
+
+
+# ── An Anenji's rule writes (svitgrid D-3873, executors/smg_rule_write.py) ──
+
+
+def _rule_executor(overrides: dict[int, int] | None = None):
+    session = FakeLink({**_collector_registers(), 322: 8, **(overrides or {})})
+    session.identity = DeviceIdentity(11, 0x7804, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv-1"
+    )
+    return ex, session
+
+
+_RULE_ID = {"inverterId": "inv-1", "protocolNumber": 11, "deviceType": 0x7804}
+
+
+async def test_a_rule_current_is_written_read_back_and_its_prior_reported():
+    ex, session = _rule_executor()
+    ack = await ex.dispatch(
+        "set_battery_charge_current",
+        {**_RULE_ID, "setting": "maxChargeCurrent", "batteryChargeCurrentA": 40},
+    )
+    assert session.registers[332] == 400
+    assert ack["settings"] == {"maxChargeCurrent": 40}
+    assert ack["prev"] == {"maxChargeCurrent": 60}
+    assert ack["prevSmgBatteryChargeCurrentA"] == 60
+
+
+@pytest.mark.parametrize(
+    ("command", "payload", "reason"),
+    [
+        (
+            "set_battery_charge_current",
+            {**_RULE_ID, "setting": "socBackToUtility", "batteryChargeCurrentA": 20},
+            "setting_not_allowed",
+        ),
+        (
+            "set_battery_charge_current",
+            {"inverterId": "inv-1", "setting": "maxChargeCurrent", "batteryChargeCurrentA": 20},
+            "identity_required",
+        ),
+        (
+            "set_grid_charge_current",
+            {**_RULE_ID, "deviceType": 0x3700, "setting": "maxMainsChargeCurrent", "currentA": 20},
+            "identity_mismatch",
+        ),
+        (
+            "set_grid_charge_current",
+            {**_RULE_ID, "inverterId": "inv-2", "setting": "maxMainsChargeCurrent", "currentA": 20},
+            "identity_mismatch",
+        ),
+        (
+            "set_smg_soc_thresholds",
+            {
+                **_RULE_ID,
+                "backToGridSetting": "socBackToUtility",
+                "backToBatterySetting": "socBackToBattery",
+                "backToGridSoc": 40,
+                "backToBatterySoc": 30,
+            },
+            "back_to_grid_not_below_back_to_battery",
+        ),
+    ],
+)
+async def test_a_rule_write_outside_its_action_or_unit_writes_nothing(command, payload, reason):
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, session = _rule_executor()
+    with pytest.raises(SmgRuleRefused, match=reason):
+        await ex.dispatch(command, payload)
+    assert session.writes == []
+
+
+async def test_a_restore_after_a_manual_change_is_superseded():
+    ex, session = _rule_executor({332: 550})
+    ack = await ex.dispatch(
+        "restore_battery_charge_current",
+        {
+            **_RULE_ID,
+            "setting": "maxChargeCurrent",
+            "batteryChargeCurrentA": 60,
+            "expectedBatteryChargeCurrentA": 40,
+        },
+    )
+    assert ack["skipped"] == "superseded"
+    assert session.writes == []
+
+
+async def test_the_soc_pair_is_written_in_a_safe_order():
+    ex, session = _rule_executor()
+    soc = {
+        **_RULE_ID,
+        "backToGridSetting": "socBackToUtility",
+        "backToBatterySetting": "socBackToBattery",
+    }
+    await ex.dispatch(
+        "set_smg_soc_thresholds", {**soc, "backToGridSoc": 50, "backToBatterySoc": 60}
+    )
+    assert [a for a, _ in session.writes] == [342, 341]
+    session.writes.clear()
+    await ex.dispatch(
+        "set_smg_soc_thresholds", {**soc, "backToGridSoc": 16, "backToBatterySoc": 25}
+    )
+    assert [a for a, _ in session.writes] == [341, 342]
+
+
+async def test_the_soc_pair_needs_a_lib_battery():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, session = _rule_executor({322: 2})
+    with pytest.raises(SmgRuleRefused, match="battery_not_bms"):
+        await ex.dispatch("set_smg_soc_thresholds", {"backToGridSoc": 25, "backToBatterySoc": 40})
+    assert session.writes == []
+
+
+async def test_the_island_names_values_only_and_the_live_catalogue_picks_the_key():
+    ex, session = _rule_executor()
+    ack = await ex.dispatch("set_grid_charge_current", {"currentA": 20})
+    assert session.registers[333] == 200
+    assert ack["prevSmgGridChargeCurrentA"] == 30
+    ack = await ex.dispatch("restore_grid_charge_current", {"currentA": 30})
+    assert session.registers[333] == 300

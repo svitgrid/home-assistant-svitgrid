@@ -72,6 +72,12 @@ from ..eybond_at.smg_settings import (
 )
 from ..settings_read_plan import SMG_SYNC_SPANS, blocks_body
 from .base import BaseExecutor
+from .smg_rule_write import (
+    SMG_RULE_COMMANDS,
+    SmgRuleRefused,
+    parse_smg_rule_request,
+    run_smg_rule_write,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -790,6 +796,11 @@ async def read_smg_sync_body(
     return {"protocolNumber": protocol_number, "blocks": blocks_body(arrived, words)}
 
 
+# Register 322 on protocol 11 and its Lib (BMS) value.
+SMG_BATTERY_TYPE_REGISTER = 322
+SMG_BATTERY_LIB = 8
+
+
 class NoCollectorConnected(Exception):
     """No live CollectorSession for this inverter's serial right now."""
 
@@ -1050,6 +1061,43 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     return {"ok": False, "readBack": None, "message": "Unconfirmed schedule change"}
             return {"ok": True, "readBack": word}
 
+    async def _rule_write(
+        self, session: RegisterLink, current: dict, command_name: str, payload: dict
+    ) -> dict[str, Any]:
+        """An Anenji rule write (svitgrid D-3873, ``smg_rule_write.py``).
+
+        A cloud payload names this inverter and the unit the session reports
+        now; a restore never lands on a replaced unit. The island scheduler
+        names neither: it runs beside the unit.
+        """
+        request = parse_smg_rule_request(command_name, payload)
+        if "inverterId" in payload and (
+            not self._inverter_id or payload["inverterId"] != self._inverter_id
+        ):
+            raise SmgRuleRefused("identity_mismatch")
+        if request.keys is not None:
+            if "deviceType" not in current:
+                raise SmgRuleRefused("identity_unknown")
+            for field in ("protocolNumber", "deviceType", "firmware"):
+                if field in payload and payload[field] != current.get(field):
+                    raise SmgRuleRefused("identity_mismatch")
+        if command_name.endswith("_smg_soc_thresholds") and current["protocolNumber"] == 11:
+            # The unit switches on these only with a Lib (BMS) battery type;
+            # on any other type they do nothing (the cloud's battery_not_bms).
+            battery_type = await session.read_registers(
+                SMG_BATTERY_TYPE_REGISTER, 1, timeout_s=self._timeout_s
+            )
+            if battery_type != [SMG_BATTERY_LIB]:
+                raise SmgRuleRefused("battery_not_bms")
+        inner = SmgSettingsExecutor(
+            link=session,
+            protocol_number=current["protocolNumber"],
+            nominal_pack_voltage=self._nominal_pack_voltage,
+            timeout_s=self._timeout_s,
+        )
+        async with self._group_lock:
+            return await run_smg_rule_write(inner, request)
+
     async def read_sync_body(self) -> dict | None:
         """The settings snapshot body from the collector connected right now.
 
@@ -1082,6 +1130,8 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         protocol_number = protocol_words[0] if protocol_words else 0
         current: dict[str, Any] = {"protocolNumber": protocol_number}
         self._add_session_identity(session, current)
+        if command_name in SMG_RULE_COMMANDS:
+            return await self._rule_write(session, current, command_name, payload)
         if command_name == "set_inverter_setting":
             key = payload.get("setting")
             if not isinstance(key, str):

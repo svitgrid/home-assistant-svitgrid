@@ -1489,6 +1489,13 @@ def evaluate_event(
             command = _unsupported_command(event, exec_state, kind, inverter.get("modelId"))
             if command is not None:
                 return _unsupported(event, exec_state, command, now_utc)
+    if (
+        decision is None
+        and inverter is None
+        and _cloud_skip_reason(event) is None
+        and _runs_on_smg_rules(event, model_id)
+    ):
+        decision = _evaluate_smg_rules(event, reading, exec_state, now_utc, tz)
     if decision is None:
         decision = _evaluate_event(
             event, reading, exec_state, now_utc, tz, others, model_id, socket_control, maintenance
@@ -2540,6 +2547,8 @@ def _eval_custom(
     now_utc: datetime,
     others=(),
     model_id: str | None = None,
+    *,
+    smg_rules: bool = False,
 ) -> EvaluatorDecision:
     """Evaluate custom event local conditions (battery_soc, pv_power, load_power, grid).
 
@@ -2556,6 +2565,9 @@ def _eval_custom(
     sustain_minutes = float(config.get("sustainMinutes") or 0)
 
     now_ms = _now_ms(now_utc)
+    # An Anenji's battery charge current is a catalogue write
+    # (_evaluate_smg_rules), not Deye's Max A Charge cap.
+    cap = _has_charge_cap(event) and not smg_rules
 
     # An event with nothing to do is dropped, as the API drops it. A rule
     # whose only setting is the notification has something to do.
@@ -2568,7 +2580,7 @@ def _eval_custom(
     # Max A Charge is written only on the 19 LV models whose register was
     # measured; the API's capability gate is that same set. A model the
     # island does not know is refused, never capped to 0 A.
-    if _has_charge_cap(event) and model_id not in BATTERY_CHARGE_CURRENT_CAPABLE_MODELS:
+    if cap and model_id not in BATTERY_CHARGE_CURRENT_CAPABLE_MODELS:
         return _refuse_charge_cap(event, reading, exec_state, new_state, now_utc, others, model_id)
 
     signals = _custom_signals(reading)
@@ -2586,7 +2598,7 @@ def _eval_custom(
     # owner's order says (the API's evaluateCustom). An active cap releases
     # through its normal restore; one that would activate waits, and
     # activates on the first evaluation after the charge ends.
-    if _has_charge_cap(event):
+    if cap:
         if _charge_intent_active(others, event.get("inverterId"), event.get("id")):
             if exec_state.get("status") == "active":
                 commands, missing = _restore_plan(event, exec_state, reading, others)
@@ -2623,7 +2635,7 @@ def _eval_custom(
         new_state["lastActivatedAt"] = now_utc.isoformat()
         new_state["conditionLostSince"] = None
         commands = _activation_commands(event, exec_state)
-        if _has_charge_cap(event):
+        if cap:
             commands = _with_charge_cap_set(commands, event, reading, model_id, now_ms, new_state)
         return EvaluatorDecision(action="activate", commands=commands, new_state=new_state)
 
@@ -2643,7 +2655,7 @@ def _eval_custom(
         and not exec_state.get("conditionLostSince")
     ):
         new_state["conditionLostSince"] = now_utc.isoformat()
-    if exec_state.get("status") == "active" and _has_charge_cap(event):
+    if exec_state.get("status") == "active" and cap:
         renewal = _charge_cap_renewal(event, reading, exec_state, model_id, now_ms, new_state)
         if renewal is not None:
             return renewal
@@ -3169,5 +3181,137 @@ def _evaluate_thresholds(
     decision.new_state[CUSTOM_SNAPSHOT_KEY] = snapshot
     if decision.new_state.get("skipReason") in _NO_PRIOR_SKIPS:
         decision.new_state.pop("skipReason")
+    decision.commands = commands
+    return decision
+
+
+# ─────────────── An Anenji's catalogue writes (svitgrid D-3873) ──────────────
+
+# The Anenji models on an EyBond collector (the API's COLLECTOR_MODEL_IDS).
+SMG_RULE_MODELS = frozenset(
+    {"anenji_anj_4200", "anenji_anj_5kw", "anenji_anj_6200", "anenji_anj_11kw"}
+)
+
+# The register map whose catalogue has the rule registers (332, 333, 341, 342).
+SMG_RULE_PROTOCOL = 11
+
+
+@dataclass(frozen=True)
+class _SmgRule:
+    """One Anenji catalogue action: its two commands, the action's fields and
+    the payload's names for them, the payload's names for the values the rule
+    wrote (a restore carries them), and the execution-state keys of the
+    owner's values the activation's ack reported."""
+
+    activate: str
+    restore: str
+    fields: tuple[str, ...]
+    values: tuple[str, ...]
+    expected: tuple[str, ...]
+    priors: tuple[str, ...]
+
+
+_SMG_RULES = {
+    "battery_charge_current": _SmgRule(
+        activate="set_battery_charge_current",
+        restore="restore_battery_charge_current",
+        fields=("currentA",),
+        values=("batteryChargeCurrentA",),
+        expected=("expectedBatteryChargeCurrentA",),
+        priors=("previousSmgBatteryChargeCurrentA",),
+    ),
+    "grid_charge_current": _SmgRule(
+        activate="set_grid_charge_current",
+        restore="restore_grid_charge_current",
+        fields=("currentA",),
+        values=("currentA",),
+        expected=("expectedCurrentA",),
+        priors=("previousSmgGridChargeCurrentA",),
+    ),
+    "smg_soc_thresholds": _SmgRule(
+        activate="set_smg_soc_thresholds",
+        restore="restore_smg_soc_thresholds",
+        fields=("backToGridSoc", "backToBatterySoc"),
+        values=("backToGridSoc", "backToBatterySoc"),
+        expected=("expectedBackToGridSoc", "expectedBackToBatterySoc"),
+        priors=("previousSmgBackToGridSoc", "previousSmgBackToBatterySoc"),
+    ),
+}
+
+# The actions, in the app's order (the advert's writableActions).
+SMG_RULE_ACTIONS = tuple(_SMG_RULES)
+
+# Every execution-state key an Anenji rule holds the owner's values in.
+SMG_PRIOR_KEYS = tuple(k for rule in _SMG_RULES.values() for k in rule.priors)
+
+
+def _runs_on_smg_rules(event: dict, model_id: str | None) -> bool:
+    """A custom event on an Anenji this integration reads itself, whose
+    inverter actions are all catalogue actions."""
+    if event.get("mode") != "custom" or model_id not in SMG_RULE_MODELS:
+        return False
+    actions = _priority_actions(event)
+    return bool(actions) and all(
+        isinstance(a, dict) and a.get("type") in _SMG_RULES for a in actions
+    )
+
+
+def _smg_restore(event: dict, exec_state: dict, new_state: dict, now_utc: datetime):
+    """Write back the owner's values the activation read. The restore names
+    the rule's own values, so the executor skips it when the owner changed
+    the setting meanwhile. A value never read is reported, not made up."""
+    commands, missing = [], []
+    for action in _priority_actions(event):
+        rule = _SMG_RULES[action["type"]]
+        prior = [exec_state.get(k) for k in rule.priors]
+        if any(p is None for p in prior):
+            missing.append(rule.restore)
+            continue
+        payload = dict(zip(rule.values, prior, strict=True))
+        wrote = [action.get(f) for f in rule.fields]
+        if all(isinstance(w, int | float) and not isinstance(w, bool) for w in wrote):
+            payload.update(zip(rule.expected, wrote, strict=True))
+        commands.append((rule.restore, payload))
+    for key in SMG_PRIOR_KEYS:
+        new_state.pop(key, None)
+    new_state["status"] = "idle"
+    new_state["conditionLostSince"] = None
+    _report_missing(event, new_state, missing, now_utc)
+    return EvaluatorDecision(action="deactivate", commands=commands, new_state=new_state)
+
+
+def _evaluate_smg_rules(
+    event: dict, reading: dict, exec_state: dict, now_utc: datetime, tz: str
+) -> EvaluatorDecision:
+    """An Anenji catalogue rule (the cloud's activateCustom for D-3873).
+
+    The activation sends the rule's values only: the executor beside the
+    unit picks the catalogue key its protocol has and reports the owner's
+    values (``prevSmg*``), which the scheduler keeps for the restore.
+    """
+    new_state = copy.deepcopy(exec_state)
+    if not is_event_in_window(event.get("schedule") or {}, now_utc, tz):
+        if exec_state.get("status") == "active":
+            return _smg_restore(event, exec_state, new_state, now_utc)
+        if new_state.get("status") == "pending_condition":
+            new_state["status"] = "idle"
+            new_state.pop("conditionMetSince", None)
+        return EvaluatorDecision(action="hold", commands=[], new_state=new_state)
+
+    decision = _eval_custom(event, reading, exec_state, new_state, now_utc, smg_rules=True)
+    if decision.action == "deactivate":
+        return _smg_restore(event, exec_state, copy.deepcopy(exec_state), now_utc)
+    if decision.action != "activate":
+        return decision
+    commands = []
+    for action in _priority_actions(event):
+        rule = _SMG_RULES[action["type"]]
+        values = [action.get(f) for f in rule.fields]
+        if not all(isinstance(v, int | float) and not isinstance(v, bool) for v in values):
+            _LOGGER.warning("Custom action %s is missing a field; skipped", action)
+            return EvaluatorDecision(
+                action="hold", commands=[], new_state=copy.deepcopy(exec_state)
+            )
+        commands.append((rule.activate, dict(zip(rule.values, values, strict=True))))
     decision.commands = commands
     return decision

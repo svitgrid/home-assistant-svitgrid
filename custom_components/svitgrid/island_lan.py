@@ -81,7 +81,13 @@ from .edge_api import _entry_state as _edge_poll_state
 from .entry_reload import update_entry_skipping_listener_reload
 from .file_log import LOG_SUBDIR
 from .harvest.brand_commands import is_smg_priority_inverter, island_writes
-from .harvest.event_evaluator import fresh_inverter_reading, plausible_inverter_temperature
+from .harvest.event_evaluator import (
+    SMG_RULE_ACTIONS,
+    SMG_RULE_MODELS,
+    SMG_RULE_PROTOCOL,
+    fresh_inverter_reading,
+    plausible_inverter_temperature,
+)
 from .harvest.reading_metrics import reading_metrics, valid_metric_condition
 from .harvest_config_apply import apply_read_source_change, probe_modbus_reachable
 from .inverter_entry import harvest_config_from_api
@@ -734,6 +740,7 @@ def _inverter_adverts(hass, boxes: list[EdgeBoxEntry]) -> dict[str, dict]:
     """
     adverts: dict[str, dict] = {}
     for entry in _entries(hass):
+        state = (hass.data.get(DOMAIN) or {}).get(entry.entry_id) or {}
         for inverter in entry.data.get("inverters") or []:
             inverter_id = inverter.get("inverter_id") if isinstance(inverter, dict) else None
             if isinstance(inverter_id, str) and inverter_id:
@@ -741,12 +748,28 @@ def _inverter_adverts(hass, boxes: list[EdgeBoxEntry]) -> dict[str, dict]:
                     "host": "ha",
                     # The app's read-source switch reads it on a true island.
                     "readSource": "native" if inverter.get("harvest_config") else "relay",
+                    **_native_smg_writes(state.get("eybond_hub"), inverter),
                 }
     for box in boxes:
         for inverter_id in box.inverter_ids:
             adopted = box.inverters.get(inverter_id) or {}
             adverts[inverter_id] = {"host": "edge", **island_writes(adopted)}
     return adverts
+
+
+def _native_smg_writes(hub, inverter: dict) -> dict:
+    """The writes of an Anenji this integration reads over its own collector
+    (svitgrid D-3873): its three catalogue actions, once the connected unit
+    reports protocol 11, the one map whose catalogue has their registers.
+    Nothing otherwise, so the app keeps its rule for the inverter."""
+    config = inverter.get("harvest_config") or {}
+    if not isinstance(config, dict) or config.get("model_id") not in SMG_RULE_MODELS or hub is None:
+        return {}
+    session = hub.session_for(config.get("inverter_serial"))
+    identity = getattr(session, "identity", None)
+    if getattr(identity, "protocol_number", None) != SMG_RULE_PROTOCOL:
+        return {}
+    return {"writableActions": list(SMG_RULE_ACTIONS), "modes": []}
 
 
 # The Zigbee conditions an edge island evaluates from its boxes' devices
