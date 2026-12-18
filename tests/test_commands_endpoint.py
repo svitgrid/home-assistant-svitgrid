@@ -734,6 +734,12 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("outputFrequencyP1", 321),
             ("acInputRangeP1", 302),
             ("buzzerModeP1", 303),
+            ("acInputRangeP2", 302),
+            ("buzzerModeP2", 303),
+            ("powerSavingP2", 307),
+            ("overloadRestartP2", 308),
+            ("overTempRestartP2", 309),
+            ("overloadBypassP2", 310),
             ("autoMainsOutputP1", 338),
             ("overloadRestartP1", 308),
             ("overTempRestartP1", 309),
@@ -746,7 +752,8 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("op2OnHourA11", 610),
             ("op2OffHourA11", 611),
         )
-        if address not in (302, 303, 308, 309, 310, 320, 321, 338) or protocol == 1
+        if not key.endswith("P1") or protocol == 1
+        if not key.endswith("P2") or protocol == 2
         if address not in (608, 609, 610, 611) or protocol in (4, 6)
         if address not in (602, 606, 607, 639, 677, 678, 681, 682, 683, 684, 689, 690)
         or protocol in (3, 4, 5, 6)
@@ -761,8 +768,9 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         wait_for,
     )
 
-    p1 = address in (302, 303, 308, 309, 310, 320, 321, 338)
-    if protocol in (1, 2, 11) and not p1:
+    p1 = setting.endswith("P1")
+    p2 = setting.endswith("P2")
+    if protocol in (1, 2, 11) and not (p1 or p2):
         address = {"backlight": 305, "autoReturn": 306}[setting]
     value = {302: 2, 303: 3, 320: 240.0, 321: 60, 606: 230, 607: 60, 608: 100, 639: 900}.get(
         address, 1
@@ -786,6 +794,13 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
                     ),
                 }
                 if p1
+                else {
+                    171: 0x2300,
+                    **dict(
+                        enumerate([12851, 12336, 24386, 12338, 13616, 13362, 13936, 12544], 626)
+                    ),
+                }
+                if p2
                 else {}
             ),
             603: 830,
@@ -825,6 +840,8 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
                 expectedStart=830,
                 expectedEnd=1715,
             )
+        if p2:
+            payload.update(protocolNumber=2, deviceType=0x2300, firmware="2300_B0250426p1")
         if p1:
             payload.update(protocolNumber=1, deviceType=0x3501, firmware="3501_A6250322v1")
         body = _make_signed_body(

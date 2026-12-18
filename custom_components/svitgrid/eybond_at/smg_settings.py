@@ -438,8 +438,33 @@ def matches_p1_controls(identity: dict) -> bool:
     )
 
 
+# GM6200 protocol 2 uses some P1 addresses but has a separate catalogue.
+P2_FIRMWARE = "2300_B0250426p1"
+P2_CONTROLS = (
+    SmgSetting("acInputRangeP2", 302, 1, "", 0, 0, 2, SmgRisk.PROTECTIVE),
+    SmgSetting("buzzerModeP2", 303, 1, "", 0, 0, 3),
+    SmgSetting("powerSavingP2", 307, 1, "", 0, 0, 1),
+    SmgSetting("overloadRestartP2", 308, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("overTempRestartP2", 309, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+    SmgSetting("overloadBypassP2", 310, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+)
+P2_WORDS = {s.address: s for s in P2_CONTROLS}
+
+
+def matches_p2_controls(identity: dict) -> bool:
+    return (
+        type(identity.get("protocolNumber")) is int
+        and identity["protocolNumber"] == 2
+        and type(identity.get("deviceType")) is int
+        and identity["deviceType"] == 0x2300
+        and identity.get("firmware") == P2_FIRMWARE
+    )
+
+
 OPTIONAL_MANUAL_WORDS = {s.address: s for s in (_OVERLOAD, *_SHARED_A11, *P1_CONTROLS)}
-MANUAL_SMG_BY_KEY = {s.key: s for s in (*OP2_SETTINGS, *OPTIONAL_MANUAL_WORDS.values())}
+MANUAL_SMG_BY_KEY = {
+    s.key: s for s in (*OP2_SETTINGS, *OPTIONAL_MANUAL_WORDS.values(), *P2_CONTROLS)
+}
 
 
 def is_manual_smg_write(command: str, payload: dict) -> bool:
@@ -453,6 +478,8 @@ def valid_manual_smg_target(payload: dict) -> bool:
     device = payload.get("deviceType")
     value = payload.get("value")
     setting = MANUAL_SMG_BY_KEY[payload["setting"]]
+    if setting in P2_CONTROLS:
+        return matches_p2_controls(payload) and setting.accepts_manual_value(value)
     if setting in P1_CONTROLS:
         return matches_p1_controls(payload) and setting.accepts_manual_value(value)
     return (

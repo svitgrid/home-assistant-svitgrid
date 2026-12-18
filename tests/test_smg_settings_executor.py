@@ -1133,6 +1133,72 @@ async def test_p1_control_requires_observed_identity_and_preimage(key, address, 
     assert link.writes == [(address, value) for value in range(maximum + 1)]
 
 
+@pytest.mark.parametrize(
+    "key,address,maximum",
+    [
+        ("acInputRangeP2", 302, 2),
+        ("buzzerModeP2", 303, 3),
+        ("powerSavingP2", 307, 1),
+        ("overloadRestartP2", 308, 1),
+        ("overTempRestartP2", 309, 1),
+        ("overloadBypassP2", 310, 1),
+    ],
+)
+async def test_p2_control_requires_observed_identity_and_preimage(key, address, maximum):
+    link = FakeLink(
+        {
+            184: 2,
+            address: 1,
+            171: 0x2300,
+            **dict(enumerate([12851, 12336, 24386, 12338, 13616, 13362, 13936, 12544], 626)),
+        }
+    )
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+    payload = {
+        "inverterId": "inv",
+        "setting": key,
+        "value": 0,
+        "protocolNumber": 2,
+        "deviceType": 0x2300,
+        "firmware": "2300_B0250426p1",
+    }
+
+    async def send(**change):
+        return await ex.dispatch("set_inverter_setting", payload | change)
+
+    for number, device, fw in [
+        (11, 0x2300, payload["firmware"]),
+        (2, 0x2300, ""),
+        (2, 0x2300, "2300_B0250426p2"),
+        (2, 0x2300, "2300_B0250426p1 "),
+        (2, 0x2301, payload["firmware"]),
+    ]:
+        link.registers[184] = number
+        link.identity = DeviceIdentity(number, device, "unit", fw)
+        assert key not in (await ex.dispatch("read_inverter_settings", {}))["settings"]
+        assert not (await send())["ok"]
+        assert not (await send(protocolNumber=number, deviceType=device, firmware=fw))["ok"]
+    link.identity = DeviceIdentity(2, 0x2300, "unit", payload["firmware"])
+    for bad in [None, False, maximum + 1, 65535]:
+        link.registers[address] = bad
+        assert not (await send())["ok"]
+    link.registers[address] = 1
+    for bad in [None, True, maximum + 1, -1, 0.1]:
+        assert not (await send(value=bad))["ok"]
+    link.registers[626] = 0
+    assert not (await send())["ok"]
+    link.registers[626] = 12851
+    assert not (await send(firmware=None))["ok"]
+    assert not link.writes
+    assert (await ex.dispatch("read_inverter_settings", {}))["settings"][key] == 1
+    for value in [0, 0, *range(1, maximum + 1)]:
+        result = await send(value=value)
+        assert result["ok"] and result["readBack"] == value
+    assert link.writes == [(address, value) for value in range(maximum + 1)]
+
+
 @pytest.mark.parametrize("protocol", [3, 4, 5, 6])
 @pytest.mark.parametrize("group,base,limit", [("Output", 602, 3), ("Charge", 633, 4)])
 async def test_manual_secondary_window(protocol, group, base, limit):

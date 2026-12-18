@@ -19,6 +19,7 @@ from ..eybond_at.smg_settings import (
     P1_CONTROLS,
     P1_MODES,
     P1_RATINGS,
+    P2_CONTROLS,
     STRICT_A11_SETTINGS,
     WINDOW_BASE,
     WINDOW_FIELDS,
@@ -42,7 +43,7 @@ SMG_DISPLAY_MIN_S3 = (2, 195, 0)
 SMG_OP2_MIN_S3 = (2, 196, 0)
 SMG_RANGE_MIN_S3 = (2, 197, 0)
 SMG_PROTECTION_MIN_S3 = (2, 199, 0)
-SMG_P1_RATING_MIN_S3 = (2, 204, 0)
+SMG_CLASSIC_204_MIN_S3 = (2, 204, 0)
 SMG_P1_MODE_MIN_S3 = (2, 202, 0)
 SMG_P1_SWITCH_MIN_S3 = (2, 201, 0)
 SMG_OUTPUT_MIN_S3 = (2, 200, 0)
@@ -172,16 +173,16 @@ class EdgeBoxExecutor(BaseExecutor):
             manual = MANUAL_SMG_BY_KEY.get(payload["setting"])
             minimum = SMG_DISPLAY_MIN_S3
             window = WINDOW_BASE.get(payload["setting"])
-            p1 = manual in P1_CONTROLS
-            protection = p1 or manual in STRICT_A11_SETTINGS
-            require_readback = window is not None or p1 or manual in OUTPUT_AND_TIME_A11
+            classic = manual in P1_CONTROLS or manual in P2_CONTROLS
+            protection = classic or manual in STRICT_A11_SETTINGS
+            require_readback = window is not None or classic or manual in OUTPUT_AND_TIME_A11
             if window is not None:
                 minimum = (2, 203, 0)
-            elif manual in P1_RATINGS:
-                minimum = SMG_P1_RATING_MIN_S3
+            elif manual in P1_RATINGS or manual in P2_CONTROLS:
+                minimum = SMG_CLASSIC_204_MIN_S3
             elif manual in P1_MODES:
                 minimum = SMG_P1_MODE_MIN_S3
-            elif p1:
+            elif classic:
                 minimum = SMG_P1_SWITCH_MIN_S3
             elif require_readback:
                 minimum = SMG_OUTPUT_MIN_S3
@@ -223,7 +224,7 @@ class EdgeBoxExecutor(BaseExecutor):
                     )
                 )
                 or (
-                    p1
+                    classic
                     and any(
                         type(event.get(k)) is not type(payload[k]) or event[k] != payload[k]
                         for k in ("protocolNumber", "deviceType", "firmware", "setting", "value")
