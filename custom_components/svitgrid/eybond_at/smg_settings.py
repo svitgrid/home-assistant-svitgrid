@@ -423,7 +423,7 @@ def valid_window_change(setting: SmgSetting, payload: dict) -> bool:
 
 
 # Output and charger source priority, LCD programs 01 and 16 (svitgrid D-2304).
-# Decision R-104 opens each map and code a public source supports; the
+# Decision R-105 opens each map and code a public source supports; the
 # sources are in svitgrid's docs/inverter-research/2026-12-17-anenji-ha-evidence.md.
 # Com A11: 601 is 1 SUB, 2 SBU, 3 SUF and 632 is 1 SOF, 2 SNU, 3 OSO, 4 SOR.
 A11_PRIORITIES = (

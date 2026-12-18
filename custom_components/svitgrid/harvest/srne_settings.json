@@ -4,7 +4,7 @@
     "srne_anenji_12k"
   ],
   "protocol": "srne",
-  "note": "User settings of the SRNE-based Anenji 12 kW split-phase inverter (SRNE ASF-HF register map over a Solarman V5 logger). One source for the firmware (srne_settings.c), Dart (srne_settings.dart), the API (srne-settings-mapping.ts) and the Home Assistant add-on; each has a conformance test against this file. Built from open evidence under owner ruling R-104: docs/inverter-research/2026-12-18-srne-anenji-settings-open-evidence.md. No Svitgrid host has written any of these registers on a real inverter. Addresses, encodings and bounds are kept apart from the SmartESS (SMG II) catalogue: the two are different register maps.",
+  "note": "User settings of the SRNE-based Anenji 12 kW split-phase inverter (SRNE ASF-HF register map over a Solarman V5 logger). One source for the firmware (srne_settings.c), Dart (srne_settings.dart), the API (srne-settings-mapping.ts) and the Home Assistant add-on; each has a conformance test against this file. Built from open evidence under owner ruling R-105: docs/inverter-research/2026-12-18-srne-anenji-settings-open-evidence.md. No Svitgrid host has written any of these registers on a real inverter. Addresses, encodings and bounds are kept apart from the SmartESS (SMG II) catalogue: the two are different register maps.",
   "evidence": "docs/inverter-research/2026-12-18-srne-anenji-settings-open-evidence.md",
   "maxRegistersPerRead": 20,
   "identityBlocks": [
