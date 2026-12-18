@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from custom_components.svitgrid.harvest.event_evaluator import evaluate_event, restore_decision
 
 TZ = "Europe/Kyiv"
@@ -306,15 +308,13 @@ def test_the_event_runs_once_the_rule_has_restored():
     rule = _rule(_LOW_SOC)
     rule["executionState"] = {"status": "idle", "pausedBy": "event-1"}
     decision = evaluate_event(event, _reading(), {"status": "idle"}, _NOW, TZ, others=[rule])
-    assert decision.new_state["status"] in ("pending_condition", "active")
+    assert decision.new_state["status"] == "pending_condition"
     assert "skipReason" not in decision.new_state
 
 
 # ── Through the scheduler ─────────────────────────────────────────────────────
 
 from unittest.mock import AsyncMock
-
-import pytest
 
 from custom_components.svitgrid.harvest.event_scheduler_loop import _tick
 from tests.test_event_scheduler_loop import FakeEventStore, FakeStore
@@ -414,3 +414,115 @@ def test_reading_value_hysteresis_and_freshness_on_rule_and_scheduled_event():
         assert evaluate_event(rule, _reading(batteryVoltage=49), active, _NOW, TZ).action == "hold"
         for row in (_reading(batteryVoltage=51), _reading()):
             assert evaluate_event(rule, row, active, _NOW, TZ).action == "deactivate"
+
+
+# ── D-3874: an event over a priority_profile rule on an Anenji (SMG P11) ──────
+
+_SMG = {"modelId": "anenji_anj_6200", "protocolId": "eybond_at"}
+_SMG_SETTINGS = {"kind": "smg", "model_id": "anenji_anj_6200", "body": {"protocolNumber": 11}}
+_SMG_PREV = {"protocol": "smg2", "outputPriority": 1, "chargerPriority": 2}
+
+
+def _priority_rule(state: dict) -> dict:
+    rule = _rule(
+        [{"type": "battery_soc", "op": "lte", "threshold": 60}],
+        actions=[{"type": "priority_profile", "profile": "battery_first"}],
+    )
+    rule["executionState"] = state
+    return rule
+
+
+def _use_battery_window(**extra) -> dict:
+    return {
+        "id": "event-1",
+        "inverterId": "inv-1",
+        "mode": "use_battery",
+        "enabled": True,
+        "schedule": _ALL_DAY,
+        "config": {},
+        "executionState": extra.pop("executionState", {"status": "idle"}),
+        **extra,
+    }
+
+
+def _smg_reading() -> dict:
+    return {**_reading(batterySoc=50), "timestamp": _NOW.isoformat()}
+
+
+def test_an_smg_event_pauses_a_priority_rule_and_the_rule_restores_its_apply():
+    held = {
+        "status": "active",
+        "priorityRevertAt": int(_NOW.timestamp()) + 3600,
+        "priorityProfilePrev": _SMG_PREV,
+        "priorityApplyCmdId": "rule-apply",
+    }
+    decision = evaluate_event(
+        _priority_rule(held),
+        _smg_reading(),
+        held,
+        _NOW,
+        TZ,
+        others=[_use_battery_window()],
+        inverter=_SMG,
+        settings=_SMG_SETTINGS,
+    )
+    assert decision.action == "deactivate"
+    assert decision.commands == [
+        ("restore_priority_profile", {"prev": _SMG_PREV, "cmdId": "rule-apply"})
+    ]
+    assert decision.new_state["pausedBy"] == "event-1"
+    assert "priorityProfilePrev" not in decision.new_state
+
+
+def test_an_smg_event_waits_until_the_priority_rule_has_restored():
+    rule = _priority_rule({"status": "active", "priorityProfilePrev": _SMG_PREV})
+    decision = evaluate_event(
+        _use_battery_window(),
+        _smg_reading(),
+        {"status": "idle"},
+        _NOW,
+        TZ,
+        others=[rule],
+        inverter=_SMG,
+        settings=_SMG_SETTINGS,
+    )
+    assert decision.action == "hold"
+    assert decision.commands == []
+
+
+def test_an_smg_event_applies_once_the_rule_is_paused():
+    rule = _priority_rule({"status": "idle", "pausedBy": "event-1"})
+    decision = evaluate_event(
+        _use_battery_window(),
+        _smg_reading(),
+        {"status": "idle"},
+        _NOW,
+        TZ,
+        others=[rule],
+        inverter=_SMG,
+        settings=_SMG_SETTINGS,
+    )
+    assert decision.action == "activate"
+    assert [c[0] for c in decision.commands] == ["apply_priority_profile"]
+    assert decision.commands[0][1]["profile"] == "battery_first"
+
+
+def test_a_paused_priority_rule_resumes_after_the_window_with_a_fresh_apply():
+    rule = _priority_rule({"status": "idle", "pausedBy": "event-1"})
+    ended = _use_battery_window(schedule=_EVENING)
+    decision = evaluate_event(
+        rule,
+        _smg_reading(),
+        rule["executionState"],
+        _NOW,
+        TZ,
+        others=[ended],
+        inverter=_SMG,
+        settings=_SMG_SETTINGS,
+    )
+    assert "pausedBy" not in decision.new_state
+    assert decision.commands == []
+    # The next apply's ack records the owner's values; no prev carries over.
+    assert "priorityProfilePrev" not in decision.new_state
+    assert "priorityApplyCmdId" not in decision.new_state
+    assert decision.new_state["status"] == "pending_condition"

@@ -2733,9 +2733,25 @@ def _evaluate_priority(
     The box's ack is final (the dispatch waits for it), so an apply that
     acked is not re-sent in the same occurrence (ruling R13); a failed one is
     retried by the scheduler's backoff.
+
+    A windowed event and an always-on rule on the profile take turns as on
+    the register path (rule-pause.ts): the event pauses the rule, the rule
+    restores its own apply first, and the event applies after it.
     """
+    if _is_custom_rule(event):
+        pauser = _priority_pauser(event, others, now_utc, tz)
+        if pauser is not None:
+            return _pause_priority_rule(event, exec_state, pauser, now_utc)
+        if PAUSED_BY_KEY in exec_state:
+            exec_state = {k: v for k, v in exec_state.items() if k != PAUSED_BY_KEY}
     new_state = copy.deepcopy(exec_state)
+    if _paused_by(new_state.get("skipReason")):
+        new_state.pop("skipReason", None)
     schedule = event.get("schedule") or {}
+    if not _is_rule(event) and is_event_in_window(schedule, now_utc, tz):
+        blocked = _priority_blocked_by_rule(event, exec_state, new_state, others)
+        if blocked is not None:
+            return blocked
     if not is_event_in_window(schedule, now_utc, tz):
         if has_landed_writes(exec_state):
             out = _priority_restore(event, exec_state, new_state, now_utc)
@@ -2756,6 +2772,74 @@ def _evaluate_priority(
     if event.get("mode") == "custom":
         return _eval_priority_rule(event, reading, exec_state, new_state, now_utc, tz, protocol)
     return _eval_priority_mode(event, reading, exec_state, new_state, now_utc, tz, protocol)
+
+
+def _priority_pauser(rule: dict, others, now_utc: datetime, tz: str) -> dict | None:
+    """The windowed event that holds a priority_profile *rule* off, or None.
+
+    ``_pauser`` for the profile: every event that runs on the profile holds
+    the same output and charger priority pair, so it shares the rule's family.
+    """
+    for other in others or ():
+        if _is_rule(other) or not _live(other) or needs_cloud(other):
+            continue
+        if not _runs_on_priority_profile(other) or _outranks(rule, other):
+            continue
+        other_state = other.get("executionState") or {}
+        if other_state.get("status") == "active" or is_event_in_window(
+            other.get("schedule") or {}, now_utc, tz
+        ):
+            return other
+    return None
+
+
+def _pause_priority_rule(
+    rule: dict, exec_state: dict, pauser: dict, now_utc: datetime
+) -> EvaluatorDecision:
+    """Stand a priority_profile *rule* down for *pauser*: restore its own
+    apply, naming it, then stay idle without a held prev, so the rule's next
+    run snapshots the owner's values again."""
+    new_state = copy.deepcopy(exec_state)
+    new_state[PAUSED_BY_KEY] = pauser.get("id")
+    new_state["status"] = "idle"
+    new_state.pop("conditionMetSince", None)
+    new_state.pop("conditionLostSince", None)
+    if not has_landed_writes(exec_state):
+        return EvaluatorDecision(action="hold", commands=[], new_state=new_state)
+    commands, missing = _priority_restore_plan(exec_state)
+    for key in _PRIORITY_RUN_KEYS:
+        new_state.pop(key, None)
+    _report_missing(rule, new_state, missing, now_utc)
+    _LOGGER.info("Rule %s: paused by event %s", rule.get("id"), pauser.get("id"))
+    return EvaluatorDecision(action="deactivate", commands=commands, new_state=new_state)
+
+
+def _priority_blocked_by_rule(
+    event: dict, exec_state: dict, new_state: dict, others
+) -> EvaluatorDecision | None:
+    """``_blocked_by_rule`` for the profile: a windowed *event* stands down
+    for a priority_profile rule placed above it, and waits while a rule it
+    pauses still holds its apply on the unit."""
+    if exec_state.get("status") == "active" or has_landed_writes(exec_state):
+        return None
+    waiting = False
+    for other in others or ():
+        if not _is_custom_rule(other) or not _live(other):
+            continue
+        if not _runs_on_priority_profile(other):
+            continue
+        other_state = other.get("executionState") or {}
+        holds = other_state.get("status") in ("active", "pending_condition")
+        if holds and not _outranks(event, other):
+            new_state["status"] = "idle"
+            new_state.pop("conditionMetSince", None)
+            new_state["skipReason"] = f"{_PAUSED_BY_EVENT}{other.get('id')}"
+            return EvaluatorDecision(action="hold", commands=[], new_state=new_state)
+        if has_landed_writes(other_state):
+            waiting = True
+    if waiting:
+        return EvaluatorDecision(action="hold", commands=[], new_state=new_state)
+    return None
 
 
 def _eval_priority_mode(
