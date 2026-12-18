@@ -37,6 +37,7 @@ from ..eybond_at.identity import (
 from ..eybond_at.register_map import MAX_BLOCK_GAP, MAX_BLOCK_REGISTERS
 from ..eybond_at.session import TransactionFailed, WriteRefused
 from ..eybond_at.smg_settings import (
+    BATTERY_BY_KEY,
     CLASSIC_RATINGS,
     MANUAL_SMG_BY_KEY,
     OP2_SETTINGS,
@@ -58,7 +59,9 @@ from ..eybond_at.smg_settings import (
     WINDOW_FIELDS,
     WINDOW_GROUPS,
     WINDOW_SETTINGS,
+    BatteryRow,
     SmgSetting,
+    battery_rows_for,
     matches_p1_controls,
     matches_p2_controls,
     matches_p11_priorities,
@@ -928,6 +931,78 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     }
             return {"ok": True, "readBack": setting.to_display(raw)}
 
+    async def _write_battery_row(
+        self, session: RegisterLink, row: BatteryRow, value: float
+    ) -> dict:
+        """Check identity, battery type and relations, write one word, then reread.
+
+        A lost reply gets one readback and never a second write.
+        """
+        spec = row.spec
+
+        async def identity_ok() -> bool:
+            number = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
+            device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
+            if (
+                number != [spec.protocol]
+                or len(device) != 1
+                or type(device[0]) is not int
+                or device[0] not in (row.device_types or spec.device_types)
+            ):
+                return False
+            if spec.firmware is not None and not await self._classic_matches(
+                session, device[0], spec.firmware
+            ):
+                return False
+            return self._hub.session_for(self._inverter_serial) is session
+
+        async def read_words() -> dict[int, int]:
+            words: dict[int, int] = {}
+            for address in row.context:
+                got = await session.read_registers(address, 1, timeout_s=self._timeout_s)
+                if len(got) == 1 and type(got[0]) is int:
+                    words[address] = got[0]
+            return words
+
+        raw = row.raw_for(value)
+        if raw is None or not row.fits_pack(self._nominal_pack_voltage):
+            return {"ok": False, "readBack": None, "message": "Invalid battery setting"}
+        async with self._group_lock:
+            try:
+                if not await identity_ok():
+                    return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
+                before = await read_words()
+            except (TransactionFailed, TimeoutError):
+                return {"ok": False, "readBack": None, "message": "Unconfirmed inverter settings"}
+            reason = row.refusal(before, raw)
+            if reason is not None:
+                return {"ok": False, "readBack": None, "message": reason}
+            if before[row.address] != raw:
+                try:
+                    await session.write_register(row.address, raw, timeout_s=self._timeout_s)
+                except WriteRefused as err:
+                    return {
+                        "ok": False,
+                        "readBack": None,
+                        "message": str(err),
+                        "refusal": err.reason,
+                    }
+                except (TransactionFailed, TimeoutError):
+                    # A missing reply is inconclusive. Never resend the write.
+                    pass
+                try:
+                    after = await read_words()
+                    same = await identity_ok()
+                except (TransactionFailed, TimeoutError):
+                    after, same = {}, False
+                if (
+                    not same
+                    or after.get(row.address) != raw
+                    or not row.battery_allows(after.get(322))
+                ):
+                    return {"ok": False, "readBack": None, "message": "Unconfirmed setting change"}
+            return {"ok": True, "readBack": row.to_display(raw)}
+
     async def _write_window(self, session: RegisterLink, payload: dict) -> dict:
         """Serialize the three-word comparison, one-word edit and full readback."""
         setting = MANUAL_SMG_BY_KEY[payload["setting"]]
@@ -1036,6 +1111,8 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
             if key in WINDOW_BASE:
                 return await self._write_window(session, payload)
+            if key in BATTERY_BY_KEY:
+                return await self._write_battery_row(session, BATTERY_BY_KEY[key], payload["value"])
             # EyeBond 1972 lists discrete ratings for this device only.
             if protocol_number == 11 and current.get("deviceType") == 0x7804:
                 ratings = {"outputVoltage": (220, 230, 240), "outputFrequency": (50, 60)}
@@ -1104,6 +1181,18 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                         result["batteryTypeRaw"] = battery[0]
                 if result.get("batteryTypeRaw") != 2:
                     result["settings"].pop(P1_BULK.key, None)
+            rows = battery_rows_for(current, self._nominal_pack_voltage)
+            if rows:
+                with suppress(TransactionFailed, TimeoutError):
+                    battery = await session.read_registers(322, 1, timeout_s=self._timeout_s)
+                    if len(battery) == 1 and type(battery[0]) is int and 0 <= battery[0] <= 8:
+                        result.setdefault("batteryTypeRaw", battery[0])
+            for row in rows:
+                # A word outside the row's range stays hidden, as on the S3.
+                with suppress(TransactionFailed, TimeoutError):
+                    word = await session.read_registers(row.address, 1, timeout_s=self._timeout_s)
+                    if len(word) == 1 and row.contains(word[0]):
+                        result["settings"][row.key] = row.to_display(word[0])
             if body is not None:
                 result["blocks"] = body["blocks"]
         return result

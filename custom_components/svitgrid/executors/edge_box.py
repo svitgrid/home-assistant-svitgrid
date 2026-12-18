@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from ..bms_roster import parse_semver
 from ..eybond_at.smg_settings import (
     BATTERY_A11,
+    BATTERY_ROWS_MIN_S3,
     MANUAL_SMG_BY_KEY,
     OPTIONAL_MANUAL_WORDS,
     OUTPUT_AND_TIME_A11,
@@ -29,6 +30,8 @@ from ..eybond_at.smg_settings import (
     WINDOW_BASE,
     WINDOW_FIELDS,
     WINDOW_GROUPS,
+    BatteryNeed,
+    BatteryRow,
     valid_manual_smg_target,
 )
 from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
@@ -182,7 +185,8 @@ class EdgeBoxExecutor(BaseExecutor):
             manual = MANUAL_SMG_BY_KEY.get(payload["setting"])
             minimum = SMG_DISPLAY_MIN_S3
             window = WINDOW_BASE.get(payload["setting"])
-            classic = manual in P1_CONTROLS or manual in P2_CONTROLS
+            battery = manual if isinstance(manual, BatteryRow) else None
+            classic = manual in P1_CONTROLS or manual in P2_CONTROLS or battery is not None
             # Output and charger priority (D-2304): the S3 also refuses one
             # while a priority profile holds the inverter or owes a restore.
             priority = manual in PRIMARY_PRIORITIES
@@ -196,6 +200,8 @@ class EdgeBoxExecutor(BaseExecutor):
             )
             if priority:
                 minimum = SMG_PRIORITY_MIN_S3
+            elif battery is not None:
+                minimum = BATTERY_ROWS_MIN_S3
             elif manual in BATTERY_A11:
                 minimum = SMG_BATTERY_MIN_S3
             elif window is not None:
@@ -248,7 +254,7 @@ class EdgeBoxExecutor(BaseExecutor):
                     )
                 )
                 or (
-                    priority
+                    (priority or battery is not None)
                     and any(
                         (k in event) != (k in payload)
                         or type(event.get(k)) is not type(payload.get(k))
@@ -258,6 +264,7 @@ class EdgeBoxExecutor(BaseExecutor):
                 )
                 or (
                     classic
+                    and battery is None
                     and any(
                         type(event.get(k)) is not type(payload[k]) or event[k] != payload[k]
                         for k in ("protocolNumber", "deviceType", "firmware", "setting", "value")
@@ -304,7 +311,12 @@ class EdgeBoxExecutor(BaseExecutor):
                         if window is not None
                         else {}
                     )
-                    if manual == P1_BULK:
+                    if battery is not None:
+                        # The S3 rechecks the type and every relation live.
+                        required = {battery.address: battery}
+                        if battery.address != 322:
+                            required[322] = BatteryNeed(battery)
+                    elif manual == P1_BULK:
                         required = {322: P1_USER, 330: P1_BULK}
                     elif manual in P1_RATINGS or manual in P2_RATINGS:
                         pair = P1_RATINGS if manual in P1_RATINGS else P2_RATINGS

@@ -359,6 +359,8 @@ async def test_op2_relay_refuses_invalid_command_before_enqueue(tmp_path, change
         ("chargerPriorityP11", "2.206.99"),
         ("outputVoltageP2", "2.204.99"),
         ("bulkTimeP1", "2.204.99"),
+        ("maxChargeCurrentP1", "2.206.99"),
+        ("op2CutoffSocP11", "2.206.99"),
         ("powerSavingP2", "2.203.99"),
         ("acInputRangeP1", "2.201.99"),
         ("outputVoltageP1", "2.203.99"),
@@ -598,6 +600,98 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
             ),
         )
         assert result["ok"] is (type(received) in (int, float) and received == value)
+
+
+@pytest.mark.parametrize(
+    "identity,key,value,address,raw,battery",
+    [
+        (
+            {"protocolNumber": 1, "deviceType": 0x3501, "firmware": "3501_A6250322v1"},
+            "equalizationEnabledP1",
+            1,
+            313,
+            0,
+            2,
+        ),
+        (
+            {"protocolNumber": 2, "deviceType": 0x2300, "firmware": "2300_B0250426p1"},
+            "maxChargeVoltageP2",
+            56.5,
+            324,
+            564,
+            2,
+        ),
+        ({"protocolNumber": 11, "deviceType": 0x7801}, "op2CutoffSocP11", 12, 344, 15, 0),
+    ],
+)
+async def test_battery_row_relay_needs_s3_207_identity_and_battery_type(
+    tmp_path, identity, key, value, address, raw, battery
+):
+    version = "2.206.99"
+
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            return {"version": version}
+
+    words = [0] * 60
+    body = {**identity, "blocks": [{"startRegister": 300, "registers": words}]}
+
+    async def settings_for(_):
+        return {"kind": "smg", "body": body}
+
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        inverter={"modelId": "anenji_anj_11kw", "protocolId": "eybond_at"},
+        settings_for=settings_for,
+        store=Store(),
+        ack_timeout_s=2,
+    )
+    payload = {**identity, "inverterId": "inv-1", "setting": key, "value": value}
+
+    async def send(**changes):
+        sent = {**payload, **changes}
+        return await executor.dispatch(
+            "set_inverter_setting",
+            sent,
+            signing={**SIGNING, "signedEventData": {**sent, "deviceId": "EC-1"}},
+        )
+
+    with pytest.raises(NotImplementedError, match="unsupported_lcd_firmware"):
+        await send()
+    version = "2.207.0"
+    words[22] = battery
+    words[address - 300] = 999
+    with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+        await send()
+    words[address - 300] = raw
+    if battery == 2:
+        # Battery type 6 permits neither equalization nor the USER rows.
+        words[22] = 6
+        with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+            await send()
+        words[22] = battery
+    for wrong in (
+        {"deviceType": 0x7803 if identity["protocolNumber"] != 11 else 0x7804},
+        {"value": value + 0.05},
+        {"protocolNumber": 3},
+    ):
+        with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+            await send(**wrong)
+    result, _ = await asyncio.gather(
+        send(),
+        _box_acks(
+            queue,
+            "EC-1",
+            success=True,
+            result={"ok": True, "readBack": value},
+            rejected=None,
+            reason=None,
+        ),
+    )
+    assert result["ok"] is True
 
 
 @pytest.mark.parametrize("fault", ["old", "stale", "missing", "tamper", "duplicate"])

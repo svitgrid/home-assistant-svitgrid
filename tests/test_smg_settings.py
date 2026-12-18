@@ -341,3 +341,27 @@ class TestCrossFieldConstraintsNeverSpanTheExecutorStrippingBoundary:
                 f"constraint on registers {low}<->{high} spans the pack-dependent/"
                 "pack-independent boundary -- see smg_settings.py docstring"
             )
+
+
+def test_battery_rows_match_the_svitgrid_catalogue():
+    """The component copy equals the svitgrid file, kept in tests/fixtures."""
+    from custom_components.svitgrid.eybond_at.smg_settings import BATTERY_BY_KEY
+
+    fixture = Path(__file__).parent / "fixtures" / "smg-classic-battery-settings.json"
+    component = (
+        Path(__file__).parent.parent
+        / "custom_components/svitgrid/eybond_at/smg_classic_battery_settings.json"
+    )
+    assert component.read_text() == fixture.read_text()
+    rows = json.loads(fixture.read_text())["rows"]
+    assert len(BATTERY_BY_KEY) == len(rows) == 46
+    for r in rows:
+        row = BATTERY_BY_KEY[r["key"]]
+        assert (row.address, row.raw_min, row.raw_max, row.step, row.battery, row.pack) == (
+            r["address"],
+            r["rawMin"],
+            r["rawMax"],
+            r["step"],
+            r["battery"],
+            r["pack"],
+        )

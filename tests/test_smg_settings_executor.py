@@ -1667,3 +1667,206 @@ async def test_soc_thresholds_need_650_below_647_below_648(protocol):
     del session.registers[650]
     assert not (await send("socBackToUtility", 35))["ok"]
     assert session.writes == [(647, 40), (648, 95)]
+
+
+def _firmware_words(firmware: str) -> dict[int, int]:
+    raw = firmware.encode() + bytes(1)
+    return dict(enumerate([int.from_bytes(raw[i : i + 2], "big") for i in range(0, 16, 2)], 626))
+
+
+# D-2304: words that keep every relation of each variant, on a USER battery.
+_BATTERY_CASES = {
+    1: (
+        DeviceIdentity(1, 0x3501, "unit", "3501_A6250322v1"),
+        {
+            171: 0x3501,
+            **_firmware_words("3501_A6250322v1"),
+            **dict(
+                zip(
+                    [322, 313, 323, 324, 325, 326, 327, 329, 332, 333, 334, 335, 336, 337, 339],
+                    [2, 0, 320, 282, 270, 0, 230, 210, 600, 300, 292, 60, 120, 30, 0],
+                    strict=True,
+                )
+            ),
+            341: 20,
+            342: 95,
+            343: 10,
+            351: 0,
+        },
+        24,
+    ),
+    2: (
+        DeviceIdentity(2, 0x2300, "unit", "2300_B0250426p1"),
+        {
+            171: 0x2300,
+            **_firmware_words("2300_B0250426p1"),
+            **dict(
+                zip(
+                    [322, 313, 323, 324, 325, 326, 327, 329, 330, 332, 333, 334, 335, 336, 337],
+                    [2, 0, 640, 564, 540, 0, 460, 420, 0, 600, 300, 584, 60, 120, 30],
+                    strict=True,
+                )
+            ),
+            341: 30,
+            342: 95,
+            343: 20,
+            351: 0,
+        },
+        48,
+    ),
+    11: (
+        DeviceIdentity(11, 0x7801, "unit", ""),
+        {
+            171: 0x7801,
+            322: 2,
+            302: 0,
+            327: 230,
+            329: 210,
+            330: 0,
+            338: 0,
+            339: 0,
+            343: 20,
+            344: 15,
+            351: 0,
+            352: 220,
+            353: 50,
+            354: 1,
+        },
+        24,
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "protocol,key,address,value,raw,bad_value,relation_value,user_only",
+    [
+        (1, "socBackToUtilityP1", 341, 25, 25, 51, 9, False),
+        (1, "maxChargeVoltageP1", 324, 28.5, 285, 30.1, 26.5, True),
+        (1, "equalizationEnabledP1", 313, 1, 1, 2, None, False),
+        (2, "maxChargeVoltageP2", 324, 57.0, 570, 62.1, 50.0, True),
+        (2, "bulkTimeP2", 330, 10, 10, 7, None, True),
+        (11, "op2CutoffSocP11", 344, 12, 12, 31, 25, False),
+        (11, "op1CutoffVoltageP11", 352, 21.5, 215, 27.5, 20.5, True),
+    ],
+)
+async def test_battery_rows_check_type_relations_and_readback(
+    protocol, key, address, value, raw, bad_value, relation_value, user_only
+):
+    from custom_components.svitgrid.eybond_at.session import WriteRefused
+
+    identity, words, pack = _BATTERY_CASES[protocol]
+
+    class BatteryLink(FakeLink):
+        refuse = False
+        drop_ack = False
+        disturb = False
+
+        async def write_register(self, address, value, timeout_s=5.0):
+            if self.refuse:
+                raise WriteRefused(code=3, reason="illegal data value", message="refused")
+            await super().write_register(address, value, timeout_s)
+            if self.disturb:
+                self.registers[322] = 6
+            if self.drop_ack:
+                raise TimeoutError
+
+    link = BatteryLink({184: protocol, **words})
+    link.identity = identity
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}),
+        inverter_serial="unit",
+        inverter_id="inv",
+        nominal_pack_voltage=pack,
+    )
+    target = {
+        "inverterId": "inv",
+        "protocolNumber": protocol,
+        "deviceType": identity.device_type,
+        **({"firmware": identity.firmware} if identity.firmware else {}),
+        "setting": key,
+    }
+
+    async def send(v, **changes):
+        return await ex.dispatch("set_inverter_setting", {**target, **changes, "value": v})
+
+    read = await ex.dispatch("read_inverter_settings", {})
+    assert read["batteryTypeRaw"] == 2
+    scale = 0.1 if "Voltage" in key else 1
+    assert read["settings"][key] == round(link.registers[address] * scale, 1)
+    # Out of range, off step, wrong identity: nothing reaches the inverter.
+    for v in (bad_value, True, None, -1, str(value)):
+        assert not (await send(v))["ok"]
+    assert not (await send(value, deviceType=0x7804))["ok"]
+    if relation_value is not None:
+        result = await send(relation_value)
+        assert result["message"] == "relation_violated"
+    if user_only:
+        link.registers[322] = 6
+        assert (await send(value))["message"] == "user_battery_required"
+        link.registers[322] = 2
+    link.registers.pop(address)
+    assert not (await send(value))["ok"]
+    link.registers[address] = words[address]
+    assert not link.writes
+    # A Modbus refusal returns at once, with no readback claim.
+    link.refuse = True
+    result = await send(value)
+    assert not result["ok"] and result["refusal"] == "illegal data value"
+    link.refuse = False
+    # Change, then restore.
+    assert (await send(value))["readBack"] == value
+    original = words[address]
+    restore = original * (0.1 if "Voltage" in key else 1)
+    restore = round(restore, 1) if "Voltage" in key else restore
+    assert (await send(restore))["ok"]
+    assert link.registers[address] == original
+    # A lost reply is reconciled by one readback and never resent.
+    link.drop_ack = True
+    before = len(link.writes)
+    assert (await send(value))["ok"]
+    assert len(link.writes) == before + 1
+    link.drop_ack = False
+    # A battery type that leaves USER under the write fails the confirmation.
+    link.registers[address] = original
+    if user_only:
+        link.disturb = True
+        assert not (await send(value))["ok"]
+
+
+async def test_battery_rows_never_reach_another_pack_or_device():
+    identity, words, _ = _BATTERY_CASES[1]
+    link = FakeLink({184: 1, **words})
+    link.identity = identity
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}),
+        inverter_serial="unit",
+        inverter_id="inv",
+        nominal_pack_voltage=48,
+    )
+    payload = {
+        "inverterId": "inv",
+        "protocolNumber": 1,
+        "deviceType": 0x3501,
+        "firmware": "3501_A6250322v1",
+        "setting": "maxChargeVoltageP1",
+        "value": 28.5,
+    }
+    assert not (await ex.dispatch("set_inverter_setting", payload))["ok"]
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert "maxChargeVoltageP1" not in settings and settings["maxChargeCurrentP1"] == 60
+    # Only 344 and 351 exist on 0x7803.
+    link = FakeLink({184: 11, **_BATTERY_CASES[11][1], 171: 0x7803})
+    link.identity = DeviceIdentity(11, 0x7803, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+    base = {"inverterId": "inv", "protocolNumber": 11, "deviceType": 0x7803}
+    assert not (
+        await ex.dispatch("set_inverter_setting", {**base, "setting": "op2OutputP11", "value": 0})
+    )["ok"]
+    assert (
+        await ex.dispatch(
+            "set_inverter_setting", {**base, "setting": "op2CutoffSocP11", "value": 12}
+        )
+    )["ok"]
+    assert link.writes == [(344, 12)]

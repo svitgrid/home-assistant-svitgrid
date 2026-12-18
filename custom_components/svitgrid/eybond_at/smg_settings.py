@@ -25,9 +25,12 @@ off before it ever switches. `validate_smg_settings` is where that lives.
 
 from __future__ import annotations
 
+import json
+import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 
 
 class SmgRisk(StrEnum):
@@ -548,10 +551,201 @@ def matches_p11_priorities(identity: dict) -> bool:
     )
 
 
+# Battery and HEL setting rows on SmartESS protocols 1, 2 and 11 (D-2304).
+# `smg_classic_battery_settings.json` is a verbatim copy of
+# `packages/inverter_protocol/smg-classic-battery-settings.json` in the
+# svitgrid repository, which the Dart, C and TypeScript hosts also read. A row
+# is written only when its identity matches, the battery type at 322 permits
+# it and every relation still holds with the new value. The host confirms the
+# change from a fresh read of the same words.
+BATTERY_ROWS_MIN_S3 = (2, 207, 0)
+BATTERY_TYPE_ADDRESS = 322
+
+_DATA = json.loads((Path(__file__).parent / "smg_classic_battery_settings.json").read_text())
+_NEEDS: dict[str, tuple[int, ...] | None] = {
+    need: None if words is None else tuple(words) for need, words in _DATA["batteryRules"].items()
+}
+
+
+@dataclass(frozen=True)
+class BatteryVariant:
+    id: str
+    protocol: int
+    device_types: tuple[int, ...]
+    firmware: str | None
+    ful_offset: int
+    relations: tuple[tuple[int, int, int], ...]
+
+
+VARIANTS = {
+    vid: BatteryVariant(
+        vid,
+        v["protocol"],
+        tuple(v["deviceTypes"]),
+        v["firmware"],
+        v["fulOffset"],
+        tuple((r["low"], r["high"], r["gap"]) for r in v["relations"]),
+    )
+    for vid, v in _DATA["variants"].items()
+}
+
+
+@dataclass(frozen=True)
+class BatteryRow(SmgSetting):
+    variant: str = ""
+    step: int = 1
+    zero_allowed: bool = False
+    choices: tuple[int, ...] | None = None
+    battery: str = "any"
+    pack: int | None = None
+    device_types: tuple[int, ...] = field(default=())
+
+    @property
+    def spec(self) -> BatteryVariant:
+        return VARIANTS[self.variant]
+
+    @property
+    def is_measured_pack_setpoint(self) -> bool:
+        return False
+
+    def to_display(self, raw: int) -> float:
+        value = round(raw * self.scale, self.decimals)
+        return int(value) if self.decimals == 0 else value
+
+    def contains(self, raw: int) -> bool:
+        if type(raw) is not int:
+            return False
+        if self.choices is not None:
+            return raw in self.choices
+        if raw == 0 and self.zero_allowed:
+            return True
+        return self.raw_min <= raw <= self.raw_max and (raw - self.raw_min) % self.step == 0
+
+    def raw_for(self, value: object) -> int | None:
+        """The exact raw word for a display value, or None."""
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            return None
+        raw = round(value / self.scale)
+        if abs(raw * self.scale - value) > 1e-6 or not self.contains(raw):
+            return None
+        return raw
+
+    def accepts_manual_value(self, value: object) -> bool:
+        return self.raw_for(value) is not None
+
+    def applies_to(self, identity: dict) -> bool:
+        """Protocol, device type and, for P1 and P2, the exact firmware."""
+        spec = self.spec
+        device = identity.get("deviceType")
+        number = identity.get("protocolNumber")
+        return (
+            type(number) is int
+            and number == spec.protocol
+            and type(device) is int
+            and device in (self.device_types or spec.device_types)
+            and (spec.firmware is None or identity.get("firmware") == spec.firmware)
+        )
+
+    def fits_pack(self, nominal_pack_voltage: int | None) -> bool:
+        return self.pack is None or nominal_pack_voltage == self.pack
+
+    def battery_allows(self, battery_type: int | None) -> bool:
+        need = _NEEDS[self.battery]
+        return type(battery_type) is int and (need is None or battery_type in need)
+
+    @property
+    def relations(self) -> tuple[tuple[int, int, int], ...]:
+        return tuple(r for r in self.spec.relations if self.address in r[:2])
+
+    @property
+    def context(self) -> tuple[int, ...]:
+        """Every word the guarded edit reads: the row, 322 and the partners."""
+        addresses = [self.address, BATTERY_TYPE_ADDRESS]
+        for low, high, _ in self.relations:
+            addresses += [low, high]
+            if 326 in (low, high) and self.spec.ful_offset:
+                addresses.append(324)
+        return tuple(dict.fromkeys(addresses))
+
+    def refusal(self, words: dict[int, int], raw: int) -> str | None:
+        """Why the change from `words` to `raw` is refused, or None."""
+        for address in self.context:
+            if type(words.get(address)) is not int:
+                return "unverified"
+        if not self.contains(words[self.address]) or not self.contains(raw):
+            return "invalid value"
+        battery = raw if self.address == BATTERY_TYPE_ADDRESS else words[BATTERY_TYPE_ADDRESS]
+        if not self.battery_allows(battery):
+            return (
+                "user_battery_required"
+                if self.battery == "user"
+                else "equalization_battery_required"
+            )
+        proposed = {**words, self.address: raw}
+
+        def value(address: int) -> int:
+            word = proposed[address]
+            if address == 326 and word == 0 and self.spec.ful_offset:
+                return proposed[324] - self.spec.ful_offset
+            return word
+
+        for low, high, gap in self.relations:
+            if value(low) + gap > value(high):
+                return "relation_violated"
+        return None
+
+
+BATTERY_ROWS: tuple[BatteryRow, ...] = tuple(
+    BatteryRow(
+        key=r["key"],
+        address=r["address"],
+        scale=r["scale"],
+        unit=r["unit"],
+        decimals=r["decimals"],
+        raw_min=r["rawMin"],
+        raw_max=r["rawMax"],
+        risk=SmgRisk(r["risk"]),
+        variant=r["variant"],
+        step=r["step"],
+        zero_allowed=r["zeroAllowed"],
+        choices=None if r["choices"] is None else tuple(r["choices"]),
+        battery=r["battery"],
+        pack=r["pack"],
+        device_types=tuple(r["deviceTypes"] or ()),
+    )
+    for r in _DATA["rows"]
+)
+BATTERY_BY_KEY = {row.key: row for row in BATTERY_ROWS}
+
+
+def battery_rows_for(identity: dict, nominal_pack_voltage: int | None) -> list[BatteryRow]:
+    return [
+        row
+        for row in BATTERY_ROWS
+        if row.applies_to(identity) and row.fits_pack(nominal_pack_voltage)
+    ]
+
+
+class BatteryNeed:
+    """The mirror check for 322: the stored battery type must permit the row."""
+
+    def __init__(self, row: BatteryRow):
+        self._row = row
+
+    def contains(self, raw: int) -> bool:
+        return self._row.battery_allows(raw)
+
+
 OPTIONAL_MANUAL_WORDS = {s.address: s for s in (_OVERLOAD, *_SHARED_A11, *P1_CONTROLS)}
 MANUAL_SMG_BY_KEY = {
     s.key: s
-    for s in (*OP2_SETTINGS, *OPTIONAL_MANUAL_WORDS.values(), *P2_CONTROLS, *P11_PRIORITIES)
+    for s in (
+        *OP2_SETTINGS,
+        *OPTIONAL_MANUAL_WORDS.values(),
+        *P2_CONTROLS,
+        *P11_PRIORITIES,
+        *BATTERY_ROWS,
+    )
 }
 
 
@@ -566,6 +760,8 @@ def valid_manual_smg_target(payload: dict) -> bool:
     device = payload.get("deviceType")
     value = payload.get("value")
     setting = MANUAL_SMG_BY_KEY[payload["setting"]]
+    if isinstance(setting, BatteryRow):
+        return setting.applies_to(payload) and setting.accepts_manual_value(value)
     if setting in P2_CONTROLS:
         return matches_p2_controls(payload) and (
             valid_window_change(setting, payload)
