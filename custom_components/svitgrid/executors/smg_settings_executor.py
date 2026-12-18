@@ -41,6 +41,8 @@ from ..eybond_at.smg_settings import (
     BATTERY_BY_KEY,
     CLASSIC_RATINGS,
     MANUAL_SMG_BY_KEY,
+    NO_PUBLIC_SOURCE,
+    NO_PUBLIC_SOURCE_DETAIL,
     OP2_SETTINGS,
     OPTIONAL_MANUAL_WORDS,
     P1_BULK,
@@ -66,6 +68,7 @@ from ..eybond_at.smg_settings import (
     matches_p1_controls,
     matches_p2_controls,
     matches_p11_priorities,
+    smg_no_public_source,
     smg_settings_for,
     unevaluatable_constraints_for,
     valid_manual_smg_target,
@@ -339,6 +342,7 @@ class SmgSettingsExecutor(BaseExecutor):
         link: RegisterLink,
         protocol_number: int,
         nominal_pack_voltage: int,
+        device_type: int | None = None,
         timeout_s: float = 5.0,
     ) -> None:
         self._link = link
@@ -352,7 +356,9 @@ class SmgSettingsExecutor(BaseExecutor):
         # voltage with no bounds table still yields the pack-independent
         # settings.
         self.settings: list[SmgSetting] = smg_settings_for(
-            protocol_number=protocol_number, nominal_pack_voltage=nominal_pack_voltage
+            protocol_number=protocol_number,
+            nominal_pack_voltage=nominal_pack_voltage,
+            device_type=device_type,
         )
 
     def _by_key(self, key: str) -> SmgSetting | None:
@@ -1089,6 +1095,19 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             for field in ("protocolNumber", "deviceType", "firmware"):
                 if field in payload and payload[field] != current.get(field):
                     raise SmgRuleRefused("identity_mismatch")
+        if current["protocolNumber"] == 11 and "deviceType" not in current:
+            # The island names no identity: read the type the rule is for.
+            device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
+            if len(device) == 1 and type(device[0]) is int:
+                current["deviceType"] = device[0]
+        keys = request.keys or tuple(request.kind.bases)
+        # svitgrid D-4092 (R-105): no public source backs these rows on 0x7804.
+        # A restore writes back the unit's own prior value, so it still runs.
+        if not request.restore and any(
+            smg_no_public_source(current["protocolNumber"], current.get("deviceType"), key)
+            for key in keys
+        ):
+            raise SmgRuleRefused(NO_PUBLIC_SOURCE)
         if command_name.endswith("_smg_soc_thresholds") and current["protocolNumber"] == 11:
             # The unit switches on these only with a Lib (BMS) battery type;
             # on any other type they do nothing (the cloud's battery_not_bms).
@@ -1101,6 +1120,8 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             link=session,
             protocol_number=current["protocolNumber"],
             nominal_pack_voltage=self._nominal_pack_voltage,
+            # A restore needs the rows the source lock drops from the catalogue.
+            device_type=None if request.restore else current.get("deviceType"),
             timeout_s=self._timeout_s,
         )
         async with self._group_lock:
@@ -1176,6 +1197,9 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             key = payload.get("setting")
             if not isinstance(key, str):
                 return {"ok": False, "readBack": None, "message": "Unknown setting"}
+            # svitgrid D-4092 (R-105): the live device type decides, before any read.
+            if smg_no_public_source(protocol_number, current.get("deviceType"), key):
+                return {"ok": False, "readBack": None, "message": NO_PUBLIC_SOURCE_DETAIL}
             if key in MANUAL_SMG_BY_KEY and (
                 not self._inverter_id
                 or payload.get("inverterId") != self._inverter_id
@@ -1217,6 +1241,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             link=session,
             protocol_number=protocol_number,
             nominal_pack_voltage=self._nominal_pack_voltage,
+            device_type=current.get("deviceType"),
             timeout_s=self._timeout_s,
         )
         if matches_p2_controls(current):

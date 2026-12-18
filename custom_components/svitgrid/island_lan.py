@@ -79,6 +79,7 @@ from .edge_api import (
 )
 from .edge_api import _entry_state as _edge_poll_state
 from .entry_reload import update_entry_skipping_listener_reload
+from .eybond_at.smg_settings import smg_no_public_source
 from .file_log import LOG_SUBDIR
 from .harvest.brand_commands import is_smg_priority_inverter, island_writes
 from .harvest.event_evaluator import (
@@ -776,6 +777,12 @@ def _native_smg_writes(hub, inverter: dict, snapshot: dict | None = None) -> dic
     session = hub.session_for(config.get("inverter_serial"))
     identity = getattr(session, "identity", None)
     if getattr(identity, "protocol_number", None) != SMG_RULE_PROTOCOL:
+        return {}
+    # svitgrid D-4092 (R-105): no public source backs the three actions' rows
+    # on this device type.
+    if smg_no_public_source(
+        SMG_RULE_PROTOCOL, getattr(identity, "device_type", None), "maxChargeCurrent"
+    ):
         return {}
     advert: dict = {"writableActions": list(SMG_RULE_ACTIONS), "modes": []}
     soc = _smg_soc_bounds(snapshot)

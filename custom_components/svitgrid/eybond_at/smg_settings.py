@@ -934,7 +934,35 @@ def valid_manual_smg_target(payload: dict) -> bool:
     )
 
 
-def smg_settings_for(*, protocol_number: int, nominal_pack_voltage: int) -> list[SmgSetting]:
+# svitgrid D-4092 (R-105): protocol 11 device types on which no public source
+# backs the general settings rows. The research records no write or readback
+# of those rows on 0x7804; EyeBond lists only the 320 and 321 choices for it.
+# 0x7801, 0x7901 and 0x7903 have the same gap and are not decided yet. The
+# API, the app and the S3 hold the same rule.
+P11_UNSOURCED_DEVICE_TYPES = frozenset({0x7804})
+_P11_SOURCED_KEYS = frozenset({"outputVoltage", "outputFrequency"})
+NO_PUBLIC_SOURCE = "no_public_source"
+NO_PUBLIC_SOURCE_DETAIL = (
+    "no_public_source:No public source confirms this setting on this model yet"
+)
+
+
+def smg_no_public_source(protocol_number: object, device_type: object, key: object) -> bool:
+    """Whether no public source backs *key* on this unit. Only a known device
+    type answers True."""
+    return (
+        type(protocol_number) is int
+        and protocol_number == smg_ii_protocol_number
+        and type(device_type) is int
+        and device_type in P11_UNSOURCED_DEVICE_TYPES
+        and isinstance(key, str)
+        and key not in _P11_SOURCED_KEYS
+    )
+
+
+def smg_settings_for(
+    *, protocol_number: int, nominal_pack_voltage: int, device_type: int | None = None
+) -> list[SmgSetting]:
     """The writable catalogue for a device, or an empty list when we cannot say.
 
     Gated on the PROTOCOL NUMBER, not the model or the pack: register 184 is
@@ -964,7 +992,11 @@ def smg_settings_for(*, protocol_number: int, nominal_pack_voltage: int) -> list
     if protocol_number != smg_ii_protocol_number:
         return []
     pack_dependent = _pack_dependent_for(nominal_pack_voltage)
-    return [*classic_display, *_PACK_INDEPENDENT, *pack_dependent]
+    return [
+        s
+        for s in (*classic_display, *_PACK_INDEPENDENT, *pack_dependent)
+        if not smg_no_public_source(protocol_number, device_type, s.key)
+    ]
 
 
 @dataclass(frozen=True)

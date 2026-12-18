@@ -784,6 +784,106 @@ async def test_7804_does_not_accept_intermediate_output_ratings(key, value):
     assert not session.writes
 
 
+# svitgrid D-4092 (R-105): no public source backs the general protocol 11 rows
+# on device type 0x7804. Only 320 and 321 stay writable there.
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("maxChargeCurrent", 30),
+        ("maxMainsChargeCurrent", 30),
+        ("socBackToUtility", 20),
+        ("buzzerMode", 1),
+        ("backlight", 1),
+        ("autoReturn", 1),
+        ("equalizationEnabled", 1),
+        ("maxChargeVoltage", 28.2),
+        ("lowVoltageCutoffOffGrid", 21),
+    ],
+)
+async def test_7804_refuses_a_row_with_no_public_source(key, value):
+    session = FakeLink(_collector_registers())
+    session.identity = DeviceIdentity(11, 0x7804, "unit", "7804_A6260126v1")
+    ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
+    result = await ex.dispatch("set_inverter_setting", {"setting": key, "value": value})
+    assert not result["ok"]
+    assert result["message"].startswith("no_public_source:")
+    assert not session.writes
+
+
+async def test_7804_keeps_output_voltage_and_frequency():
+    session = FakeLink(_collector_registers())
+    session.identity = DeviceIdentity(11, 0x7804, "unit", "7804_A6260126v1")
+    ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
+    read = await ex.dispatch("read_inverter_settings", {})
+    assert set(read["settings"]) >= {"outputVoltage", "outputFrequency"}
+    assert "maxChargeCurrent" not in read["settings"]
+    assert (await ex.dispatch("set_inverter_setting", {"setting": "outputVoltage", "value": 220}))[
+        "ok"
+    ]
+    assert (await ex.dispatch("set_inverter_setting", {"setting": "outputFrequency", "value": 60}))[
+        "ok"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("command", "payload"),
+    [
+        (
+            "set_battery_charge_current",
+            {"setting": "maxChargeCurrent", "batteryChargeCurrentA": 40},
+        ),
+        ("set_grid_charge_current", {"setting": "maxMainsChargeCurrent", "currentA": 40}),
+        (
+            "set_smg_soc_thresholds",
+            {
+                "backToGridSetting": "socBackToUtility",
+                "backToBatterySetting": "socBackToBattery",
+                "backToGridSoc": 25,
+                "backToBatterySoc": 40,
+            },
+        ),
+    ],
+)
+async def test_7804_refuses_every_rule_write(command, payload):
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    session = FakeLink({**_collector_registers(), 322: 8})
+    session.identity = DeviceIdentity(11, 0x7804, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv-1"
+    )
+    with pytest.raises(SmgRuleRefused, match="no_public_source"):
+        await ex.dispatch(
+            command, {"inverterId": "inv-1", "protocolNumber": 11, "deviceType": 0x7804, **payload}
+        )
+    # The island scheduler names no identity: the live type still decides.
+    island = {k: v for k, v in payload.items() if not k.endswith("etting")}
+    with pytest.raises(SmgRuleRefused, match="no_public_source"):
+        await ex.dispatch(command, island)
+    assert not session.writes
+
+
+@pytest.mark.parametrize("named", [True, False])
+async def test_7804_still_restores_the_prior_value(named):
+    """svitgrid D-4092: the lock refuses new writes only. A restore writes back
+    the unit's own prior value, so no rule active at ship time is stranded."""
+    session = FakeLink({**_collector_registers(), 322: 8, 332: 400})
+    session.identity = DeviceIdentity(11, 0x7804, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv-1"
+    )
+    payload = {"batteryChargeCurrentA": 60, "expectedBatteryChargeCurrentA": 40}
+    if named:
+        payload |= {
+            "inverterId": "inv-1",
+            "protocolNumber": 11,
+            "deviceType": 0x7804,
+            "setting": "maxChargeCurrent",
+        }
+    await ex.dispatch("restore_battery_charge_current", payload)
+    assert session.registers[332] == 600
+
+
 async def test_7804_refuses_non_string_setting_without_writing():
     session = FakeLink(_collector_registers())
     session.identity = DeviceIdentity(11, 0x7804, "unit", "7804_A6260126v1")
@@ -2010,14 +2110,14 @@ async def test_a11_ful_643_reads_as_637_minus_half_a_volt():
 
 def _rule_executor(overrides: dict[int, int] | None = None):
     session = FakeLink({**_collector_registers(), 322: 8, **(overrides or {})})
-    session.identity = DeviceIdentity(11, 0x7804, "unit", "")
+    session.identity = DeviceIdentity(11, 0x7803, "unit", "")
     ex = EybondSmgSettingsExecutor(
         hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv-1"
     )
     return ex, session
 
 
-_RULE_ID = {"inverterId": "inv-1", "protocolNumber": 11, "deviceType": 0x7804}
+_RULE_ID = {"inverterId": "inv-1", "protocolNumber": 11, "deviceType": 0x7803}
 
 
 async def test_a_rule_current_is_written_read_back_and_its_prior_reported():

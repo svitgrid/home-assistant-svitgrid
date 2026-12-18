@@ -4621,6 +4621,44 @@ async def test_a_native_anenji_on_protocol_11_advertises_its_catalogue_actions(
     assert "writableActions" not in advert["inv-4"]
 
 
+async def test_a_native_anenji_7804_advertises_no_catalogue_action(hass: HomeAssistant):
+    """svitgrid D-4092 (R-105): no public source backs 332, 333, 341 or 342
+    on protocol 11 device type 0x7804, so its island lists none of the three
+    actions. 0x7803 keeps them."""
+    from types import SimpleNamespace
+
+    await _keystore(hass, _Admin())
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        data={
+            "api_key": "k",
+            "edge_device_id": "ed-1",
+            "cloud_ingest_enabled": False,
+            "inverters": [
+                {
+                    "inverter_id": f"inv-{kind}",
+                    "harvest_config": {"model_id": "anenji_anj_4200", "inverter_serial": kind},
+                }
+                for kind in ("7804", "7803")
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+
+    class _Hub:
+        def session_for(self, serial):
+            return SimpleNamespace(
+                identity=SimpleNamespace(protocol_number=11, device_type=int(serial, 16))
+            )
+
+    state = _entry_state(hass, entry)
+    state["eybond_hub"] = _Hub()
+    advert = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
+    assert "writableActions" not in advert["inv-7804"]
+    assert "smg_soc_thresholds" in advert["inv-7803"]["writableActions"]
+
+
 async def test_a_native_anenji_advertises_its_soc_range_from_the_last_settings_read(
     hass: HomeAssistant,
 ):
