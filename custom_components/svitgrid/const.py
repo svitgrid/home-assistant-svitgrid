@@ -333,6 +333,11 @@ DISPATCHABLE_COMMANDS = frozenset(
         # here, every one was rejected before the box saw it (svitgrid D-2597).
         "apply_priority_profile",
         "restore_priority_profile",
+        # The SRNE Anenji 12 kW's schedule action (svitgrid D-4094): the
+        # WriteExecutor runs both on the unit's schedule words
+        # (harvest/srne_settings.py); an edge box relays them.
+        "set_srne_schedule",
+        "restore_srne_schedule",
     }
 )
 

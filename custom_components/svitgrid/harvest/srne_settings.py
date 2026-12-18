@@ -84,6 +84,7 @@ class SrneSetting:
     writable: bool
     priority: str | None
     write_guard: str | None = None
+    group: str | None = None
 
     def to_display(self, raw: int) -> int | float | str:
         if self.encoding == "clock":
@@ -130,6 +131,7 @@ class SrneCatalogue:
                 writable=bool(s["writable"]),
                 priority=s.get("priority"),
                 write_guard=s.get("writeGuard"),
+                group=s.get("group"),
             )
             for s in data["settings"]
         ]
@@ -425,4 +427,218 @@ def _refused(reason: str, read_back: int | float | None = None) -> dict[str, Any
     out: dict[str, Any] = {"ok": False, "reason": reason, "message": reason}
     if read_back is not None:
         out["readBack"] = read_back
+    return out
+
+
+# ── The schedule action (svitgrid D-4094) ──────────────────────────────
+#
+# The Rules/Events action «Розклад заряду/розряду SRNE» sends
+# ``set_srne_schedule {inverterId, identity, values}`` when its event starts
+# and ``restore_srne_schedule {inverterId, identity, values: prev, expected:
+# applied}`` when it ends. Only the 26 rows of the catalogue's ``schedule``
+# group can be named, so a signed rule can never reach another setting. The
+# whole command is refused before any read when one key or value is off the
+# catalogue. It then checks the live identity, reads every named word, and
+# writes one FC06 per word whose live value differs, reading each back. A
+# restore writes the owner's value only while the word still holds what the
+# action wrote: a word changed by hand since is ``superseded`` and kept. It
+# stops at the first failed write or read back.
+#
+# The island scheduler does not run this action: the island capability
+# vocabulary lists it unavailable, so the add-on runs these commands only when
+# the cloud or a signed LAN request sends them.
+
+SET_SCHEDULE_COMMAND = "set_srne_schedule"
+RESTORE_SCHEDULE_COMMAND = "restore_srne_schedule"
+SCHEDULE_COMMANDS = frozenset({SET_SCHEDULE_COMMAND, RESTORE_SCHEDULE_COMMAND})
+SCHEDULE_GROUP = "schedule"
+SCHEDULE_BOUND_FIELDS = ("identity", "values", "expected")
+
+
+SCHEDULE_KEYS = frozenset(s.key for s in CATALOGUE.settings if s.group == SCHEDULE_GROUP)
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Equal values of the same JSON type, all the way down (1 is not 1.0 or True)."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b, strict=True))
+    return a == b
+
+
+def schedule_binding_failure(command: str, signed_event_data: Any, payload: Any) -> str | None:
+    """``schedule_binding`` when a schedule command's payload differs from what was signed.
+
+    An owner's tap signs the command's ``identity``, ``values`` and
+    ``expected``; each one the signed data carries must be in the payload and
+    equal to it as a whole. A rule's envelope signs none of them, and its
+    ``authorizedCommands`` and value bounds decide. The S3's ``setting_binding``
+    works the same way for ``set_inverter_setting``.
+    """
+    if command not in SCHEDULE_COMMANDS or not isinstance(signed_event_data, dict):
+        return None
+    signed = signed_event_data.get("payload")
+    signed = signed if isinstance(signed, dict) else signed_event_data
+    payload = payload if isinstance(payload, dict) else {}
+    for field in SCHEDULE_BOUND_FIELDS:
+        if field in signed and (field not in payload or not _same(signed[field], payload[field])):
+            return "schedule_binding"
+    return None
+
+
+def _plan_schedule(
+    values: Any, catalogue: SrneCatalogue
+) -> tuple[str | None, str | None, list[tuple[SrneSetting, int]]]:
+    """``(reason, failedKey, [(setting, raw)])`` in catalogue order."""
+    if not isinstance(values, dict) or not values:
+        return "setting_out_of_range", None, []
+    planned: dict[str, tuple[SrneSetting, int]] = {}
+    for key, value in values.items():
+        setting = catalogue.by_key(key) if isinstance(key, str) else None
+        if setting is None or key not in SCHEDULE_KEYS:
+            return "setting_not_writable", str(key), []
+        reason, raw = plan_raw(setting, value, catalogue)
+        if reason is not None:
+            return reason, key, []
+        planned[key] = (setting, raw)
+    order = [s.key for s in catalogue.settings]
+    return None, None, [planned[k] for k in sorted(planned, key=order.index)]
+
+
+def _runs(addresses: list[int], limit: int) -> list[tuple[int, int]]:
+    """Contiguous ``(start, count)`` reads of exactly *addresses*, at most *limit* each."""
+    out: list[tuple[int, int]] = []
+    for a in sorted(set(addresses)):
+        if out and out[-1][0] + out[-1][1] == a and out[-1][1] < limit:
+            out[-1] = (out[-1][0], out[-1][1] + 1)
+        else:
+            out.append((a, 1))
+    return out
+
+
+async def apply_srne_schedule(
+    *,
+    command: str,
+    payload: dict[str, Any],
+    read_ranges: ReadRanges,
+    write_word: WriteWord,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    lock: asyncio.Lock | None = None,
+    lock_timeout_s: float = LOCK_TIMEOUT_S,
+    catalogue: SrneCatalogue = CATALOGUE,
+) -> dict[str, Any]:
+    """Run one ``set_srne_schedule`` or ``restore_srne_schedule`` on an SRNE.
+
+    Answers ``{ok, written, readBack, message}``, plus ``superseded`` on a
+    restore, and ``reason`` and ``failedKey`` on a refusal or failure.
+    ``readBack`` holds every named key's value as last read, in display units
+    (``"HH:MM"`` for a clock).
+    """
+    restore = command == RESTORE_SCHEDULE_COMMAND
+    if command not in SCHEDULE_COMMANDS:
+        raise NotImplementedError(command)
+    reason, failed, plan = _plan_schedule(payload.get("values"), catalogue)
+    if reason is not None:
+        return _schedule_refused(reason, failed, restore)
+    expected_raw: dict[str, int] = {}
+    if restore:
+        reason, failed, expected_plan = _plan_schedule(payload.get("expected"), catalogue)
+        if reason is not None:
+            return _schedule_refused(reason, failed, restore)
+        expected_raw = {s.key: raw for s, raw in expected_plan}
+        missing = next((s.key for s, _raw in plan if s.key not in expected_raw), None)
+        if missing is not None or len(expected_raw) != len(plan):
+            return _schedule_refused("setting_out_of_range", missing, restore)
+    identity = payload.get("identity")
+    if not valid_identity(identity):
+        return _schedule_refused("inverter_unidentified", None, restore)
+
+    if lock is not None:
+        try:
+            await asyncio.wait_for(lock.acquire(), lock_timeout_s)
+        except TimeoutError:
+            return _schedule_refused("bus_busy", None, restore)
+    try:
+        return await _schedule_locked(
+            plan, expected_raw, identity, restore, read_ranges, write_word, sleep, catalogue
+        )
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+async def _schedule_locked(
+    plan, expected_raw, identity, restore, read_ranges, write_word, sleep, catalogue
+) -> dict[str, Any]:
+    identity_words = await read_ranges(_chunks(catalogue.identity_blocks, catalogue.max_per_read))
+    live = identity_from_words(identity_words, catalogue)
+    if live is None or live != {
+        "versions": list(identity["versions"]),
+        "serial": identity["serial"],
+    }:
+        return _schedule_refused("inverter_unidentified", None, restore)
+
+    addresses = [s.address for s, _raw in plan]
+    if any(catalogue.never_reads(a) for a in addresses):  # pragma: no cover - catalogue guard
+        return _schedule_refused("read_failed", None, restore)
+    await sleep(PAUSE_S)
+    words = await read_ranges(_runs(addresses, catalogue.max_per_read))
+    unread = next((s.key for s, _raw in plan if s.address not in words), None)
+    if unread is not None:
+        return _schedule_refused("read_failed", unread, restore)
+    for s, _raw in plan:
+        if s.write_guard == HIGH_BYTE_ZERO and words[s.address] >> 8 != 0:
+            return _schedule_refused("constraint_failed", s.key, restore)
+
+    read_back = {s.key: s.to_display(words[s.address]) for s, _raw in plan}
+    written: list[str] = []
+    superseded: list[str] = []
+
+    def answer(ok: bool, reason: str | None = None, key: str | None = None) -> dict[str, Any]:
+        out: dict[str, Any] = {"ok": ok, "written": list(written)}
+        if restore:
+            out["superseded"] = list(superseded)
+        out["readBack"] = dict(read_back)
+        out["message"] = reason
+        if reason is not None:
+            out["reason"] = reason
+        if key is not None:
+            out["failedKey"] = key
+        return out
+
+    for s, raw in plan:
+        current = words[s.address]
+        if restore and current != expected_raw[s.key]:
+            superseded.append(s.key)
+            continue
+        if current == raw:
+            continue
+        _LOGGER.info("srne schedule %s: writing register 0x%04X = %s", s.key, s.address, raw)
+        await sleep(PAUSE_S)
+        try:
+            await write_word(s.address, raw)
+        except Exception as err:  # noqa: BLE001 -- the answer carries it
+            _LOGGER.warning("srne schedule %s: write failed: %s", s.key, err)
+            return answer(False, "write_failed", s.key)
+        await sleep(PAUSE_S)
+        back = await read_ranges([(s.address, 1)])
+        if s.address not in back:
+            return answer(False, "read_failed", s.key)
+        read_back[s.key] = s.to_display(back[s.address])
+        if back[s.address] != raw:
+            return answer(False, "readback_mismatch", s.key)
+        written.append(s.key)
+    return answer(True)
+
+
+def _schedule_refused(reason: str, key: str | None, restore: bool) -> dict[str, Any]:
+    out: dict[str, Any] = {"ok": False, "written": []}
+    if restore:
+        out["superseded"] = []
+    out.update({"readBack": {}, "message": reason, "reason": reason})
+    if key is not None:
+        out["failedKey"] = key
     return out

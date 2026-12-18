@@ -89,6 +89,7 @@ EDGE_SIGNED_COMMANDS = frozenset(
         "restore_priority_profile",
         "restore_sell_power_cap",
         "restore_smg_soc_thresholds",
+        "restore_srne_schedule",
         "restore_solar_sell",
         "restore_work_mode",
         "set_battery_charge",
@@ -106,6 +107,7 @@ EDGE_SIGNED_COMMANDS = frozenset(
         "set_pi30_thresholds",
         "set_sell_power_cap",
         "set_smg_soc_thresholds",
+        "set_srne_schedule",
         "set_solar_sell",
         "set_state",
         "set_work_mode",
@@ -176,13 +178,13 @@ class EdgeBoxExecutor(BaseExecutor):
             if brand_kind(self._inverter, settings) != "priority":
                 raise NotImplementedError("unsupported_priority_profile")
         if (
-            command_name == "set_inverter_setting"
-            and self._inverter is not None
-            and self._inverter.get("modelId") in SRNE_MODELS
+            command_name in ("set_srne_schedule", "restore_srne_schedule")
+            or command_name == "set_inverter_setting"
             and payload.get("setting") in _SRNE_SETTING_KEYS
-        ):
+        ) and (self._inverter is not None and self._inverter.get("modelId") in SRNE_MODELS):
             # Relayed unchanged: the board checks the identity, the bounds and
-            # the priority profile itself. An older board has no SRNE writer.
+            # the priority profile itself. An older board has no SRNE writer,
+            # and no schedule writer (svitgrid D-4094).
             state = (
                 await self._store.get_edge_box_state(self._device_id)
                 if self._store is not None

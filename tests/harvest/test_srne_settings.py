@@ -799,3 +799,387 @@ async def test_a_signed_lan_command_keeps_the_high_byte_guard(hass, monkeypatch)
     assert status == 200, data
     assert data["result"]["ok"] is False
     assert inv.words[57359] == (3 << 8) | 5
+
+
+# ── The schedule action: set_srne_schedule and restore_srne_schedule ───
+#
+# svitgrid D-4094: the Rules/Events action «Розклад заряду/розряду SRNE»
+# writes the schedule words it names, one FC06 per changed word with a read
+# back, and its restore writes the owner's values back only to the words that
+# still hold what the action wrote.
+
+SCHEDULE_KEYS = [
+    *(f"chargeSlot{n}{e}" for n in (1, 2, 3) for e in ("Start", "End")),
+    "timedChargeEnable",
+    *(f"dischargeSlot{n}{e}" for n in (1, 2, 3) for e in ("Start", "End")),
+    "timedDischargeEnable",
+    *(f"chargeSlot{n}StopSoc" for n in (1, 2, 3)),
+    *(f"dischargeSlot{n}StopSoc" for n in (1, 2, 3)),
+    *(f"dischargeSlot{n}MaxPower" for n in (1, 2, 3)),
+    *(f"chargeSlot{n}MaxPower" for n in (1, 2, 3)),
+]
+
+
+async def _schedule(inv: FakeSrne, command, values, *, expected=None, identity=IDENTITY, **kw):
+    payload = {"inverterId": "inv-1", "values": values}
+    if identity is not None:
+        payload["identity"] = identity
+    if expected is not None:
+        payload["expected"] = expected
+    return await srne.apply_srne_schedule(
+        command=command,
+        payload=payload,
+        read_ranges=inv.read_ranges,
+        write_word=inv.write_word,
+        sleep=kw.pop("sleep", Sleeps()),
+        **kw,
+    )
+
+
+def test_the_schedule_keys_are_the_26_schedule_rows_of_the_catalogue():
+    assert sorted(srne.SCHEDULE_KEYS) == sorted(SCHEDULE_KEYS)
+    assert not any(
+        c.key in srne.SCHEDULE_KEYS or c.above in srne.SCHEDULE_KEYS
+        for c in srne.CATALOGUE.constraints
+    )
+
+
+@pytest.mark.asyncio
+async def test_set_writes_one_word_per_changed_key_and_reads_each_back():
+    inv = FakeSrne()
+    result = await _schedule(
+        inv,
+        "set_srne_schedule",
+        # chargeSlot1Start already holds 22:00: not written.
+        {"chargeSlot1Start": "22:00", "chargeSlot1End": "05:30", "timedDischargeEnable": 1},
+    )
+    assert result == {
+        "ok": True,
+        "written": ["chargeSlot1End", "timedDischargeEnable"],
+        "readBack": {
+            "chargeSlot1Start": "22:00",
+            "chargeSlot1End": "05:30",
+            "timedDischargeEnable": 1,
+        },
+        "message": None,
+    }
+    assert inv.writes == [(57383, 5 * 256 + 30), (57395, 1)]
+    # Every written word is read back on its own.
+    assert [(57383, 1)] in inv.reads and [(57395, 1)] in inv.reads
+
+
+@pytest.mark.asyncio
+async def test_set_writes_the_optional_rows_when_the_unit_answers_them():
+    inv = FakeSrne()
+    result = await _schedule(
+        inv, "set_srne_schedule", {"chargeSlot1StopSoc": 80, "chargeSlot1MaxPower": 3000}
+    )
+    assert result["ok"] is True
+    assert inv.writes == [(57403, 80), (57418, 3000)]
+    assert result["readBack"] == {"chargeSlot1StopSoc": 80, "chargeSlot1MaxPower": 3000}
+
+
+@pytest.mark.asyncio
+async def test_set_never_reads_outside_the_named_words_or_past_20():
+    inv = FakeSrne()
+    await _schedule(inv, "set_srne_schedule", {k: 0 for k in ("timedChargeEnable",)})
+    read = inv.read_addresses()
+    assert not any(srne.CATALOGUE.never_reads(a) for a in read)
+    assert all(c <= 20 for call in inv.reads for _s, c in call)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["lowSocAlarm", "outputPriority", "dischargeCutoffSoc", "nonsuch"])
+async def test_set_refuses_a_key_outside_the_schedule_unread(key):
+    inv = FakeSrne()
+    result = await _schedule(inv, "set_srne_schedule", {"chargeSlot1End": "05:00", key: 1})
+    assert result["ok"] is False and result["reason"] == "setting_not_writable"
+    assert result["failedKey"] == key
+    assert inv.reads == [] and inv.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"chargeSlot1End": "24:00"},
+        {"chargeSlot1End": "5:00"},
+        {"timedChargeEnable": 2},
+        {"chargeSlot1StopSoc": 101},
+        {"chargeSlot1MaxPower": 12001},
+        {},
+        "chargeSlot1End",
+    ],
+)
+async def test_set_refuses_a_value_off_the_catalogue_unread(values):
+    inv = FakeSrne()
+    result = await _schedule(inv, "set_srne_schedule", values)
+    assert result["ok"] is False and result["reason"] == "setting_out_of_range"
+    assert inv.reads == [] and inv.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", [None, {"versions": VERSIONS, "serial": "OTHER"}])
+async def test_set_refuses_another_or_no_identity_before_any_write(identity):
+    inv = FakeSrne()
+    result = await _schedule(
+        inv, "set_srne_schedule", {"chargeSlot1End": "05:00"}, identity=identity
+    )
+    assert result["ok"] is False and result["reason"] == "inverter_unidentified"
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_set_refuses_when_a_named_word_cannot_be_read():
+    inv = FakeSrne(fail={57403})
+    result = await _schedule(
+        inv, "set_srne_schedule", {"chargeSlot1End": "05:00", "chargeSlot1StopSoc": 80}
+    )
+    assert result["ok"] is False and result["reason"] == "read_failed"
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_set_stops_at_the_first_failed_write():
+    inv = FakeSrne()
+
+    async def write_word(address, word):
+        inv.writes.append((address, word))
+        if address == 57394:
+            raise OSError("logger closed")
+        inv.words[address] = word
+
+    result = await srne.apply_srne_schedule(
+        command="set_srne_schedule",
+        payload={
+            "inverterId": "inv-1",
+            "identity": IDENTITY,
+            "values": {
+                "chargeSlot1End": "05:00",
+                "timedDischargeEnable": 1,
+                "dischargeSlot3End": "01:00",
+            },
+        },
+        read_ranges=inv.read_ranges,
+        write_word=write_word,
+        sleep=Sleeps(),
+    )
+    assert result["ok"] is False and result["reason"] == "write_failed"
+    assert result["failedKey"] == "dischargeSlot3End"
+    assert result["written"] == ["chargeSlot1End"]
+    # Words go out in catalogue order; the switch after the failed word is
+    # never written.
+    assert [a for a, _w in inv.writes] == [57383, 57394]
+
+
+@pytest.mark.asyncio
+async def test_set_a_word_the_inverter_ignored_is_readback_mismatch():
+    inv = FakeSrne(keep_old=True)
+    result = await _schedule(inv, "set_srne_schedule", {"chargeSlot1End": "05:00"})
+    assert result["ok"] is False and result["reason"] == "readback_mismatch"
+    assert result["failedKey"] == "chargeSlot1End"
+    assert result["written"] == []
+    assert result["readBack"]["chargeSlot1End"] == "06:00"
+
+
+@pytest.mark.asyncio
+async def test_set_a_busy_logger_is_bus_busy():
+    inv = FakeSrne()
+    lock = asyncio.Lock()
+    await lock.acquire()
+    result = await _schedule(
+        inv, "set_srne_schedule", {"chargeSlot1End": "05:00"}, lock=lock, lock_timeout_s=0.01
+    )
+    assert result["ok"] is False and result["reason"] == "bus_busy"
+    assert inv.reads == [] and inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_restore_writes_back_only_the_words_still_holding_what_the_action_wrote():
+    # The action wrote charge 1 23:00-07:00 and the switch off. The owner then
+    # moved the end to 08:00 by hand: that word is superseded and kept.
+    inv = FakeSrne(words={57382: 23 * 256, 57383: 8 * 256, 57388: 0})
+    result = await _schedule(
+        inv,
+        "restore_srne_schedule",
+        {"chargeSlot1Start": "22:00", "chargeSlot1End": "06:00", "timedChargeEnable": 1},
+        expected={"chargeSlot1Start": "23:00", "chargeSlot1End": "07:00", "timedChargeEnable": 0},
+    )
+    assert result == {
+        "ok": True,
+        "written": ["chargeSlot1Start", "timedChargeEnable"],
+        "superseded": ["chargeSlot1End"],
+        "readBack": {
+            "chargeSlot1Start": "22:00",
+            "chargeSlot1End": "08:00",
+            "timedChargeEnable": 1,
+        },
+        "message": None,
+    }
+    assert inv.writes == [(57382, 22 * 256), (57388, 1)]
+
+
+@pytest.mark.asyncio
+async def test_restore_with_every_word_changed_by_hand_writes_nothing():
+    inv = FakeSrne()
+    result = await _schedule(
+        inv,
+        "restore_srne_schedule",
+        {"chargeSlot1End": "06:00"},
+        expected={"chargeSlot1End": "07:00"},
+    )
+    assert result["ok"] is True
+    assert result["written"] == [] and result["superseded"] == ["chargeSlot1End"]
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "expected",
+    [None, {}, {"chargeSlot1End": "25:00"}, {"chargeSlot1End": "07:00", "lowSocAlarm": 10}],
+)
+async def test_restore_needs_an_expected_value_for_every_key_unread(expected):
+    inv = FakeSrne()
+    result = await _schedule(
+        inv, "restore_srne_schedule", {"chargeSlot1End": "06:00"}, expected=expected
+    )
+    assert result["ok"] is False
+    assert result["reason"] in ("setting_out_of_range", "setting_not_writable")
+    assert inv.reads == [] and inv.writes == []
+
+
+def test_the_signed_binding_holds_identity_values_and_expected_whole():
+    payload = {
+        "inverterId": "inv-1",
+        "identity": IDENTITY,
+        "values": {"chargeSlot1End": "06:00", "timedChargeEnable": 1},
+        "expected": {"chargeSlot1End": "07:00", "timedChargeEnable": 0},
+    }
+    bind = srne.schedule_binding_failure
+    assert bind("restore_srne_schedule", {**payload}, payload) is None
+    # A rule's envelope signs none of them: nothing to bind.
+    assert bind("set_srne_schedule", {"authorizedCommands": ["set_srne_schedule"]}, payload) is None
+    # Another command is not this check's business.
+    assert bind("set_inverter_setting", {"values": {}}, payload) is None
+    for field, other in (
+        ("identity", {"versions": VERSIONS, "serial": "OTHER"}),
+        ("values", {"chargeSlot1End": "06:00", "timedChargeEnable": True}),
+        ("values", {"chargeSlot1End": "06:00"}),
+        ("expected", {"chargeSlot1End": "07:00", "timedChargeEnable": 0.0}),
+    ):
+        assert (
+            bind("restore_srne_schedule", {**payload, field: other}, payload) == "schedule_binding"
+        )
+    # A signed field the payload drops is refused too.
+    short = {k: v for k, v in payload.items() if k != "expected"}
+    assert bind("restore_srne_schedule", payload, short) == "schedule_binding"
+
+
+# ── WriteExecutor and the command entry points ─────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["set_srne_schedule", "restore_srne_schedule"])
+async def test_both_schedule_commands_are_dispatchable(command):
+    from custom_components.svitgrid.const import DISPATCHABLE_COMMANDS
+    from custom_components.svitgrid.executors.edge_box import EDGE_SIGNED_COMMANDS
+
+    assert command in DISPATCHABLE_COMMANDS
+    assert command in EDGE_SIGNED_COMMANDS
+
+
+@pytest.mark.asyncio
+async def test_write_executor_runs_the_schedule_with_fc06(monkeypatch):
+    inv = FakeSrne()
+    _pauses, fc06 = _patch_transport(monkeypatch, inv)
+    ex = _executor(_Hass())
+    result = await ex.dispatch(
+        "set_srne_schedule",
+        {"inverterId": "inv-1", "identity": IDENTITY, "values": {"dischargeSlot2Start": "12:15"}},
+    )
+    assert result["ok"] is True and result["written"] == ["dischargeSlot2Start"]
+    assert fc06 == [(57391, 12 * 256 + 15)]
+    restored = await ex.dispatch(
+        "restore_srne_schedule",
+        {
+            "inverterId": "inv-1",
+            "identity": IDENTITY,
+            "values": {"dischargeSlot2Start": "00:00"},
+            "expected": {"dischargeSlot2Start": "12:15"},
+        },
+    )
+    assert restored["ok"] is True and restored["written"] == ["dischargeSlot2Start"]
+    assert fc06[-1] == (57391, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["set_srne_schedule", "restore_srne_schedule"])
+async def test_write_executor_keeps_the_schedule_off_other_models(command):
+    ex = _executor(_Hass(), model_id="victron_multiplus_ii_gx_6k5")
+    with pytest.raises(NotImplementedError):
+        await ex.dispatch(command, {"inverterId": "inv-1", "values": {}})
+
+
+async def _post_signed(hass, monkeypatch, inv: FakeSrne, command, payload, signed_payload=None):
+    from custom_components.svitgrid.http_views import SvitgridCommandsView
+    from custom_components.svitgrid.signing import generate_keypair
+    from tests.test_commands_endpoint import (
+        ISLAND_KEY,
+        _FakeRequest,
+        _install_executor,
+        _install_keystore,
+        _make_signed_body,
+    )
+
+    _patch_transport(monkeypatch, inv)
+    private_key, pub_hex = generate_keypair()
+    _install_keystore(hass, trusted_public_keys_hex={"phone-1": pub_hex})
+    _install_executor(hass, "inv-1", _executor(hass))
+    body = _make_signed_body(private_key, "phone-1", command, signed_payload or payload)
+    body["payload"] = payload
+    resp = await SvitgridCommandsView().post(
+        _FakeRequest(hass, island_key_header=ISLAND_KEY, body=body)
+    )
+    return resp.status, json.loads(resp.body)
+
+
+SIGNED_RESTORE = {
+    "inverterId": "inv-1",
+    "identity": IDENTITY,
+    "values": {"chargeSlot1End": "06:00"},
+    "expected": {"chargeSlot1End": "07:00"},
+}
+
+
+@pytest.mark.asyncio
+async def test_a_signed_lan_restore_reaches_the_schedule_writer(hass, monkeypatch):
+    inv = FakeSrne(words={57383: 7 * 256})
+    status, data = await _post_signed(
+        hass, monkeypatch, inv, "restore_srne_schedule", SIGNED_RESTORE
+    )
+    assert status == 200, data
+    assert data["result"]["ok"] is True and data["result"]["written"] == ["chargeSlot1End"]
+    assert inv.words[57383] == 6 * 256
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field,other",
+    [
+        ("identity", {"versions": VERSIONS, "serial": "OTHER"}),
+        ("values", {"chargeSlot1End": "03:00"}),
+        ("expected", {"chargeSlot1End": "06:00"}),
+    ],
+)
+async def test_a_lan_schedule_command_off_its_signature_is_refused(hass, monkeypatch, field, other):
+    inv = FakeSrne(words={57383: 7 * 256})
+    status, data = await _post_signed(
+        hass,
+        monkeypatch,
+        inv,
+        "restore_srne_schedule",
+        {**SIGNED_RESTORE, field: other},
+        signed_payload=SIGNED_RESTORE,
+    )
+    assert status == 403 and data["error"] == "command_mismatch"
+    assert inv.writes == [] and inv.words[57383] == 7 * 256

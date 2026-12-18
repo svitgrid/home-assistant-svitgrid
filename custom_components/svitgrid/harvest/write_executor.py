@@ -296,6 +296,12 @@ class WriteExecutor(BaseExecutor):
             if _srne.is_srne_model(self._cfg.get("model_id")):
                 return await self._srne_setting(spec, payload)
             return await self._deye_setting(spec, payload)
+        # The SRNE schedule action (svitgrid D-4094). No register spec has a
+        # recipe for it, so any other model answers it as unsupported.
+        if command_name in _srne.SCHEDULE_COMMANDS:
+            if not _srne.is_srne_model(self._cfg.get("model_id")):
+                raise NotImplementedError(command_name)
+            return await self._srne_setting(spec, payload, schedule=command_name)
 
         # 2. Find command
         cmd = _find_command(spec, command_name)
@@ -354,8 +360,11 @@ class WriteExecutor(BaseExecutor):
     def _manual_receipts(self) -> dict:
         return self._domain_data().setdefault(_pp.MANUAL_RECEIPTS, {})
 
-    async def _srne_setting(self, spec: RegisterSpec, payload: dict[str, Any]) -> dict[str, Any]:
-        """One SRNE setting (svitgrid D-2304): FC06 under the logger's lock."""
+    async def _srne_setting(
+        self, spec: RegisterSpec, payload: dict[str, Any], *, schedule: str | None = None
+    ) -> dict[str, Any]:
+        """One SRNE setting (svitgrid D-2304), or with *schedule* the named
+        schedule command (D-4094): FC06 under the logger's lock."""
         cfg = self._cfg
         protocol = cfg.get("protocol", spec.protocol)
         if protocol == "solarman_v5":
@@ -378,6 +387,16 @@ class WriteExecutor(BaseExecutor):
 
         async def write_word(address: int, word: int) -> None:
             await self._hass.async_add_executor_job(write_fn, cfg, unit_id, address, word)
+
+        if schedule is not None:
+            return await _srne.apply_srne_schedule(
+                command=schedule,
+                payload=payload,
+                read_ranges=read_ranges,
+                write_word=write_word,
+                sleep=self._sleep,
+                lock=logger_lock(cfg),
+            )
 
         inverter_id = self._inverter_id
 

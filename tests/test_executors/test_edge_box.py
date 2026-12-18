@@ -800,6 +800,60 @@ async def test_srne_setting_waits_for_s3_2_207_0(tmp_path, setting, version):
     assert await queue.async_pending_count("EC-1") == 0
 
 
+# The SRNE schedule action (svitgrid D-4094) needs the same board: older ones
+# have no schedule writer.
+_SRNE_SCHEDULE = {
+    "inverterId": "inv-1",
+    "identity": _SRNE_IDENTITY,
+    "values": {"chargeSlot1End": "06:00"},
+    "expected": {"chargeSlot1End": "07:00"},
+}
+
+
+@pytest.mark.parametrize("command", ["set_srne_schedule", "restore_srne_schedule"])
+@pytest.mark.parametrize("version", [None, "2.206.99"])
+async def test_srne_schedule_waits_for_s3_2_207_0(tmp_path, command, version):
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        ack_timeout_s=0.05,
+        store=_srne_store(version),
+        inverter={"modelId": "srne_anenji_12k", "transport": "solarman_v5"},
+    )
+    with pytest.raises(NotImplementedError, match="unsupported_srne_firmware"):
+        await executor.dispatch(command, dict(_SRNE_SCHEDULE), signing=SIGNING)
+    assert await queue.async_pending_count("EC-1") == 0
+
+
+@pytest.mark.parametrize("command", ["set_srne_schedule", "restore_srne_schedule"])
+async def test_srne_schedule_needs_a_signature_and_relays_unchanged(tmp_path, command):
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        store=_srne_store("2.207.0"),
+        inverter={"modelId": "srne_anenji_12k", "transport": "solarman_v5"},
+    )
+    with pytest.raises(PermissionError, match="unsigned_write"):
+        await executor.dispatch(command, dict(_SRNE_SCHEDULE))
+    result, row = await asyncio.gather(
+        executor.dispatch(command, dict(_SRNE_SCHEDULE), signing=SIGNING),
+        _box_acks(
+            queue,
+            "EC-1",
+            success=True,
+            result={"ok": True, "written": ["chargeSlot1End"], "readBack": {}, "message": None},
+            rejected=None,
+            reason=None,
+        ),
+    )
+    assert row["payload"] == _SRNE_SCHEDULE
+    assert result["ok"] is True
+
+
 @pytest.mark.parametrize("version", ["2.207.0", "2.210.3"])
 async def test_srne_setting_relays_unchanged_to_a_current_board(tmp_path, version):
     queue = await _queue(tmp_path)

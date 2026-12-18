@@ -61,6 +61,7 @@ from .eybond_at.ges_settings import is_manual_ges_write
 from .eybond_at.smg_settings import is_manual_smg_write
 from .file_log import LOG_SUBDIR
 from .harvest.read_now import find_triggers
+from .harvest.srne_settings import schedule_binding_failure as srne_schedule_binding_failure
 from .harvest_config_apply import (
     apply_add_inverter,
     apply_harvest_config_change,
@@ -1202,6 +1203,14 @@ async def process_command(
             is_manual_smg_write(cmd_type, payload) or is_manual_ges_write(cmd_type, payload)
         ):
             action, refusal = ACTION_REFUSE, "unsupported"
+        # An SRNE schedule command (svitgrid D-4094) runs only the identity,
+        # values and expected values its signature carries, at every level.
+        if action != ACTION_REFUSE:
+            schedule_refusal = srne_schedule_binding_failure(
+                str(cmd_type), signed_event_data, payload
+            )
+            if schedule_refusal is not None:
+                action, refusal = ACTION_REFUSE, schedule_refusal
         if action == ACTION_REFUSE:
             _LOGGER.warning("Refusing command %s (%s): %s", cmd_id, cmd_type, refusal)
             await _send_signed_ack(
