@@ -352,6 +352,9 @@ async def test_op2_relay_refuses_invalid_command_before_enqueue(tmp_path, change
         ("overloadBypassA11", "2.198.99"),
         ("dryContactModeA11", "2.198.99"),
         ("autoMainsOutputA11", "2.198.99"),
+        ("outputVoltageA11", "2.199.99"),
+        ("outputFrequencyA11", "2.199.99"),
+        ("bulkTimeA11", "2.199.99"),
     ],
 )
 async def test_manual_a11_requires_new_firmware(tmp_path, setting, version):
@@ -417,3 +420,71 @@ async def test_protection_relay_requires_matching_snapshot(tmp_path, change):
             signing={**SIGNING, "signedEventData": {**payload, "deviceId": "EC-1"}},
         )
     assert await queue.async_pending_count("EC-1") == 0
+
+
+@pytest.mark.parametrize(
+    "address,key,value,raw",
+    [
+        (606, "outputVoltageA11", 230, 2200),
+        (607, "outputFrequencyA11", 60, 5000),
+        (639, "bulkTimeA11", 0, 900),
+    ],
+)
+async def test_adopted_a11_output_requires_valid_preimage_and_readback(
+    tmp_path, address, key, value, raw
+):
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            return {"version": "2.200.0"}
+
+    identity = {"protocolNumber": 4, "deviceType": 0x8401, "firmware": "unit"}
+    body = dict(identity)
+
+    async def settings_for(_):
+        return {"kind": "smg", "body": body}
+
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        inverter={"modelId": "anenji_anj_11kw", "protocolId": "eybond_at"},
+        settings_for=settings_for,
+        store=Store(),
+        ack_timeout_s=2,
+    )
+    payload = {**identity, "inverterId": "inv-1", "setting": key, "value": value}
+
+    async def send():
+        return await executor.dispatch(
+            "set_inverter_setting",
+            payload,
+            signing={**SIGNING, "signedEventData": {**payload, "deviceId": "EC-1"}},
+        )
+
+    start = 600 if address < 630 else 630
+    words = [0] * (10 if start == 600 else 27)
+    for bad in (None, 65535, True):
+        if bad is not None:
+            words[address - start] = bad
+            body["blocks"] = [{"startRegister": start, "registers": words}]
+        with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+            await send()
+    words[address - start] = raw
+    payload.pop("firmware")
+    with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+        await send()
+    payload["firmware"] = "unit"
+    for received in (value, value + 1, None, False):
+        result, _ = await asyncio.gather(
+            send(),
+            _box_acks(
+                queue,
+                "EC-1",
+                success=True,
+                result={"ok": True, "readBack": received},
+                rejected=None,
+                reason=None,
+            ),
+        )
+        assert result["ok"] is (type(received) is int and received == value)

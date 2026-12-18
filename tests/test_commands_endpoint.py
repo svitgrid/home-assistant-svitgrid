@@ -723,12 +723,16 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("overloadBypassA11", 684),
             ("dryContactModeA11", 689),
             ("autoMainsOutputA11", 690),
+            ("outputVoltageA11", 606),
+            ("outputFrequencyA11", 607),
+            ("bulkTimeA11", 639),
             ("op2OutputA11", 609),
             ("op2OnHourA11", 610),
             ("op2OffHourA11", 611),
         )
         if address not in (608, 609, 610, 611) or protocol in (4, 6)
-        if address not in (677, 678, 681, 682, 683, 684, 689, 690) or protocol in (3, 4, 5, 6)
+        if address not in (606, 607, 639, 677, 678, 681, 682, 683, 684, 689, 690)
+        or protocol in (3, 4, 5, 6)
     ],
 )
 async def test_signed_display_reaches_eybond_once(hass, protocol, setting, address):
@@ -742,7 +746,8 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
 
     if protocol in (1, 2, 11):
         address = {"backlight": 305, "autoReturn": 306}[setting]
-    value = 100 if address == 608 else 1
+    value = {606: 230, 607: 60, 608: 100, 639: 900}.get(address, 1)
+    raw = {606: 2300, 607: 6000}.get(address, value)
     inverter = FakeAnenji(
         {
             **CAPTURED_REGISTERS,
@@ -750,7 +755,7 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
             609: 0,
             610: 0,
             611: 0,
-            address: 10 if address == 608 else 0,
+            address: {606: 2200, 607: 5000, 608: 10}.get(address, 0),
         }
     )
     hub = await connected_link(inverter)
@@ -769,9 +774,9 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
             "value": value,
             "nominalPackVoltage": 48,
         }
-        if setting.startswith("op2") or address in (677, 682, 683, 684, 689, 690):
+        if setting.startswith("op2") or address in (606, 607, 639, 677, 682, 683, 684, 689, 690):
             payload.update(protocolNumber=protocol, deviceType=0x7803)
-        if address in (682, 683, 684, 689, 690):
+        if address in (606, 607, 639, 682, 683, 684, 689, 690):
             payload["firmware"] = "7803_A6260126v1"
         body = _make_signed_body(
             private_key,
@@ -792,7 +797,7 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
                 assert reply["result"]["ok"] and reply["result"]["readBack"] == value
             else:
                 assert reply["deduped"]
-        assert inverter.writes == [(address, value)]
+        assert inverter.writes == [(address, raw)]
     finally:
         await inverter.close()
         await hub.stop()

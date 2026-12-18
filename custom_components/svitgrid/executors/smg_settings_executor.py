@@ -33,7 +33,7 @@ from ..eybond_at.smg_settings import (
     MANUAL_A11_BY_KEY,
     OP2_SETTINGS,
     OPTIONAL_A11_WORDS,
-    PROTECTION_A11_SETTINGS,
+    STRICT_A11_SETTINGS,
     SmgSetting,
     smg_settings_for,
     unevaluatable_constraints_for,
@@ -213,7 +213,7 @@ async def write_register_verified(
 
     try:
         words = await link.read_registers(address, 1, timeout_s=timeout_s)
-        read_back = words[0] if words else None
+        read_back = words[0] if len(words) == 1 and type(words[0]) is int else None
     except (TransactionFailed, TimeoutError) as err:
         return VerifiedWrite(
             ok=False,
@@ -429,9 +429,8 @@ class SmgSettingsExecutor(BaseExecutor):
                 message=f'unknown setting "{key}"',
             )
 
-        if (key in _PANEL_MODES or key in MANUAL_A11_BY_KEY) and (
-            type(display_value) not in (int, float)
-            or display_value not in range(setting.raw_min, setting.raw_max + 1)
+        if (key in _PANEL_MODES or key in MANUAL_A11_BY_KEY) and not setting.accepts_manual_value(
+            display_value
         ):
             return VerifiedWrite(
                 ok=False,
@@ -770,7 +769,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     "readBack": None,
                     "message": "Invalid Com A11 setting or target",
                 }
-            if MANUAL_A11_BY_KEY.get(key) in PROTECTION_A11_SETTINGS and (
+            if MANUAL_A11_BY_KEY.get(key) in STRICT_A11_SETTINGS and (
                 ("firmware" in payload) != ("firmware" in current)
             ):
                 return {"ok": False, "readBack": None, "message": "Inverter identity changed"}

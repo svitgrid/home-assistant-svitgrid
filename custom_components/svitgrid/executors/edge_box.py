@@ -15,7 +15,8 @@ from ..bms_roster import parse_semver
 from ..eybond_at.smg_settings import (
     MANUAL_A11_BY_KEY,
     OPTIONAL_A11_WORDS,
-    PROTECTION_A11_SETTINGS,
+    OUTPUT_AND_TIME_A11,
+    STRICT_A11_SETTINGS,
     valid_manual_a11_target,
 )
 from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
@@ -35,6 +36,7 @@ SMG_DISPLAY_MIN_S3 = (2, 195, 0)
 SMG_OP2_MIN_S3 = (2, 196, 0)
 SMG_RANGE_MIN_S3 = (2, 197, 0)
 SMG_PROTECTION_MIN_S3 = (2, 199, 0)
+SMG_OUTPUT_MIN_S3 = (2, 200, 0)
 
 # The commands the box refuses without a phone signature
 # (`command_requires_signature`, firmware `command_auth.c`), vendored from the
@@ -144,6 +146,7 @@ class EdgeBoxExecutor(BaseExecutor):
             if brand_kind(self._inverter, settings) != "priority":
                 raise NotImplementedError("unsupported_priority_profile")
         protection = False
+        output_or_time = False
         if command_name == "set_inverter_setting" and payload.get("setting") in (
             "backlight",
             "autoReturn",
@@ -159,8 +162,11 @@ class EdgeBoxExecutor(BaseExecutor):
             version = parse_semver(state.get("version")) if isinstance(state, dict) else None
             manual = MANUAL_A11_BY_KEY.get(payload["setting"])
             minimum = SMG_DISPLAY_MIN_S3
-            protection = manual in PROTECTION_A11_SETTINGS
-            if protection:
+            protection = manual in STRICT_A11_SETTINGS
+            output_or_time = manual in OUTPUT_AND_TIME_A11
+            if output_or_time:
+                minimum = SMG_OUTPUT_MIN_S3
+            elif protection:
                 minimum = SMG_PROTECTION_MIN_S3
             elif manual:
                 minimum = (
@@ -208,6 +214,23 @@ class EdgeBoxExecutor(BaseExecutor):
                     )
                 ):
                     raise NotImplementedError("unsupported_panel_target")
+                if output_or_time:
+                    blocks = identity.get("blocks")
+                    words = [
+                        word
+                        for block in (blocks if isinstance(blocks, list) else [])
+                        if isinstance(block, dict)
+                        and type(block.get("startRegister")) is int
+                        and isinstance(block.get("registers"), list)
+                        for address, word in enumerate(block["registers"], block["startRegister"])
+                        if address == manual.address
+                    ]
+                    if (
+                        len(words) != 1
+                        or type(words[0]) is not int
+                        or not manual.contains(words[0])
+                    ):
+                        raise NotImplementedError("unsupported_panel_target")
         elif protection:
             raise NotImplementedError("unsupported_panel_target")
         command_id = await self._queue.async_enqueue(
@@ -223,6 +246,20 @@ class EdgeBoxExecutor(BaseExecutor):
             # The box was forgotten while the command waited.
             raise RuntimeError("edge_box_forgotten")
         if row["state"] == "success":
+            if output_or_time:
+                result = row.get("result")
+                actual = result.get("readBack") if isinstance(result, dict) else None
+                if (
+                    type(actual) not in (int, float)
+                    or actual != payload["value"]
+                    or result.get("ok") is not True
+                ):
+                    return {
+                        "ok": False,
+                        "readBack": None,
+                        "message": "Unconfirmed Com A11 write",
+                        "commandId": command_id,
+                    }
             return {**(row["result"] or {}), "commandId": command_id}
         if row["state"] == "failed":
             # The box puts a refusal in the ack's `result`, as `{rejected:

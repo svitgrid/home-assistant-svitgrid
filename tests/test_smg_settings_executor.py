@@ -1013,3 +1013,55 @@ async def test_optional_a11_registers_read_independently(missing, key, other):
     with pytest.raises(TransactionFailed):
         await ex.dispatch("set_inverter_setting", payload)
     assert not session.writes
+
+
+@pytest.mark.parametrize("protocol", [1, 2, 3, 4, 5, 6, 11])
+@pytest.mark.parametrize(
+    "key,address,start,target,prior,word,invalid,invalid_word",
+    [
+        ("outputVoltageA11", 606, 220, 230, 2200, 2300, 225, 2250),
+        ("outputVoltageA11", 606, 230, 240, 2300, 2400, 200, 2000),
+        ("outputFrequencyA11", 607, 50, 60, 5000, 6000, 55, 5500),
+        ("bulkTimeA11", 639, 0, 900, 0, 900, 901, 901),
+    ],
+)
+async def test_a11_rating_or_timer(
+    protocol, key, address, start, target, prior, word, invalid, invalid_word
+):
+    session = FakeLink({184: protocol, address: prior})
+    session.identity = DeviceIdentity(protocol, 0x8401, "unit", "test")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv"
+    )
+    payload = {
+        "inverterId": "inv",
+        "setting": key,
+        "protocolNumber": protocol,
+        "deviceType": 0x8401,
+        "value": target,
+    }
+
+    async def send(change):
+        return await ex.dispatch("set_inverter_setting", payload | change)
+
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert not (await send({}))["ok"]
+    payload["firmware"] = "test"
+    if protocol not in (3, 4, 5, 6):
+        assert key not in settings
+        assert not (await send({}))["ok"]
+        assert not session.writes
+        return
+    assert settings[key] == start
+    for value in (target - 0.001, invalid, True, str(target), word if word != target else -1):
+        assert not (await send({"value": value}))["ok"]
+    for bad in (invalid_word, None):
+        session.registers[address] = bad
+        assert not (await send({}))["ok"]
+        assert key not in (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert not session.writes
+    session.registers[address] = prior
+    for value in (target, target, start):
+        result = await send({"value": value})
+        assert result["ok"] and result["readBack"] == value
+    assert session.writes == [(address, word), (address, prior)]

@@ -68,7 +68,12 @@ class SmgSetting:
     @property
     def is_measured_pack_setpoint(self) -> bool:
         """A DC setpoint whose bounds were measured on the pack itself."""
-        return self.unit == "V" and self.risk is SmgRisk.PROTECTIVE and not self.bounds_derived
+        return (
+            self.address != 606
+            and self.unit == "V"
+            and self.risk is SmgRisk.PROTECTIVE
+            and not self.bounds_derived
+        )
 
     def fits_double_pack(self, raw: int | None) -> bool:
         """Whether `raw` is a setpoint of a pack with twice this one's voltage."""
@@ -94,7 +99,20 @@ class SmgSetting:
         return round(display / self.scale)
 
     def contains(self, raw: int) -> bool:
+        if self.address == 606:
+            return raw in (2200, 2300, 2400)
+        if self.address == 607:
+            return raw in (5000, 6000)
         return self.raw_min <= raw <= self.raw_max
+
+    def accepts_manual_value(self, value: object) -> bool:
+        """Only whole display values from the menu, never rounded raw input."""
+        return (
+            type(value) in (int, float)
+            and value
+            in range(int(self.to_display(self.raw_min)), int(self.to_display(self.raw_max)) + 1)
+            and self.contains(self.to_raw(value))
+        )
 
 
 # Settings whose meaning and bounds do not depend on pack voltage: currents in
@@ -346,7 +364,13 @@ PROTECTION_A11_SETTINGS = (
     SmgSetting("dryContactModeA11", 689, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
     SmgSetting("autoMainsOutputA11", 690, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
 )
-_SHARED_A11 = (_INPUT, *PROTECTION_A11_SETTINGS)
+OUTPUT_AND_TIME_A11 = (
+    SmgSetting("outputVoltageA11", 606, 0.1, "V", 1, 2200, 2400, SmgRisk.PROTECTIVE),
+    SmgSetting("outputFrequencyA11", 607, 0.01, "Hz", 2, 5000, 6000, SmgRisk.PROTECTIVE),
+    SmgSetting("bulkTimeA11", 639, 1, "min", 0, 0, 900, SmgRisk.PROTECTIVE),
+)
+STRICT_A11_SETTINGS = (*OUTPUT_AND_TIME_A11, *PROTECTION_A11_SETTINGS)
+_SHARED_A11 = (_INPUT, *STRICT_A11_SETTINGS)
 OPTIONAL_A11_WORDS = {s.address: s for s in (_OVERLOAD, *_SHARED_A11)}
 MANUAL_A11_BY_KEY = {s.key: s for s in (*OP2_SETTINGS, *OPTIONAL_A11_WORDS.values())}
 
@@ -367,8 +391,7 @@ def valid_manual_a11_target(payload: dict) -> bool:
         and number in ((3, 4, 5, 6) if setting in _SHARED_A11 else (4, 6))
         and type(device) is int
         and 0 < device < 65535
-        and type(value) in (int, float)
-        and value in range(setting.raw_min, setting.raw_max + 1)
+        and setting.accepts_manual_value(value)
     )
 
 
