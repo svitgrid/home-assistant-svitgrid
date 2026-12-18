@@ -91,6 +91,16 @@ def ges_setting_for(key: object) -> GesSetting | None:
     return _BY_KEY.get(key) if isinstance(key, str) else None
 
 
+def is_manual_ges_write(command: str, payload: dict) -> bool:
+    """A GES setting write. Only the signed LAN settings route may dispatch it.
+
+    The cloud poller and a rule action refuse it, as they refuse a manual SMG
+    II write (`is_manual_smg_write`). The API refuses a cloud GES write to a
+    Home Assistant host with `host_unsupported` too.
+    """
+    return command == "set_inverter_setting" and ges_setting_for(payload.get("setting")) is not None
+
+
 def describe_ges_write_refusal(code: int, address: int, value: int) -> str:
     """The `<token>:<sentence>` message for a GES write refusal.
 

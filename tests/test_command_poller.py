@@ -1047,6 +1047,10 @@ async def test_loop_hands_the_polls_envelope_switch_to_each_command(
         "maxDischargeCurrentA11",
         "equalizationMinutesA11",
         "lithiumAutoActivationA11",
+        # The Anenji GES settings (D-3840): only the signed LAN route writes them.
+        "gesOutputPriority",
+        "gesChargerPriority",
+        "gesMaxOnGridPower",
     ],
 )
 @pytest.mark.parametrize("signed_setting", [None, "backlight"])

@@ -2195,6 +2195,10 @@ async def test_reading_value_uses_current_target_and_keeps_profile_gate(number):
         "maxDischargeCurrentA11",
         "equalizationMinutesA11",
         "lithiumAutoActivationA11",
+        # The Anenji GES settings (D-3840): only the signed LAN route writes them.
+        "gesOutputPriority",
+        "gesChargerPriority",
+        "gesMaxOnGridPower",
     ],
 )
 @pytest.mark.parametrize("relay", [False, True])
