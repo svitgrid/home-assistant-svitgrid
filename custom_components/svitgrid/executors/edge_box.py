@@ -19,6 +19,8 @@ from ..eybond_at.smg_settings import (
     P1_CONTROLS,
     P1_MODES,
     STRICT_A11_SETTINGS,
+    WINDOW_BASE,
+    WINDOW_FIELDS,
     valid_manual_smg_target,
 )
 from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
@@ -166,10 +168,13 @@ class EdgeBoxExecutor(BaseExecutor):
             version = parse_semver(state.get("version")) if isinstance(state, dict) else None
             manual = MANUAL_SMG_BY_KEY.get(payload["setting"])
             minimum = SMG_DISPLAY_MIN_S3
+            window = WINDOW_BASE.get(payload["setting"])
             p1 = manual in P1_CONTROLS
             protection = p1 or manual in STRICT_A11_SETTINGS
-            require_readback = p1 or manual in OUTPUT_AND_TIME_A11
-            if manual in P1_MODES:
+            require_readback = window is not None or p1 or manual in OUTPUT_AND_TIME_A11
+            if window is not None:
+                minimum = (2, 203, 0)
+            elif manual in P1_MODES:
                 minimum = SMG_P1_MODE_MIN_S3
             elif p1:
                 minimum = SMG_P1_SWITCH_MIN_S3
@@ -196,6 +201,22 @@ class EdgeBoxExecutor(BaseExecutor):
                 or not isinstance(event, dict)
                 or event.get("inverterId") != self._inverter_id
                 or event.get("deviceId") != self._device_id
+                or (
+                    window is not None
+                    and any(
+                        (k in event) != (k in payload)
+                        or type(event.get(k)) is not type(payload.get(k))
+                        or event.get(k) != payload.get(k)
+                        for k in (
+                            "protocolNumber",
+                            "deviceType",
+                            "firmware",
+                            "setting",
+                            "value",
+                            *WINDOW_FIELDS,
+                        )
+                    )
+                )
                 or (
                     p1
                     and any(
@@ -232,20 +253,34 @@ class EdgeBoxExecutor(BaseExecutor):
                     raise NotImplementedError("unsupported_panel_target")
                 if require_readback:
                     blocks = identity.get("blocks")
-                    words = [
-                        word
-                        for block in (blocks if isinstance(blocks, list) else [])
-                        if isinstance(block, dict)
-                        and type(block.get("startRegister")) is int
-                        and isinstance(block.get("registers"), list)
-                        for address, word in enumerate(block["registers"], block["startRegister"])
-                        if address == manual.address
-                    ]
-                    if (
-                        len(words) != 1
-                        or type(words[0]) is not int
-                        or not manual.contains(words[0])
-                    ):
+                    required = (
+                        {window + i: payload[field] for i, field in enumerate(WINDOW_FIELDS)}
+                        if window is not None
+                        else {manual.address: None}
+                    )
+                    seen = set()
+                    for block in blocks if isinstance(blocks, list) else []:
+                        if (
+                            not isinstance(block, dict)
+                            or type(block.get("startRegister")) is not int
+                            or not isinstance(block.get("registers"), list)
+                        ):
+                            raise NotImplementedError("unsupported_panel_target")
+                        for address, word in enumerate(block["registers"], block["startRegister"]):
+                            if address not in required:
+                                continue
+                            if (
+                                address in seen
+                                or type(word) is not int
+                                or (
+                                    word != required[address]
+                                    if window is not None
+                                    else not manual.contains(word)
+                                )
+                            ):
+                                raise NotImplementedError("unsupported_panel_target")
+                            seen.add(address)
+                    if seen != required.keys():
                         raise NotImplementedError("unsupported_panel_target")
         elif protection:
             raise NotImplementedError("unsupported_panel_target")
