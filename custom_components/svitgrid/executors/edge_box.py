@@ -13,11 +13,12 @@ from typing import TYPE_CHECKING, Any
 
 from ..bms_roster import parse_semver
 from ..eybond_at.smg_settings import (
-    MANUAL_A11_BY_KEY,
-    OPTIONAL_A11_WORDS,
+    MANUAL_SMG_BY_KEY,
+    OPTIONAL_MANUAL_WORDS,
     OUTPUT_AND_TIME_A11,
+    P1_SWITCHES,
     STRICT_A11_SETTINGS,
-    valid_manual_a11_target,
+    valid_manual_smg_target,
 )
 from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
 from ..settings_read_plan import ANENJI_MODELS
@@ -36,6 +37,7 @@ SMG_DISPLAY_MIN_S3 = (2, 195, 0)
 SMG_OP2_MIN_S3 = (2, 196, 0)
 SMG_RANGE_MIN_S3 = (2, 197, 0)
 SMG_PROTECTION_MIN_S3 = (2, 199, 0)
+SMG_P1_SWITCH_MIN_S3 = (2, 201, 0)
 SMG_OUTPUT_MIN_S3 = (2, 200, 0)
 
 # The commands the box refuses without a phone signature
@@ -146,13 +148,13 @@ class EdgeBoxExecutor(BaseExecutor):
             if brand_kind(self._inverter, settings) != "priority":
                 raise NotImplementedError("unsupported_priority_profile")
         protection = False
-        output_or_time = False
+        require_readback = False
         if command_name == "set_inverter_setting" and payload.get("setting") in (
             "backlight",
             "autoReturn",
             "buzzerModeA11",
             "powerSavingA11",
-            *MANUAL_A11_BY_KEY,
+            *MANUAL_SMG_BY_KEY,
         ):
             state = (
                 await self._store.get_edge_box_state(self._device_id)
@@ -160,17 +162,20 @@ class EdgeBoxExecutor(BaseExecutor):
                 else None
             )
             version = parse_semver(state.get("version")) if isinstance(state, dict) else None
-            manual = MANUAL_A11_BY_KEY.get(payload["setting"])
+            manual = MANUAL_SMG_BY_KEY.get(payload["setting"])
             minimum = SMG_DISPLAY_MIN_S3
-            protection = manual in STRICT_A11_SETTINGS
-            output_or_time = manual in OUTPUT_AND_TIME_A11
-            if output_or_time:
+            p1 = manual in P1_SWITCHES
+            protection = p1 or manual in STRICT_A11_SETTINGS
+            require_readback = p1 or manual in OUTPUT_AND_TIME_A11
+            if p1:
+                minimum = SMG_P1_SWITCH_MIN_S3
+            elif require_readback:
                 minimum = SMG_OUTPUT_MIN_S3
             elif protection:
                 minimum = SMG_PROTECTION_MIN_S3
             elif manual:
                 minimum = (
-                    SMG_RANGE_MIN_S3 if manual.address in OPTIONAL_A11_WORDS else SMG_OP2_MIN_S3
+                    SMG_RANGE_MIN_S3 if manual.address in OPTIONAL_MANUAL_WORDS else SMG_OP2_MIN_S3
                 )
             if version is None or version < minimum:
                 raise NotImplementedError("unsupported_lcd_firmware")
@@ -180,13 +185,20 @@ class EdgeBoxExecutor(BaseExecutor):
             model = self._inverter.get("modelId") if self._inverter else None
             if (
                 not isinstance(model, str)
-                or (manual and not valid_manual_a11_target(payload))
+                or (manual and not valid_manual_smg_target(payload))
                 or model not in ANENJI_MODELS
                 or not self._inverter_id
                 or payload.get("inverterId") != self._inverter_id
                 or not isinstance(event, dict)
                 or event.get("inverterId") != self._inverter_id
                 or event.get("deviceId") != self._device_id
+                or (
+                    p1
+                    and any(
+                        type(event.get(k)) is not type(payload[k]) or event[k] != payload[k]
+                        for k in ("protocolNumber", "deviceType", "firmware", "setting", "value")
+                    )
+                )
             ):
                 raise NotImplementedError("unsupported_panel_target")
         if (
@@ -214,7 +226,7 @@ class EdgeBoxExecutor(BaseExecutor):
                     )
                 ):
                     raise NotImplementedError("unsupported_panel_target")
-                if output_or_time:
+                if require_readback:
                     blocks = identity.get("blocks")
                     words = [
                         word
@@ -246,7 +258,7 @@ class EdgeBoxExecutor(BaseExecutor):
             # The box was forgotten while the command waited.
             raise RuntimeError("edge_box_forgotten")
         if row["state"] == "success":
-            if output_or_time:
+            if require_readback:
                 result = row.get("result")
                 actual = result.get("readBack") if isinstance(result, dict) else None
                 if (
@@ -257,7 +269,7 @@ class EdgeBoxExecutor(BaseExecutor):
                     return {
                         "ok": False,
                         "readBack": None,
-                        "message": "Unconfirmed Com A11 write",
+                        "message": "Unconfirmed SMG write",
                         "commandId": command_id,
                     }
             return {**(row["result"] or {}), "commandId": command_id}

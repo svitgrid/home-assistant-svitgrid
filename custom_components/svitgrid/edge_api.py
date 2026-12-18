@@ -375,7 +375,7 @@ def _snapshot_from_settings_body(box: EdgeBoxEntry, body) -> tuple[dict | None, 
                 and firmware.isprintable()
                 and firmware.strip()
             ):
-                brand_body["firmware"] = firmware.strip()
+                brand_body["firmware"] = firmware if device_type == 0x3501 else firmware.strip()
     return {
         "inverter_id": inverter_id,
         "model_id": model_id,

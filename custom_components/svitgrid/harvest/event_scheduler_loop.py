@@ -69,7 +69,7 @@ from ..edge_reading_pipeline import (
     carry_grid_relay,
     derive_grid_present_with_relay,
 )
-from ..eybond_at.smg_settings import is_manual_a11_write
+from ..eybond_at.smg_settings import is_manual_smg_write
 from ..operations_journal import SOURCE_INVERTER, now_iso, record_safely
 from ..zigbee_devices import zigbee_signal_from_doc
 from . import priority_profile as pp
@@ -228,8 +228,8 @@ async def _dispatch_all(
     for cmd_name, payload in commands:
         try:
             # A legacy custom action can name a generic command on start or restore.
-            if is_manual_a11_write(cmd_name, payload):
-                raise NotImplementedError("manual Com A11 setting")
+            if is_manual_smg_write(cmd_name, payload):
+                raise NotImplementedError("manual SMG setting")
             results.append((cmd_name, await executor.dispatch(cmd_name, payload, **kwargs)))
         except Exception as exc:  # noqa: BLE001
             if failure is None:

@@ -1065,3 +1065,62 @@ async def test_a11_rating_or_timer(
         result = await send({"value": value})
         assert result["ok"] and result["readBack"] == value
     assert session.writes == [(address, word), (address, prior)]
+
+
+@pytest.mark.parametrize(
+    "key,address",
+    [("overloadRestartP1", 308), ("overTempRestartP1", 309), ("overloadBypassP1", 310)],
+)
+async def test_p1_switch_requires_observed_identity_and_preimage(key, address):
+    link = FakeLink(
+        {
+            184: 1,
+            address: 1,
+            171: 0x3501,
+            **dict(enumerate([13109, 12337, 24385, 13874, 13616, 13106, 12918, 12544], 626)),
+        }
+    )
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+    payload = {
+        "inverterId": "inv",
+        "setting": key,
+        "value": 0,
+        "protocolNumber": 1,
+        "deviceType": 0x3501,
+        "firmware": "3501_A6250322v1",
+    }
+
+    async def send(**change):
+        return await ex.dispatch("set_inverter_setting", payload | change)
+
+    for number, device, fw in [
+        (11, 0x3501, payload["firmware"]),
+        (1, 0x3501, ""),
+        (1, 0x3501, "3501_A6251128v1"),
+        (1, 0x3501, "3501_A6250322v1 "),
+        (1, 0x3502, payload["firmware"]),
+    ]:
+        link.registers[184] = number
+        link.identity = DeviceIdentity(number, device, "unit", fw)
+        assert key not in (await ex.dispatch("read_inverter_settings", {}))["settings"]
+        assert not (await send())["ok"]
+        assert not (await send(protocolNumber=number, deviceType=device, firmware=fw))["ok"]
+    link.identity = DeviceIdentity(1, 0x3501, "unit", payload["firmware"])
+    for bad in [None, False, 2, 65535]:
+        link.registers[address] = bad
+        assert not (await send())["ok"]
+    link.registers[address] = 1
+    for bad in [None, True, 2, -1, 0.1]:
+        assert not (await send(value=bad))["ok"]
+    link.registers[626] = 0
+    assert not (await send())["ok"]
+    link.registers[626] = 13109
+    assert not (await send(firmware=None))["ok"]
+    assert not link.writes
+    assert (await ex.dispatch("read_inverter_settings", {}))["settings"][key] == 1
+    for value in [0, 0, 1]:
+        result = await send(value=value)
+        assert result["ok"] and result["readBack"] == value
+    assert link.writes == [(address, 0), (address, 1)]

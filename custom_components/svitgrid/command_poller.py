@@ -57,7 +57,7 @@ from .envelope_check import (
     value_bounds_refusal,
     value_bounds_target_id,
 )
-from .eybond_at.smg_settings import is_manual_a11_write
+from .eybond_at.smg_settings import is_manual_smg_write
 from .file_log import LOG_SUBDIR
 from .harvest.read_now import find_triggers
 from .harvest_config_apply import (
@@ -1195,8 +1195,8 @@ async def process_command(
         if action != ACTION_REFUSE and value_bounds_refusal(value_failed) is not None:
             action, refusal = ACTION_REFUSE, value_bounds_refusal(value_failed)
         # The poller receives a separate payload. Never authorize a manual
-        # Com A11 write here, even when envelope checks are report-only.
-        if action != ACTION_REFUSE and is_manual_a11_write(cmd_type, payload):
+        # SMG write here, even when envelope checks are report-only.
+        if action != ACTION_REFUSE and is_manual_smg_write(cmd_type, payload):
             action, refusal = ACTION_REFUSE, "unsupported"
         if action == ACTION_REFUSE:
             _LOGGER.warning("Refusing command %s (%s): %s", cmd_id, cmd_type, refusal)

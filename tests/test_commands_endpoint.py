@@ -723,6 +723,9 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("overloadBypassA11", 684),
             ("dryContactModeA11", 689),
             ("autoMainsOutputA11", 690),
+            ("overloadRestartP1", 308),
+            ("overTempRestartP1", 309),
+            ("overloadBypassP1", 310),
             ("outputVoltageA11", 606),
             ("outputFrequencyA11", 607),
             ("bulkTimeA11", 639),
@@ -730,6 +733,7 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("op2OnHourA11", 610),
             ("op2OffHourA11", 611),
         )
+        if address not in (308, 309, 310) or protocol == 1
         if address not in (608, 609, 610, 611) or protocol in (4, 6)
         if address not in (606, 607, 639, 677, 678, 681, 682, 683, 684, 689, 690)
         or protocol in (3, 4, 5, 6)
@@ -744,7 +748,8 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         wait_for,
     )
 
-    if protocol in (1, 2, 11):
+    p1 = address in (308, 309, 310)
+    if protocol in (1, 2, 11) and not p1:
         address = {"backlight": 305, "autoReturn": 306}[setting]
     value = {606: 230, 607: 60, 608: 100, 639: 900}.get(address, 1)
     raw = {606: 2300, 607: 6000}.get(address, value)
@@ -752,6 +757,16 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         {
             **CAPTURED_REGISTERS,
             184: protocol,
+            **(
+                {
+                    171: 0x3501,
+                    **dict(
+                        enumerate([13109, 12337, 24385, 13874, 13616, 13106, 12918, 12544], 626)
+                    ),
+                }
+                if p1
+                else {}
+            ),
             609: 0,
             610: 0,
             611: 0,
@@ -778,6 +793,8 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
             payload.update(protocolNumber=protocol, deviceType=0x7803)
         if address in (606, 607, 639, 682, 683, 684, 689, 690):
             payload["firmware"] = "7803_A6260126v1"
+        if p1:
+            payload.update(protocolNumber=1, deviceType=0x3501, firmware="3501_A6250322v1")
         body = _make_signed_body(
             private_key,
             "admin-key-1",
