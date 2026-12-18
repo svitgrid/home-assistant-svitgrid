@@ -4619,3 +4619,60 @@ async def test_a_native_anenji_on_protocol_11_advertises_its_catalogue_actions(
     assert advert["inv-11"]["modes"] == []
     assert set(advert["inv-11"]["writableActions"]) <= set(_VOCAB["actionTypes"])
     assert "writableActions" not in advert["inv-4"]
+
+
+async def test_a_native_anenji_advertises_its_soc_range_from_the_last_settings_read(
+    hass: HomeAssistant,
+):
+    """svitgrid D-3873: the island advert carries the SOC pair's range and
+    the owner's own pair, as the cloud capability does, from the last
+    settings read of a Lib-battery unit. A non-Lib or missing read carries
+    none; the executor still checks the cut-off on a fresh read."""
+    from types import SimpleNamespace
+
+    await _keystore(hass, _Admin())
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        data={
+            "api_key": "k",
+            "edge_device_id": "ed-1",
+            "cloud_ingest_enabled": False,
+            "inverters": [
+                {
+                    "inverter_id": inverter_id,
+                    "harvest_config": {"model_id": "anenji_anj_4200", "inverter_serial": "s-11"},
+                }
+                for inverter_id in ("lib", "agm", "unread")
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+
+    class _Hub:
+        def session_for(self, serial):
+            return SimpleNamespace(identity=SimpleNamespace(protocol_number=11))
+
+    def snapshot(battery_type: int) -> dict:
+        words = [0] * 30
+        words[0] = battery_type  # 322
+        words[19], words[20], words[21] = 20, 30, 15  # 341, 342, 343
+        return {
+            "kind": "smg",
+            "body": {"protocolNumber": 11, "blocks": [{"startRegister": 322, "registers": words}]},
+        }
+
+    state = _entry_state(hass, entry)
+    state["eybond_hub"] = _Hub()
+    state["settings_snapshots"] = {"lib": snapshot(8), "agm": snapshot(0)}
+    advert = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
+    assert advert["lib"]["actionBounds"] == {
+        "smg_soc_thresholds": {
+            "minSoc": 16,
+            "maxSoc": 100,
+            "currentBackToGridSoc": 20,
+            "currentBackToBatterySoc": 30,
+        }
+    }
+    assert "actionBounds" not in advert["agm"]
+    assert "actionBounds" not in advert["unread"]

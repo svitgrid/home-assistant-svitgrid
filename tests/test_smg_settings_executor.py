@@ -1986,6 +1986,53 @@ async def test_the_soc_pair_needs_a_lib_battery():
     assert session.writes == []
 
 
+@pytest.mark.parametrize("payload", [{}, _RULE_ID])
+async def test_the_soc_pair_refuses_back_to_grid_at_or_below_the_cutoff(payload):
+    # The bench unit cuts the battery at 15 % (343), so the unit would never
+    # reach a back-to-grid point of 15 % or less. The catalogue's
+    # lowDcCutoffBelowBackToUtility constraint refuses it on the block read
+    # just before the write, as the cloud's cut-off check does (D-3873).
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, session = _rule_executor()
+    soc = {**payload}
+    if payload:
+        soc |= {"backToGridSetting": "socBackToUtility", "backToBatterySetting": "socBackToBattery"}
+    with pytest.raises(SmgRuleRefused, match="lowDcCutoffBelowBackToUtility"):
+        await ex.dispatch(
+            "set_smg_soc_thresholds", {**soc, "backToGridSoc": 15, "backToBatterySoc": 40}
+        )
+    assert session.writes == []
+    # A cut-off lowered since: the same pair is fine.
+    session.registers[343] = 10
+    await ex.dispatch(
+        "set_smg_soc_thresholds", {**soc, "backToGridSoc": 15, "backToBatterySoc": 40}
+    )
+    assert session.registers[341] == 15
+
+
+async def test_the_soc_pair_restore_is_refused_under_a_cutoff_raised_since():
+    # The unit would never reach the owner's old back-to-grid point now, so
+    # the restore writes nothing and says why.
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, session = _rule_executor({343: 30})
+    with pytest.raises(SmgRuleRefused, match="lowDcCutoffBelowBackToUtility"):
+        await ex.dispatch(
+            "restore_smg_soc_thresholds", {"backToGridSoc": 20, "backToBatterySoc": 40}
+        )
+    assert session.writes == []
+
+
+async def test_the_island_values_order_is_checked_too():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, session = _rule_executor()
+    with pytest.raises(SmgRuleRefused, match="back_to_grid_not_below_back_to_battery"):
+        await ex.dispatch("set_smg_soc_thresholds", {"backToGridSoc": 40, "backToBatterySoc": 40})
+    assert session.writes == []
+
+
 async def test_the_island_names_values_only_and_the_live_catalogue_picks_the_key():
     ex, session = _rule_executor()
     ack = await ex.dispatch("set_grid_charge_current", {"currentA": 20})

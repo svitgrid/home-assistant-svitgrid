@@ -748,7 +748,11 @@ def _inverter_adverts(hass, boxes: list[EdgeBoxEntry]) -> dict[str, dict]:
                     "host": "ha",
                     # The app's read-source switch reads it on a true island.
                     "readSource": "native" if inverter.get("harvest_config") else "relay",
-                    **_native_smg_writes(state.get("eybond_hub"), inverter),
+                    **_native_smg_writes(
+                        state.get("eybond_hub"),
+                        inverter,
+                        (state.get("settings_snapshots") or {}).get(inverter_id),
+                    ),
                 }
     for box in boxes:
         for inverter_id in box.inverter_ids:
@@ -757,11 +761,15 @@ def _inverter_adverts(hass, boxes: list[EdgeBoxEntry]) -> dict[str, dict]:
     return adverts
 
 
-def _native_smg_writes(hub, inverter: dict) -> dict:
+def _native_smg_writes(hub, inverter: dict, snapshot: dict | None = None) -> dict:
     """The writes of an Anenji this integration reads over its own collector
     (svitgrid D-3873): its three catalogue actions, once the connected unit
     reports protocol 11, the one map whose catalogue has their registers.
-    Nothing otherwise, so the app keeps its rule for the inverter."""
+    Nothing otherwise, so the app keeps its rule for the inverter.
+
+    ``actionBounds`` carries the SOC pair's range and the owner's own pair
+    from *snapshot*, the last settings read, as the cloud capability does.
+    The executor checks the cut-off again on a fresh read before it writes."""
     config = inverter.get("harvest_config") or {}
     if not isinstance(config, dict) or config.get("model_id") not in SMG_RULE_MODELS or hub is None:
         return {}
@@ -769,7 +777,43 @@ def _native_smg_writes(hub, inverter: dict) -> dict:
     identity = getattr(session, "identity", None)
     if getattr(identity, "protocol_number", None) != SMG_RULE_PROTOCOL:
         return {}
-    return {"writableActions": list(SMG_RULE_ACTIONS), "modes": []}
+    advert: dict = {"writableActions": list(SMG_RULE_ACTIONS), "modes": []}
+    soc = _smg_soc_bounds(snapshot)
+    if soc is not None:
+        advert["actionBounds"] = {"smg_soc_thresholds": soc}
+    return advert
+
+
+# Protocol 11 registers of the SOC pair (svitgrid D-3873): the battery type
+# and its Lib value, back-to-grid, back-to-battery and the low DC cut-off.
+_SMG_SOC_WORDS = {"type": 322, "grid": 341, "battery": 342, "cutoff": 343}
+_SMG_BATTERY_LIB = 8
+
+
+def _smg_soc_bounds(snapshot: dict | None) -> dict | None:
+    """The SOC pair's range and owner pair from an SMG settings read, or None
+    when the read is missing, not protocol 11, not a Lib battery, or holds a
+    word outside 0..100."""
+    body = (snapshot or {}).get("body") if isinstance(snapshot, dict) else None
+    if not isinstance(body, dict) or body.get("protocolNumber") != SMG_RULE_PROTOCOL:
+        return None
+    words: dict[int, int] = {}
+    for block in body.get("blocks") or []:
+        start = block.get("startRegister") if isinstance(block, dict) else None
+        registers = block.get("registers") if isinstance(block, dict) else None
+        if type(start) is int and isinstance(registers, list):
+            words.update({start + i: w for i, w in enumerate(registers) if type(w) is int})
+    held = {name: words.get(address) for name, address in _SMG_SOC_WORDS.items()}
+    if held["type"] != _SMG_BATTERY_LIB:
+        return None
+    if any(held[k] is None or not 0 <= held[k] <= 100 for k in ("grid", "battery", "cutoff")):
+        return None
+    return {
+        "minSoc": held["cutoff"] + 1,
+        "maxSoc": 100,
+        "currentBackToGridSoc": held["grid"],
+        "currentBackToBatterySoc": held["battery"],
+    }
 
 
 # The Zigbee conditions an edge island evaluates from its boxes' devices
