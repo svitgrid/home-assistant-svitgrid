@@ -741,3 +741,61 @@ async def test_write_executor_keeps_deye_settings_off_srne(monkeypatch):
     ex = _executor(_Hass(), model_id="victron_multiplus_ii_gx_6k5")
     with pytest.raises(NotImplementedError):
         await ex.dispatch("set_inverter_setting", {"setting": "buzzer", "value": 0})
+
+
+# ── From the add-on's command entry point ──────────────────────────────
+#
+# The app sends an SRNE write to the add-on as a signed LAN command
+# (POST /api/svitgrid/commands). It must reach the native WriteExecutor's
+# SRNE writer, not stop at the command list or the view.
+
+
+async def _post_srne_command(hass, monkeypatch, inv: FakeSrne, payload: dict):
+    from custom_components.svitgrid.http_views import SvitgridCommandsView
+    from custom_components.svitgrid.signing import generate_keypair
+    from tests.test_commands_endpoint import (
+        ISLAND_KEY,
+        _FakeRequest,
+        _install_executor,
+        _install_keystore,
+        _make_signed_body,
+    )
+
+    _patch_transport(monkeypatch, inv)
+    private_key, pub_hex = generate_keypair()
+    _install_keystore(hass, trusted_public_keys_hex={"phone-1": pub_hex})
+    _install_executor(hass, "inv-1", _executor(hass))
+    body = _make_signed_body(private_key, "phone-1", "set_inverter_setting", payload)
+    resp = await SvitgridCommandsView().post(
+        _FakeRequest(hass, island_key_header=ISLAND_KEY, body=body)
+    )
+    return resp.status, json.loads(resp.body)
+
+
+@pytest.mark.asyncio
+async def test_a_signed_lan_command_reaches_the_srne_writer(hass, monkeypatch):
+    inv = FakeSrne()
+    status, data = await _post_srne_command(
+        hass,
+        monkeypatch,
+        inv,
+        {"inverterId": "inv-1", "setting": "lowSocAlarm", "value": 25, "identity": IDENTITY},
+    )
+    assert status == 200, data
+    assert data["result"] == {"ok": True, "readBack": 25, "message": None}
+    assert inv.words[57374] == 25
+
+
+@pytest.mark.asyncio
+async def test_a_signed_lan_command_keeps_the_high_byte_guard(hass, monkeypatch):
+    # 0xE00F holds a second value in its high byte: the writer refuses.
+    inv = FakeSrne(words={57359: (3 << 8) | 5})
+    status, data = await _post_srne_command(
+        hass,
+        monkeypatch,
+        inv,
+        {"inverterId": "inv-1", "setting": "dischargeCutoffSoc", "value": 10, "identity": IDENTITY},
+    )
+    assert status == 200, data
+    assert data["result"]["ok"] is False
+    assert inv.words[57359] == (3 << 8) | 5
