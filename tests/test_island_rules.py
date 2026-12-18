@@ -308,7 +308,7 @@ def test_the_event_runs_once_the_rule_has_restored():
     rule = _rule(_LOW_SOC)
     rule["executionState"] = {"status": "idle", "pausedBy": "event-1"}
     decision = evaluate_event(event, _reading(), {"status": "idle"}, _NOW, TZ, others=[rule])
-    assert decision.new_state["status"] in ("pending_condition", "active")
+    assert decision.new_state["status"] == "pending_condition"
     assert "skipReason" not in decision.new_state
 
 
@@ -449,11 +449,6 @@ def _smg_reading() -> dict:
     return {**_reading(batterySoc=50), "timestamp": _NOW.isoformat()}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="D-3874: _evaluate_priority never pauses a priority_profile rule for a windowed "
-    "event; the fix is left to the priority-profile owner (feat/anj-prio-2304)",
-)
 def test_an_smg_event_pauses_a_priority_rule_and_the_rule_restores_its_apply():
     held = {
         "status": "active",
@@ -479,11 +474,6 @@ def test_an_smg_event_pauses_a_priority_rule_and_the_rule_restores_its_apply():
     assert "priorityProfilePrev" not in decision.new_state
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="D-3874: _evaluate_priority never pauses a priority_profile rule for a windowed "
-    "event; the fix is left to the priority-profile owner (feat/anj-prio-2304)",
-)
 def test_an_smg_event_waits_until_the_priority_rule_has_restored():
     rule = _priority_rule({"status": "active", "priorityProfilePrev": _SMG_PREV})
     decision = evaluate_event(
@@ -515,3 +505,24 @@ def test_an_smg_event_applies_once_the_rule_is_paused():
     assert decision.action == "activate"
     assert [c[0] for c in decision.commands] == ["apply_priority_profile"]
     assert decision.commands[0][1]["profile"] == "battery_first"
+
+
+def test_a_paused_priority_rule_resumes_after_the_window_with_a_fresh_apply():
+    rule = _priority_rule({"status": "idle", "pausedBy": "event-1"})
+    ended = _use_battery_window(schedule=_EVENING)
+    decision = evaluate_event(
+        rule,
+        _smg_reading(),
+        rule["executionState"],
+        _NOW,
+        TZ,
+        others=[ended],
+        inverter=_SMG,
+        settings=_SMG_SETTINGS,
+    )
+    assert "pausedBy" not in decision.new_state
+    assert decision.commands == []
+    # The next apply's ack records the owner's values; no prev carries over.
+    assert "priorityProfilePrev" not in decision.new_state
+    assert "priorityApplyCmdId" not in decision.new_state
+    assert decision.new_state["status"] == "pending_condition"
