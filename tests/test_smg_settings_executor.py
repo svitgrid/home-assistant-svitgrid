@@ -1068,10 +1068,17 @@ async def test_a11_rating_or_timer(
 
 
 @pytest.mark.parametrize(
-    "key,address",
-    [("overloadRestartP1", 308), ("overTempRestartP1", 309), ("overloadBypassP1", 310)],
+    "key,address,maximum",
+    [
+        ("overloadRestartP1", 308, 1),
+        ("overTempRestartP1", 309, 1),
+        ("overloadBypassP1", 310, 1),
+        ("acInputRangeP1", 302, 2),
+        ("buzzerModeP1", 303, 3),
+        ("autoMainsOutputP1", 338, 1),
+    ],
 )
-async def test_p1_switch_requires_observed_identity_and_preimage(key, address):
+async def test_p1_control_requires_observed_identity_and_preimage(key, address, maximum):
     link = FakeLink(
         {
             184: 1,
@@ -1108,11 +1115,11 @@ async def test_p1_switch_requires_observed_identity_and_preimage(key, address):
         assert not (await send())["ok"]
         assert not (await send(protocolNumber=number, deviceType=device, firmware=fw))["ok"]
     link.identity = DeviceIdentity(1, 0x3501, "unit", payload["firmware"])
-    for bad in [None, False, 2, 65535]:
+    for bad in [None, False, maximum + 1, 65535]:
         link.registers[address] = bad
         assert not (await send())["ok"]
     link.registers[address] = 1
-    for bad in [None, True, 2, -1, 0.1]:
+    for bad in [None, True, maximum + 1, -1, 0.1]:
         assert not (await send(value=bad))["ok"]
     link.registers[626] = 0
     assert not (await send())["ok"]
@@ -1120,7 +1127,7 @@ async def test_p1_switch_requires_observed_identity_and_preimage(key, address):
     assert not (await send(firmware=None))["ok"]
     assert not link.writes
     assert (await ex.dispatch("read_inverter_settings", {}))["settings"][key] == 1
-    for value in [0, 0, 1]:
+    for value in [0, 0, *range(1, maximum + 1)]:
         result = await send(value=value)
         assert result["ok"] and result["readBack"] == value
-    assert link.writes == [(address, 0), (address, 1)]
+    assert link.writes == [(address, value) for value in range(maximum + 1)]

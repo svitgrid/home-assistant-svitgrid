@@ -16,7 +16,8 @@ from ..eybond_at.smg_settings import (
     MANUAL_SMG_BY_KEY,
     OPTIONAL_MANUAL_WORDS,
     OUTPUT_AND_TIME_A11,
-    P1_SWITCHES,
+    P1_CONTROLS,
+    P1_MODES,
     STRICT_A11_SETTINGS,
     valid_manual_smg_target,
 )
@@ -37,6 +38,7 @@ SMG_DISPLAY_MIN_S3 = (2, 195, 0)
 SMG_OP2_MIN_S3 = (2, 196, 0)
 SMG_RANGE_MIN_S3 = (2, 197, 0)
 SMG_PROTECTION_MIN_S3 = (2, 199, 0)
+SMG_P1_MODE_MIN_S3 = (2, 202, 0)
 SMG_P1_SWITCH_MIN_S3 = (2, 201, 0)
 SMG_OUTPUT_MIN_S3 = (2, 200, 0)
 
@@ -164,10 +166,12 @@ class EdgeBoxExecutor(BaseExecutor):
             version = parse_semver(state.get("version")) if isinstance(state, dict) else None
             manual = MANUAL_SMG_BY_KEY.get(payload["setting"])
             minimum = SMG_DISPLAY_MIN_S3
-            p1 = manual in P1_SWITCHES
+            p1 = manual in P1_CONTROLS
             protection = p1 or manual in STRICT_A11_SETTINGS
             require_readback = p1 or manual in OUTPUT_AND_TIME_A11
-            if p1:
+            if manual in P1_MODES:
+                minimum = SMG_P1_MODE_MIN_S3
+            elif p1:
                 minimum = SMG_P1_SWITCH_MIN_S3
             elif require_readback:
                 minimum = SMG_OUTPUT_MIN_S3
