@@ -592,6 +592,7 @@ async def read_holding_blocks(
     *,
     optional=(),
     optional_blocks=(),
+    trailing_optional_blocks=(),
     chunk_size: int = 25,
     pause_s: float = 0.0,
     errors_out: list[str] | None = None,
@@ -606,7 +607,9 @@ async def read_holding_blocks(
     does not fail the read (MUST's edition and pack words: the firmware
     posts its body without them). ``optional_blocks`` are whole blocks read
     first, in ``chunk_size`` pieces, whose absence does not fail the read
-    either (an SRNE's identity, svitgrid D-2304).
+    either (an SRNE's identity, svitgrid D-2304). ``trailing_optional_blocks``
+    are the same, read after every other block (an SRNE's per-slot words,
+    which a unit may not answer).
 
     ``pause_s``, when set, is slept between two requests on the connection.
 
@@ -635,7 +638,7 @@ async def read_holding_blocks(
     # Build every chunk's range up front and read them all in ONE transport
     # call (one TCP connection) — see read_config_registers' docstring.
     ranges: list[tuple[int, int, int, str]] = []
-    for start, count in (*optional_blocks, *blocks):
+    for start, count in (*optional_blocks, *blocks, *trailing_optional_blocks):
         offset = 0
         while offset < count:
             chunk_count = min(chunk_size, count - offset)
@@ -672,7 +675,7 @@ async def read_holding_blocks(
     for address in optional:
         if address in slot:
             words[address] = slot[address]
-    for start, count in optional_blocks:
+    for start, count in (*optional_blocks, *trailing_optional_blocks):
         for address in range(start, start + count):
             if address in slot:
                 words[address] = slot[address]
@@ -760,6 +763,7 @@ async def read_settings_snapshot(
             plan.blocks,
             optional=plan.extra.get("optional", ()),
             optional_blocks=plan.extra.get("optional_blocks", ()),
+            trailing_optional_blocks=plan.extra.get("trailing_optional_blocks", ()),
             chunk_size=plan.extra.get("chunk_size", 25),
             pause_s=plan.extra.get("pause_s", 0.0),
             errors_out=errors_out,

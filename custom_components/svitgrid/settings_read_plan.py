@@ -323,12 +323,14 @@ def settings_read_plan_for(
         return SettingsReadPlan(kind="luxpower", blocks=LUXPOWER_SETTINGS_BLOCKS)
     if kind == "srne":
         # Identity first, as optional blocks: a unit that refuses them still
-        # mirrors. Every request holds 20 words or fewer, 50 ms apart.
+        # mirrors. The catalogue's optional blocks come last, for the same
+        # reason. Every request holds 20 words or fewer, 50 ms apart.
         return SettingsReadPlan(
             kind="srne",
             blocks=SRNE_CATALOGUE.read_blocks,
             extra={
                 "optional_blocks": SRNE_CATALOGUE.identity_blocks,
+                "trailing_optional_blocks": SRNE_CATALOGUE.optional_read_blocks,
                 "chunk_size": SRNE_CATALOGUE.max_per_read,
                 "pause_s": SRNE_PAUSE_S,
             },
@@ -551,8 +553,8 @@ def onboarding_body(kind: str, settings: dict) -> tuple[dict | None, str | None]
 
 def _checked_srne_body(settings: dict) -> tuple[dict | None, str | None]:
     """An SRNE body as the contract has it: ``protocol``, an optional
-    ``identity`` (four version words and a serial), and the catalogue's six
-    blocks in order."""
+    ``identity`` (four version words and a serial), the catalogue's required
+    blocks in order, then any of its optional blocks, in order and whole."""
     if settings.get("protocol") != "srne":
         return None, "bad_body"
     body: dict = {"protocol": "srne"}
@@ -568,7 +570,18 @@ def _checked_srne_body(settings: dict) -> tuple[dict | None, str | None]:
         ):
             return None, "bad_body"
         body["identity"] = {"versions": list(versions), "serial": serial}
-    blocks, error = _checked_blocks(settings.get("blocks"), SRNE_CATALOGUE.read_blocks)
+    blocks = settings.get("blocks")
+    required = len(SRNE_CATALOGUE.read_blocks)
+    expected = SRNE_CATALOGUE.read_blocks
+    if isinstance(blocks, list) and len(blocks) > required:
+        # The optional blocks the body carries, each named once, in order.
+        starts = [b.get("startRegister") if isinstance(b, dict) else None for b in blocks]
+        optional = {start: (start, count) for start, count in SRNE_CATALOGUE.optional_read_blocks}
+        present = starts[required:]
+        if any(s not in optional for s in present) or present != sorted(set(present)):
+            return None, "bad_range"
+        expected = (*expected, *(optional[s] for s in present))
+    blocks, error = _checked_blocks(blocks, expected)
     if error:
         return None, error
     body["blocks"] = blocks

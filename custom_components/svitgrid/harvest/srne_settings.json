@@ -23,8 +23,16 @@
       "count": 1
     },
     {
+      "start": 57359,
+      "count": 1
+    },
+    {
       "start": 57373,
       "count": 4
+    },
+    {
+      "start": 57382,
+      "count": 14
     },
     {
       "start": 57860,
@@ -43,10 +51,28 @@
       "count": 1
     }
   ],
+  "optionalReadBlocks": [
+    {
+      "start": 57403,
+      "count": 6
+    },
+    {
+      "start": 57415,
+      "count": 6
+    }
+  ],
   "neverRead": [
     [
       529,
       529
+    ],
+    [
+      57409,
+      57414
+    ],
+    [
+      57421,
+      57421
     ],
     [
       57862,
@@ -130,6 +156,21 @@
       "rawMax": 100,
       "writable": true,
       "risk": "protective"
+    },
+    {
+      "key": "dischargeCutoffSoc",
+      "address": 57359,
+      "group": "battery",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 100,
+      "writable": true,
+      "risk": "protective",
+      "writeGuard": "highByteZero",
+      "note": "P17 packs a charge cut-off into the high byte; P208, RAR, SM and SQ read one value. The write is refused unless the high byte reads 0, and it writes the high byte as 0, so the high byte never changes."
     },
     {
       "key": "outputPriority",
@@ -265,6 +306,310 @@
       "risk": "routine"
     },
     {
+      "key": "chargeSlot1Start",
+      "address": 57382,
+      "group": "schedule",
+      "encoding": "clock",
+      "rawMin": 0,
+      "rawMax": 5947,
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "chargeSlot1End",
+      "address": 57383,
+      "group": "schedule",
+      "encoding": "clock",
+      "rawMin": 0,
+      "rawMax": 5947,
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "chargeSlot2Start",
+      "address": 57384,
+      "group": "schedule",
+      "encoding": "clock",
+      "rawMin": 0,
+      "rawMax": 5947,
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "chargeSlot2End",
+      "address": 57385,
+      "group": "schedule",
+      "encoding": "clock",
+      "rawMin": 0,
+      "rawMax": 5947,
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "chargeSlot3Start",
+      "address": 57386,
+      "group": "schedule",
+      "encoding": "clock",
+      "rawMin": 0,
+      "rawMax": 5947,
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "chargeSlot3End",
+      "address": 57387,
+      "group": "schedule",
+      "encoding": "clock",
+      "rawMin": 0,
+      "rawMax": 5947,
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "timedChargeEnable",
+      "address": 57388,
+      "group": "schedule",
+      "encoding": "switch",
+      "writable": true,
+      "risk": "protective"
+    },
+    {
+      "key": "dischargeSlot1Start",
+      "address": 57389,
+      "group": "schedule",
+      "encoding": "clock",
+      "rawMin": 0,
+      "rawMax": 5947,
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "dischargeSlot1End",
+      "address": 57390,
+      "group": "schedule",
+      "encoding": "clock",
+      "rawMin": 0,
+      "rawMax": 5947,
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "dischargeSlot2Start",
+      "address": 57391,
+      "group": "schedule",
+      "encoding": "clock",
+      "rawMin": 0,
+      "rawMax": 5947,
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "dischargeSlot2End",
+      "address": 57392,
+      "group": "schedule",
+      "encoding": "clock",
+      "rawMin": 0,
+      "rawMax": 5947,
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "dischargeSlot3Start",
+      "address": 57393,
+      "group": "schedule",
+      "encoding": "clock",
+      "rawMin": 0,
+      "rawMax": 5947,
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "dischargeSlot3End",
+      "address": 57394,
+      "group": "schedule",
+      "encoding": "clock",
+      "rawMin": 0,
+      "rawMax": 5947,
+      "writable": true,
+      "risk": "routine"
+    },
+    {
+      "key": "timedDischargeEnable",
+      "address": 57395,
+      "group": "schedule",
+      "encoding": "switch",
+      "writable": true,
+      "risk": "protective"
+    },
+    {
+      "key": "chargeSlot1StopSoc",
+      "address": 57403,
+      "group": "schedule",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 100,
+      "writable": true,
+      "risk": "protective",
+      "optional": true
+    },
+    {
+      "key": "chargeSlot2StopSoc",
+      "address": 57404,
+      "group": "schedule",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 100,
+      "writable": true,
+      "risk": "protective",
+      "optional": true
+    },
+    {
+      "key": "chargeSlot3StopSoc",
+      "address": 57405,
+      "group": "schedule",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 100,
+      "writable": true,
+      "risk": "protective",
+      "optional": true
+    },
+    {
+      "key": "dischargeSlot1StopSoc",
+      "address": 57406,
+      "group": "schedule",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 100,
+      "writable": true,
+      "risk": "protective",
+      "optional": true
+    },
+    {
+      "key": "dischargeSlot2StopSoc",
+      "address": 57407,
+      "group": "schedule",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 100,
+      "writable": true,
+      "risk": "protective",
+      "optional": true
+    },
+    {
+      "key": "dischargeSlot3StopSoc",
+      "address": 57408,
+      "group": "schedule",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 100,
+      "writable": true,
+      "risk": "protective",
+      "optional": true
+    },
+    {
+      "key": "dischargeSlot1MaxPower",
+      "address": 57415,
+      "group": "schedule",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "W",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 12000,
+      "writable": true,
+      "risk": "protective",
+      "optional": true
+    },
+    {
+      "key": "dischargeSlot2MaxPower",
+      "address": 57416,
+      "group": "schedule",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "W",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 12000,
+      "writable": true,
+      "risk": "protective",
+      "optional": true
+    },
+    {
+      "key": "dischargeSlot3MaxPower",
+      "address": 57417,
+      "group": "schedule",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "W",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 12000,
+      "writable": true,
+      "risk": "protective",
+      "optional": true
+    },
+    {
+      "key": "chargeSlot1MaxPower",
+      "address": 57418,
+      "group": "schedule",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "W",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 12000,
+      "writable": true,
+      "risk": "protective",
+      "optional": true
+    },
+    {
+      "key": "chargeSlot2MaxPower",
+      "address": 57419,
+      "group": "schedule",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "W",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 12000,
+      "writable": true,
+      "risk": "protective",
+      "optional": true
+    },
+    {
+      "key": "chargeSlot3MaxPower",
+      "address": 57420,
+      "group": "schedule",
+      "encoding": "scalar",
+      "scale": 1,
+      "unit": "W",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 12000,
+      "writable": true,
+      "risk": "protective",
+      "optional": true
+    },
+    {
       "key": "batteryType",
       "address": 57348,
       "group": "battery",
@@ -313,5 +658,10 @@
       "above": "mainsSwitchSoc",
       "reason": "In SBU mode the unit goes to mains at or below mainsSwitchSoc and back to the battery at or above batterySwitchSoc. A return level at or below the switch level would make it cycle."
     }
-  ]
+  ],
+  "encodings": {
+    "clock": "hour * 256 + minute; hour 0-23, minute 0-59 (raw 0-5947); shown as HH:MM",
+    "writeGuard.highByteZero": "read the word first; refuse unless its high byte is 0; write the value with the high byte 0",
+    "optional": "in optionalReadBlocks: the snapshot carries the block only when the unit answers it; the setting reads as not read until then, and each write still pre-reads the word"
+  }
 }

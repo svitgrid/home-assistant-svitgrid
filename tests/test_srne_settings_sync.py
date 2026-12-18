@@ -24,7 +24,7 @@ from custom_components.svitgrid.settings_sync import (
     settings_sync_tick,
 )
 
-from .harvest.test_srne_settings import IDENTITY, SETTINGS_WORDS, _identity_words
+from .harvest.test_srne_settings import IDENTITY, OPTIONAL_WORDS, SETTINGS_WORDS, _identity_words
 
 MODEL = "srne_anenji_12k"
 
@@ -69,7 +69,7 @@ def _inv(protocol="solarman_v5"):
 
 def _stub(monkeypatch, *, fail=(), words=None):
     calls: list[dict] = []
-    every = {**_identity_words(), **SETTINGS_WORDS, **(words or {})}
+    every = {**_identity_words(), **SETTINGS_WORDS, **OPTIONAL_WORDS, **(words or {})}
 
     def fake_read(cfg, ranges, *, pause_s=0.0):
         calls.append({"ranges": list(ranges), "pause_s": pause_s})
@@ -111,8 +111,10 @@ async def test_the_read_asks_for_20_words_at_most_with_a_pause(monkeypatch):
     assert calls[0]["pause_s"] == srne.PAUSE_S
     assert all(count <= 20 for _u, _s, count, _fc in ranges)
     read = {a for _u, s, c, _fc in ranges for a in range(s, s + c)}
-    assert not read & {0x0211, 0xE206, 0xE207}
-    assert read >= {20, 53, 72, 57348, 57886}
+    assert not read & {0x0211, 0xE206, 0xE207, *range(0xE041, 0xE047), 0xE04D}
+    assert read >= {20, 53, 72, 57348, 57359, 57382, 57395, 57886, 57403, 57420}
+    # The optional blocks come last, after every required block.
+    assert [(s, c) for _u, s, c, _fc in ranges][-2:] == [(57403, 6), (57415, 6)]
 
 
 async def test_a_read_is_kept_and_uploaded_when_cloud_copy_is_on(monkeypatch):
@@ -133,7 +135,7 @@ async def test_a_read_is_kept_and_uploaded_when_cloud_copy_is_on(monkeypatch):
     assert body["protocol"] == "srne"
     assert body["identity"] == IDENTITY
     assert [b["startRegister"] for b in body["blocks"]] == [
-        s for s, _c in srne.CATALOGUE.read_blocks
+        s for s, _c in (*srne.CATALOGUE.read_blocks, *srne.CATALOGUE.optional_read_blocks)
     ]
     assert api.calls == [
         {"api_key": "key", "inverter_id": "inv-1", "model_id": MODEL, "body": body}
@@ -193,6 +195,42 @@ async def test_a_unit_that_refuses_the_identity_still_mirrors(monkeypatch):
     assert "identity" not in api.calls[0]["body"]
 
 
+async def test_an_optional_block_the_unit_refuses_is_left_out_not_fatal(monkeypatch):
+    _stub(monkeypatch, fail={57404})
+    api = _Api()
+    snapshots: dict = {}
+    await settings_sync_tick(
+        _FakeHass(),
+        api,
+        "key",
+        [_inv()],
+        {},
+        now_monotonic_fn=lambda: 1.0,
+        snapshots=snapshots,
+    )
+    starts = [b["startRegister"] for b in snapshots["inv-1"]["body"]["blocks"]]
+    assert starts == [*(s for s, _c in srne.CATALOGUE.read_blocks), 57415]
+    assert api.calls[0]["body"] == snapshots["inv-1"]["body"]
+
+
+async def test_a_unit_without_either_optional_block_still_mirrors(monkeypatch):
+    _stub(monkeypatch, fail=set(OPTIONAL_WORDS))
+    api = _Api()
+    snapshots: dict = {}
+    await settings_sync_tick(
+        _FakeHass(),
+        api,
+        "key",
+        [_inv()],
+        {},
+        now_monotonic_fn=lambda: 1.0,
+        snapshots=snapshots,
+    )
+    starts = [b["startRegister"] for b in snapshots["inv-1"]["body"]["blocks"]]
+    assert starts == [s for s, _c in srne.CATALOGUE.read_blocks]
+    assert len(api.calls) == 1
+
+
 async def test_a_missing_settings_word_keeps_nothing_and_uploads_nothing(monkeypatch):
     _stub(monkeypatch, fail={57870})
     api = _Api()
@@ -243,7 +281,7 @@ def test_an_unread_12k_is_not_read_yet():
 
 
 def _good_body():
-    return srne.snapshot_body({**_identity_words(), **SETTINGS_WORDS})
+    return srne.snapshot_body({**_identity_words(), **SETTINGS_WORDS, **OPTIONAL_WORDS})
 
 
 def test_an_onboarding_body_in_the_contract_shape_is_accepted():
@@ -254,14 +292,29 @@ def test_an_onboarding_body_in_the_contract_shape_is_accepted():
     assert onboarding_body("srne", no_identity) == (no_identity, None)
 
 
+@pytest.mark.parametrize("keep", [(), (57403,), (57415,)])
+def test_an_onboarding_body_may_leave_out_an_optional_block(keep):
+    body = _good_body()
+    required = len(srne.CATALOGUE.read_blocks)
+    body["blocks"] = body["blocks"][:required] + [
+        b for b in body["blocks"][required:] if b["startRegister"] in keep
+    ]
+    assert onboarding_body("srne", body) == (body, None)
+
+
 @pytest.mark.parametrize(
     ("change", "error"),
     [
         (lambda b: b.update(protocol="smg"), "bad_body"),
         (lambda b: b.update(identity={"versions": [1, 2], "serial": "x"}), "bad_body"),
-        (lambda b: b["blocks"].pop(), "bad_range"),
+        (lambda b: b["blocks"].pop(-3), "bad_range"),
         (lambda b: b["blocks"][0].update(startRegister=57349), "bad_range"),
         (lambda b: b["blocks"][1]["registers"].__setitem__(0, 70000), "bad_registers"),
+        (lambda b: b["blocks"].pop(1), "bad_range"),
+        (lambda b: b["blocks"].append(b["blocks"][-1]), "bad_range"),
+        (lambda b: b["blocks"].__setitem__(slice(-2, None), b["blocks"][-2:][::-1]), "bad_range"),
+        (lambda b: b["blocks"][-1]["registers"].pop(), "bad_range"),
+        (lambda b: b["blocks"][-1]["registers"].__setitem__(0, -1), "bad_registers"),
     ],
 )
 def test_an_onboarding_body_off_the_contract_is_refused(change, error):

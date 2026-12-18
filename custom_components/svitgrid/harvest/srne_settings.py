@@ -9,7 +9,14 @@ contract" section of the monorepo's
 
 Reads ask for 20 words or fewer and pause ``PAUSE_S`` between requests, as
 the vendor tool does. They never touch the words in ``neverRead`` (0x0211,
-0xE206 and 0xE207 time out inside a longer read).
+0xE206 and 0xE207 time out inside a longer read; 0xE041-0xE046 and 0xE04D
+are disputed). The ``optionalReadBlocks`` are read after the required
+blocks; one the unit does not answer in full is left out of the snapshot.
+
+A ``clock`` setting is written as ``"HH:MM"`` and stored as
+``hour * 256 + minute``. A setting with ``writeGuard: highByteZero`` holds
+its value in the low byte: the write is refused unless the live word's high
+byte is 0, and writes the high byte as 0.
 
 A write checks, in order: the setting is writable, the value is inside the
 catalogue's bounds, the client's identity matches the live identity, a
@@ -27,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -46,6 +54,11 @@ PAUSE_S = 0.05
 # How long a write waits for the logger's connection before it answers
 # ``bus_busy``.
 LOCK_TIMEOUT_S = 30.0
+
+# The write guard of a value held in a word's low byte (0xE00F).
+HIGH_BYTE_ZERO = "highByteZero"
+
+_CLOCK = re.compile(r"([0-9]{2}):([0-9]{2})")
 
 REASONS = (
     "setting_not_writable",
@@ -72,8 +85,13 @@ class SrneSetting:
     writable_values: tuple[int, ...] | None
     writable: bool
     priority: str | None
+    write_guard: str | None = None
 
-    def to_display(self, raw: int) -> int | float:
+    def to_display(self, raw: int) -> int | float | str:
+        if self.encoding == "clock":
+            return f"{raw >> 8:02d}:{raw & 0xFF:02d}"
+        if self.write_guard == HIGH_BYTE_ZERO:
+            raw &= 0xFF
         if self.scale is None:
             return raw
         value = round(raw * self.scale, 6)
@@ -94,6 +112,9 @@ class SrneCatalogue:
             (int(b["start"]), int(b["count"])) for b in data["identityBlocks"]
         )
         self.read_blocks = tuple((int(b["start"]), int(b["count"])) for b in data["readBlocks"])
+        self.optional_read_blocks = tuple(
+            (int(b["start"]), int(b["count"])) for b in data.get("optionalReadBlocks", ())
+        )
         self.never_read = tuple((int(lo), int(hi)) for lo, hi in data["neverRead"])
         self.never_write = frozenset(int(a) for a in data["neverWrite"])
         self.settings = [
@@ -110,6 +131,7 @@ class SrneCatalogue:
                 ),
                 writable=bool(s["writable"]),
                 priority=s.get("priority"),
+                write_guard=s.get("writeGuard"),
             )
             for s in data["settings"]
         ]
@@ -150,8 +172,11 @@ def _chunks(blocks, limit: int) -> list[tuple[int, int]]:
 
 
 def snapshot_ranges(catalogue: SrneCatalogue = CATALOGUE) -> list[tuple[int, int]]:
-    """Every ``(start, count)`` request of a snapshot: identity, then settings."""
-    return _chunks(catalogue.identity_blocks + catalogue.read_blocks, catalogue.max_per_read)
+    """Every ``(start, count)`` request of a snapshot: identity, settings, optional."""
+    return _chunks(
+        catalogue.identity_blocks + catalogue.read_blocks + catalogue.optional_read_blocks,
+        catalogue.max_per_read,
+    )
 
 
 def identity_from_words(
@@ -179,7 +204,9 @@ def snapshot_body(
 ) -> dict[str, Any] | None:
     """The ``sync-settings`` body, or None unless every settings word answered.
 
-    The identity is optional: a unit that refuses it still mirrors.
+    The identity is optional: a unit that refuses it still mirrors. The
+    optional blocks follow the required ones, in catalogue order, each only
+    when every one of its words answered.
     """
     for start, count in catalogue.read_blocks:
         if any(a not in words for a in range(start, start + count)):
@@ -188,9 +215,14 @@ def snapshot_body(
     identity = identity_from_words(words, catalogue)
     if identity is not None:
         body["identity"] = identity
+    present = [
+        (start, count)
+        for start, count in catalogue.optional_read_blocks
+        if all(a in words for a in range(start, start + count))
+    ]
     body["blocks"] = [
         {"startRegister": start, "registers": [words[a] for a in range(start, start + count)]}
-        for start, count in catalogue.read_blocks
+        for start, count in (*catalogue.read_blocks, *present)
     ]
     return body
 
@@ -212,22 +244,30 @@ def plan_raw(setting: SrneSetting | None, value: Any, catalogue: SrneCatalogue =
     """``(reason, raw)``: the word to write, or why there is none."""
     if setting is None or not setting.writable or setting.address in catalogue.never_write:
         return "setting_not_writable", None
+    if setting.encoding == "clock":
+        match = _CLOCK.fullmatch(value) if isinstance(value, str) else None
+        if match is None:
+            return "setting_out_of_range", None
+        hour, minute = int(match[1]), int(match[2])
+        if hour > 23 or minute > 59:
+            return "setting_out_of_range", None
+        return None, hour * 256 + minute
     if isinstance(value, bool) or not isinstance(value, int | float) or value != value:
         return "setting_out_of_range", None
     if setting.encoding == "switch":
         if value not in (0, 1):
             return "setting_out_of_range", None
         return None, int(value)
-    raw = round(value / setting.scale) if setting.scale else value
+    # A value between two raw steps is refused, as on the S3 and the phone.
+    exact = value / setting.scale if setting.scale else value
+    raw = round(exact)
+    if abs(exact - raw) > 1e-6:
+        return "setting_out_of_range", None
     if setting.encoding == "enum":
-        if float(raw) != float(int(raw)):
-            return "setting_out_of_range", None
-        raw = int(raw)
         allowed = setting.writable_values if setting.writable_values is not None else setting.values
         if raw not in allowed:
             return "setting_out_of_range", None
         return None, raw
-    raw = int(raw)
     if (setting.raw_min is not None and raw < setting.raw_min) or (
         setting.raw_max is not None and raw > setting.raw_max
     ):
@@ -331,6 +371,8 @@ async def _locked(
     if any(a not in words for a in targets):
         return _refused("read_failed")
     current = words[setting.address]
+    if setting.write_guard == HIGH_BYTE_ZERO and current >> 8 != 0:
+        return _refused("constraint_failed")
 
     if partner is not None:
         other, setting_is_above = partner

@@ -29,10 +29,27 @@ IDENTITY = {"versions": VERSIONS, "serial": SERIAL}
 # The words a 12 kW in SBU might hold.
 SETTINGS_WORDS = {
     57348: 6,  # batteryType, LFP16
+    57359: 5,  # dischargeCutoffSoc, high byte 0
     57373: 100,  # stopChargeSoc
     57374: 15,  # lowSocAlarm
     57375: 20,  # mainsSwitchSoc
     57376: 50,  # batterySwitchSoc
+    # Charge slots 1-3 (22:00-06:00, off, off), timed charge on, discharge
+    # slots 1-3 (17:30-21:45, off, off), timed discharge off.
+    57382: 22 * 256,
+    57383: 6 * 256,
+    57384: 0,
+    57385: 0,
+    57386: 0,
+    57387: 0,
+    57388: 1,
+    57389: 17 * 256 + 30,
+    57390: 21 * 256 + 45,
+    57391: 0,
+    57392: 0,
+    57393: 0,
+    57394: 0,
+    57395: 0,
     57860: 2,  # outputPriority SBU
     57861: 600,  # mainsChargeCurrent 60.0 A
     57864: 1200,  # outputVoltage 120.0 V
@@ -49,6 +66,13 @@ SETTINGS_WORDS = {
     57886: 2,
 }
 
+# The optional blocks: per-slot stop SOC (0xE03B-0xE040) and per-slot max
+# power (0xE047-0xE04C). Never read on a real 12 kW yet.
+OPTIONAL_WORDS = {
+    **{57403 + i: 90 for i in range(6)},
+    **{57415 + i: 6000 for i in range(6)},
+}
+
 
 def _identity_words(serial: str = SERIAL, versions=VERSIONS) -> dict[int, int]:
     words = {20 + i: v for i, v in enumerate(versions)}
@@ -62,7 +86,7 @@ class FakeSrne:
     """An SRNE behind a logger: reads by range, FC06 writes recorded."""
 
     def __init__(self, *, fail=(), keep_old=False, write_error=None, words=None):
-        self.words = {**_identity_words(), **SETTINGS_WORDS, **(words or {})}
+        self.words = {**_identity_words(), **SETTINGS_WORDS, **OPTIONAL_WORDS, **(words or {})}
         self.fail = set(fail)
         self.keep_old = keep_old
         self.write_error = write_error
@@ -150,6 +174,21 @@ def test_the_snapshot_reads_never_touch_the_forbidden_words_and_stay_at_20():
     assert {s for s, _c in srne.CATALOGUE.read_blocks} <= read
 
 
+def test_the_optional_blocks_are_read_after_the_required_ones():
+    assert srne.CATALOGUE.optional_read_blocks == ((57403, 6), (57415, 6))
+    ranges = srne.snapshot_ranges()
+    required = srne.CATALOGUE.identity_blocks + srne.CATALOGUE.read_blocks
+    assert ranges[: len(required)] == list(required)
+    assert ranges[len(required) :] == [(57403, 6), (57415, 6)]
+
+
+def test_the_snapshot_never_reads_the_disputed_slot_words():
+    read = {a for s, c in srne.snapshot_ranges() for a in range(s, s + c)}
+    assert not read & {*range(0xE041, 0xE047), 0xE04D}
+    for address in (0x0211, 0xE041, 0xE046, 0xE04D):
+        assert srne.CATALOGUE.never_reads(address)
+
+
 def test_no_writable_setting_sits_on_a_never_write_word():
     for s in srne.CATALOGUE.settings:
         if s.writable:
@@ -181,19 +220,45 @@ def test_snapshot_body_holds_the_blocks_in_catalogue_order_and_the_identity():
     assert body["identity"] == IDENTITY
     assert [(b["startRegister"], len(b["registers"])) for b in body["blocks"]] == [
         (57348, 1),
+        (57359, 1),
         (57373, 4),
+        (57382, 14),
         (57860, 2),
         (57864, 3),
         (57867, 8),
         (57886, 1),
     ]
-    assert body["blocks"][1]["registers"] == [100, 15, 20, 50]
+    assert body["blocks"][2]["registers"] == [100, 15, 20, 50]
+    # The snapshot carries the raw clock words.
+    assert body["blocks"][3]["registers"][0] == 22 * 256
 
 
 def test_snapshot_body_without_identity_still_mirrors():
     body = srne.snapshot_body(dict(SETTINGS_WORDS))
     assert "identity" not in body
-    assert len(body["blocks"]) == 6
+    assert len(body["blocks"]) == 8
+
+
+def test_snapshot_body_adds_the_optional_blocks_that_answered_in_full():
+    words = {**_identity_words(), **SETTINGS_WORDS, **OPTIONAL_WORDS}
+    body = srne.snapshot_body(words)
+    assert [b["startRegister"] for b in body["blocks"]][-3:] == [57886, 57403, 57415]
+    assert body["blocks"][-2]["registers"] == [90] * 6
+    assert body["blocks"][-1]["registers"] == [6000] * 6
+
+
+def test_snapshot_body_omits_an_optional_block_with_a_missing_word():
+    words = {**_identity_words(), **SETTINGS_WORDS, **OPTIONAL_WORDS}
+    del words[57405]
+    body = srne.snapshot_body(words)
+    assert [b["startRegister"] for b in body["blocks"]][-2:] == [57886, 57415]
+
+
+def test_snapshot_body_is_none_when_a_new_required_word_is_missing():
+    for address in (57359, 57395):
+        words = {**SETTINGS_WORDS, **OPTIONAL_WORDS}
+        del words[address]
+        assert srne.snapshot_body(words) is None
 
 
 def test_snapshot_body_is_none_when_a_settings_word_is_missing():
@@ -250,6 +315,124 @@ async def test_refuses_a_value_outside_the_catalogue_unread(setting, value):
     assert result["ok"] is False
     assert result["reason"] == "setting_out_of_range"
     assert inv.reads == [] and inv.writes == []
+
+
+# ── Batch 4: cut-off SOC, time-of-use slots ────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_discharge_cutoff_writes_the_low_byte_with_the_high_byte_zero():
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "dischargeCutoffSoc", 12)
+    assert result == {"ok": True, "readBack": 12, "message": None}
+    assert inv.writes == [(57359, 12)]
+
+
+@pytest.mark.asyncio
+async def test_discharge_cutoff_refuses_when_the_live_high_byte_is_not_zero():
+    inv = FakeSrne(words={57359: (100 << 8) | 5})
+    result, _ = await _apply(inv, "dischargeCutoffSoc", 12)
+    assert result["ok"] is False
+    assert result["reason"] == "constraint_failed"
+    assert inv.writes == []
+    # The same low byte is no shortcut past the guard.
+    result, _ = await _apply(inv, "dischargeCutoffSoc", 5)
+    assert result["reason"] == "constraint_failed"
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [101, -1, 12.5, "12"])
+async def test_discharge_cutoff_refuses_a_value_off_0_to_100_unread(value):
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "dischargeCutoffSoc", value)
+    assert result["reason"] == "setting_out_of_range"
+    assert inv.reads == [] and inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_discharge_cutoff_already_held_is_not_written():
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "dischargeCutoffSoc", 5)
+    assert result == {"ok": True, "readBack": 5, "message": None}
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("setting", "value", "address", "raw"),
+    [
+        ("chargeSlot1Start", "06:30", 57382, 6 * 256 + 30),
+        ("chargeSlot3End", "23:59", 57387, 5947),
+        ("dischargeSlot1Start", "00:00", 57389, 0),
+        ("dischargeSlot3End", "18:05", 57394, 18 * 256 + 5),
+    ],
+)
+async def test_a_slot_clock_goes_out_as_hour_times_256_plus_minute(setting, value, address, raw):
+    inv = FakeSrne()
+    result, _ = await _apply(inv, setting, value)
+    assert result == {"ok": True, "readBack": value, "message": None}
+    assert inv.writes == [(address, raw)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    ["24:00", "23:60", "6:30", "06:5", "0630", "06:30:00", " 06:30", "ab:cd", "", 630, 1566, None],
+)
+async def test_a_slot_clock_off_hh_mm_is_refused_unread(value):
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "chargeSlot1Start", value)
+    assert result["reason"] == "setting_out_of_range"
+    assert inv.reads == [] and inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_slot_clock_already_held_is_not_written():
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "dischargeSlot1Start", "17:30")
+    assert result == {"ok": True, "readBack": "17:30", "message": None}
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_slot_clock_the_inverter_ignored_reads_back_as_hh_mm():
+    inv = FakeSrne(keep_old=True)
+    result, _ = await _apply(inv, "chargeSlot1Start", "21:00")
+    assert result["reason"] == "readback_mismatch"
+    assert result["readBack"] == "22:00"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("setting", "address", "value"),
+    [("timedChargeEnable", 57388, 0), ("timedDischargeEnable", 57395, 1)],
+)
+async def test_the_timed_charge_and_discharge_switches_write_0_or_1(setting, address, value):
+    inv = FakeSrne()
+    result, _ = await _apply(inv, setting, value)
+    assert result == {"ok": True, "readBack": value, "message": None}
+    assert inv.writes == [(address, value)]
+    result, _ = await _apply(inv, setting, 2)
+    assert result["reason"] == "setting_out_of_range"
+
+
+@pytest.mark.asyncio
+async def test_an_optional_slot_setting_is_written_after_its_own_pre_read():
+    inv = FakeSrne()
+    result, _ = await _apply(inv, "chargeSlot2StopSoc", 80)
+    assert result["ok"] is True
+    assert inv.writes == [(57404, 80)]
+    result, _ = await _apply(inv, "dischargeSlot3MaxPower", 12001)
+    assert result["reason"] == "setting_out_of_range"
+
+
+@pytest.mark.asyncio
+async def test_an_optional_slot_setting_the_unit_does_not_answer_is_read_failed():
+    inv = FakeSrne(fail={57415})
+    result, _ = await _apply(inv, "dischargeSlot1MaxPower", 3000)
+    assert result["reason"] == "read_failed"
+    assert inv.writes == []
 
 
 @pytest.mark.asyncio
