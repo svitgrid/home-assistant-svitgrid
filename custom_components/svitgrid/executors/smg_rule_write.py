@@ -20,9 +20,11 @@ the one the live unit's catalogue has. The ack carries the prior values as
 ``prevSmg<Field>`` so the scheduler keeps them for the restore.
 
 Each write goes through ``SmgSettingsExecutor.apply``: the catalogue range,
-the cross-field validation against a fresh read, and a read-back. The
-protocol 4 SOC pair (647/648) is not in this add-on's catalogue, so it is
-refused as a key the unit does not have.
+the cross-field validation against a fresh read, and a read-back. On
+protocols 1, 2 and Com A11 the rule keys are D-2304 battery rows, which take
+the manual edit's checks instead (D-4097). The Com A11 SOC pair (647/648) is
+not in this add-on's catalogue, so it is refused as a key the unit does not
+have.
 """
 
 from __future__ import annotations
@@ -102,6 +104,11 @@ class SmgRuleRequest:
 
 def _key_is(key: str, base: str) -> bool:
     return key in (base, f"{base}P1", f"{base}P2", f"{base}A11")
+
+
+def is_rule_key(key: str) -> bool:
+    """Whether *key* is a catalogue key some rule command may write."""
+    return any(_key_is(key, base) for kind in _KINDS.values() for base in kind.bases)
 
 
 def _num(v: Any) -> float | None:
@@ -201,9 +208,10 @@ async def run_smg_rule_write(executor, request: SmgRuleRequest) -> dict[str, Any
             raise SmgRuleRefused(write.message or "write_failed")
         if write.read_back is None:
             raise SmgRuleRefused("readback_failed")
+        # A battery row's current has no decimals but a 0.1 A scale.
         now[i] = (
             write.read_back
-            if setting.decimals == 0
+            if setting.decimals == 0 and setting.scale == 1
             else round(setting.to_display(write.read_back), 6)
         )
     return {"readBack": True, "settings": body(now), "prev": body(current), **priors()}

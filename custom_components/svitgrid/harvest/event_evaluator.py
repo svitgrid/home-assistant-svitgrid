@@ -3193,6 +3193,8 @@ SMG_RULE_MODELS = frozenset(
 )
 
 # The register map whose catalogue has the rule registers (332, 333, 341, 342).
+# Protocols 1, 2 and Com A11 hold them as battery rows instead (D-4097); the
+# island advert names what each unit writes.
 SMG_RULE_PROTOCOL = 11
 
 

@@ -4578,7 +4578,7 @@ async def test_a_native_anenji_on_protocol_11_advertises_its_catalogue_actions(
 ):
     """svitgrid D-3873: an Anenji this integration reads over its own
     collector lists the three catalogue actions it writes, once the unit
-    reports protocol 11; any other map lists nothing, as before."""
+    reports protocol 11; a unit with no device type lists nothing."""
     from types import SimpleNamespace
 
     await _keystore(hass, _Admin())
@@ -4657,6 +4657,92 @@ async def test_a_native_anenji_7804_advertises_no_catalogue_action(hass: HomeAss
     advert = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
     assert "writableActions" not in advert["inv-7804"]
     assert "smg_soc_thresholds" in advert["inv-7803"]["writableActions"]
+
+
+async def test_a_native_anenji_on_protocols_1_to_6_advertises_what_its_rows_write(
+    hass: HomeAssistant,
+):
+    """svitgrid D-4097: on protocols 1 and 2 the rule keys are battery rows,
+    which open only for the evidenced unit (device type and firmware) at its
+    pack; on Com A11 the currents are rows and the SOC pair is a catalogue
+    pair. An unevidenced protocol 1 unit lists nothing."""
+    from types import SimpleNamespace
+
+    units = {
+        "p1": (1, 0x3501, "3501_A6250322v1", 24),
+        "p2": (2, 0x2300, "2300_B0250426p1", 48),
+        "p4": (4, 0x8003, "", 48),
+        "p6": (6, 0x7F06, "", 48),
+        "p1-other": (1, 0x3700, "3700_X", 24),
+    }
+    await _keystore(hass, _Admin())
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        data={
+            "api_key": "k",
+            "edge_device_id": "ed-1",
+            "cloud_ingest_enabled": False,
+            "inverters": [
+                {
+                    "inverter_id": name,
+                    "harvest_config": {
+                        "model_id": "anenji_anj_6200",
+                        "inverter_serial": name,
+                        "battery_nominal_voltage": pack,
+                    },
+                }
+                for name, (_, _, _, pack) in units.items()
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+
+    class _Hub:
+        def session_for(self, serial):
+            protocol, device_type, firmware, _ = units[serial]
+            return SimpleNamespace(
+                identity=SimpleNamespace(
+                    protocol_number=protocol, device_type=device_type, firmware=firmware
+                )
+            )
+
+    def snapshot(protocol: int, start: int, words: dict[int, int]) -> dict:
+        registers = [0] * 30
+        for address, word in words.items():
+            registers[address - start] = word
+        return {
+            "kind": "smg",
+            "body": {
+                "protocolNumber": protocol,
+                "blocks": [{"startRegister": start, "registers": registers}],
+            },
+        }
+
+    state = _entry_state(hass, entry)
+    state["eybond_hub"] = _Hub()
+    state["settings_snapshots"] = {
+        "p2": snapshot(2, 322, {322: 8, 341: 30, 342: 95, 343: 20}),
+        "p4": snapshot(4, 630, {630: 8, 647: 20, 648: 95, 650: 10}),
+    }
+    advert = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
+    every = ["battery_charge_current", "grid_charge_current", "smg_soc_thresholds"]
+    for name in ("p1", "p2", "p4", "p6"):
+        assert advert[name]["writableActions"] == every, name
+    assert "writableActions" not in advert["p1-other"]
+    assert advert["p2"]["actionBounds"]["smg_soc_thresholds"] == {
+        "minSoc": 21,
+        "maxSoc": 100,
+        "currentBackToGridSoc": 30,
+        "currentBackToBatterySoc": 95,
+    }
+    assert advert["p4"]["actionBounds"]["smg_soc_thresholds"] == {
+        "minSoc": 11,
+        "maxSoc": 100,
+        "currentBackToGridSoc": 20,
+        "currentBackToBatterySoc": 95,
+    }
+    assert "actionBounds" not in advert["p1"]
 
 
 async def test_a_native_anenji_advertises_its_soc_range_from_the_last_settings_read(

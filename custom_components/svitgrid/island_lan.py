@@ -79,7 +79,8 @@ from .edge_api import (
 )
 from .edge_api import _entry_state as _edge_poll_state
 from .entry_reload import update_entry_skipping_listener_reload
-from .eybond_at.smg_settings import smg_no_public_source
+from .executors.smg_rule_write import is_rule_key
+from .eybond_at.smg_settings import battery_rows_for, smg_no_public_source
 from .file_log import LOG_SUBDIR
 from .harvest.brand_commands import is_smg_priority_inverter, island_writes
 from .harvest.event_evaluator import (
@@ -764,8 +765,10 @@ def _inverter_adverts(hass, boxes: list[EdgeBoxEntry]) -> dict[str, dict]:
 
 def _native_smg_writes(hub, inverter: dict, snapshot: dict | None = None) -> dict:
     """The writes of an Anenji this integration reads over its own collector
-    (svitgrid D-3873): its three catalogue actions, once the connected unit
-    reports protocol 11, the one map whose catalogue has their registers.
+    (svitgrid D-3873, D-4097): the catalogue actions whose keys the connected
+    unit has. Protocol 11 has all three in its catalogue. On protocols 1, 2
+    and Com A11 the rule keys are battery rows, which open only for the
+    evidenced unit at its pack; the Com A11 SOC pair is a catalogue pair.
     Nothing otherwise, so the app keeps its rule for the inverter.
 
     ``actionBounds`` carries the SOC pair's range and the owner's own pair
@@ -776,41 +779,83 @@ def _native_smg_writes(hub, inverter: dict, snapshot: dict | None = None) -> dic
         return {}
     session = hub.session_for(config.get("inverter_serial"))
     identity = getattr(session, "identity", None)
-    if getattr(identity, "protocol_number", None) != SMG_RULE_PROTOCOL:
+    protocol = getattr(identity, "protocol_number", None)
+    actions = _smg_rule_actions_for(identity, config)
+    if not actions:
         return {}
-    # svitgrid D-4092 (R-105): no public source backs the three actions' rows
-    # on this device type.
-    if smg_no_public_source(
-        SMG_RULE_PROTOCOL, getattr(identity, "device_type", None), "maxChargeCurrent"
-    ):
-        return {}
-    advert: dict = {"writableActions": list(SMG_RULE_ACTIONS), "modes": []}
-    soc = _smg_soc_bounds(snapshot)
+    advert: dict = {"writableActions": actions, "modes": []}
+    soc = _smg_soc_bounds(snapshot, protocol) if "smg_soc_thresholds" in actions else None
     if soc is not None:
         advert["actionBounds"] = {"smg_soc_thresholds": soc}
     return advert
 
 
-# Protocol 11 registers of the SOC pair (svitgrid D-3873): the battery type
-# and its Lib value, back-to-grid, back-to-battery and the low DC cut-off.
+def _smg_rule_actions_for(identity, config: dict) -> list[str]:
+    """The rule actions whose keys this unit's catalogue or rows hold."""
+    protocol = getattr(identity, "protocol_number", None)
+    if protocol == SMG_RULE_PROTOCOL:
+        # svitgrid D-4092 (R-105): no public source backs the three actions'
+        # rows on this device type.
+        if smg_no_public_source(
+            protocol, getattr(identity, "device_type", None), "maxChargeCurrent"
+        ):
+            return []
+        return list(SMG_RULE_ACTIONS)
+    if protocol not in (1, 2, 3, 4, 5, 6):
+        return []
+    device_type = getattr(identity, "device_type", None)
+    if type(device_type) is not int:
+        # No device type, no identity to check the rows against.
+        return []
+    firmware = getattr(identity, "firmware", "") or ""
+    unit = {
+        "protocolNumber": protocol,
+        "deviceType": device_type,
+        # The classic rows match the firmware exactly, padding included.
+        "firmware": firmware if device_type in (0x3501, 0x2300) else firmware.strip(),
+    }
+    try:
+        pack = int(config.get("battery_nominal_voltage", 24))
+    except (TypeError, ValueError):
+        return []
+    keys = {row.key for row in battery_rows_for(unit, pack)}
+    if protocol in (3, 4, 5, 6):
+        keys |= {"socBackToUtility", "socBackToBattery"}
+    bases = {
+        "battery_charge_current": ("maxChargeCurrent",),
+        "grid_charge_current": ("maxMainsChargeCurrent",),
+        "smg_soc_thresholds": ("socBackToUtility", "socBackToBattery"),
+    }
+    return [
+        action
+        for action in SMG_RULE_ACTIONS
+        if all(any(is_rule_key(k) and k.startswith(b) for k in keys) for b in bases[action])
+    ]
+
+
+# The SOC pair's registers per map (svitgrid D-3873, D-4097): the battery
+# type and its Lib value, back-to-grid, back-to-battery and the low DC
+# cut-off. Protocols 1, 2 and 11 share the 300 block; Com A11 uses the 600.
 _SMG_SOC_WORDS = {"type": 322, "grid": 341, "battery": 342, "cutoff": 343}
+_SMG_SOC_WORDS_A11 = {"type": 630, "grid": 647, "battery": 648, "cutoff": 650}
 _SMG_BATTERY_LIB = 8
 
 
-def _smg_soc_bounds(snapshot: dict | None) -> dict | None:
+def _smg_soc_bounds(snapshot: dict | None, protocol: int | None = SMG_RULE_PROTOCOL) -> dict | None:
     """The SOC pair's range and owner pair from an SMG settings read, or None
-    when the read is missing, not protocol 11, not a Lib battery, or holds a
+    when the read is missing, from another map, not a Lib battery, or holds a
     word outside 0..100."""
     body = (snapshot or {}).get("body") if isinstance(snapshot, dict) else None
-    if not isinstance(body, dict) or body.get("protocolNumber") != SMG_RULE_PROTOCOL:
+    if not isinstance(body, dict) or body.get("protocolNumber") != protocol:
         return None
+    addresses = _SMG_SOC_WORDS_A11 if protocol in (3, 4, 5, 6) else _SMG_SOC_WORDS
     words: dict[int, int] = {}
     for block in body.get("blocks") or []:
         start = block.get("startRegister") if isinstance(block, dict) else None
         registers = block.get("registers") if isinstance(block, dict) else None
         if type(start) is int and isinstance(registers, list):
             words.update({start + i: w for i, w in enumerate(registers) if type(w) is int})
-    held = {name: words.get(address) for name, address in _SMG_SOC_WORDS.items()}
+    held = {name: words.get(address) for name, address in addresses.items()}
     if held["type"] != _SMG_BATTERY_LIB:
         return None
     if any(held[k] is None or not 0 <= held[k] <= 100 for k in ("grid", "battery", "cutoff")):

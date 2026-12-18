@@ -2275,6 +2275,139 @@ async def test_the_island_names_values_only_and_the_live_catalogue_picks_the_key
     assert session.registers[333] == 300
 
 
+# ── Rule writes on protocols 1, 2 and Com A11 (svitgrid D-4097) ─────────────
+#
+# On these maps the rule keys are D-2304 battery rows. A rule write and its
+# restore take the row's manual-edit checks (`_write_battery_row`): identity,
+# battery type, pack, relations, one write and a reread.
+
+
+def _row_rule_executor(case, overrides: dict[int, int] | None = None):
+    identity, words, pack = _BATTERY_CASES[case]
+    link = FakeLink({184: identity.protocol_number, **words, **(overrides or {})})
+    link.identity = identity
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}),
+        inverter_serial="unit",
+        inverter_id="inv",
+        nominal_pack_voltage=pack,
+    )
+    target = {
+        "inverterId": "inv",
+        "protocolNumber": identity.protocol_number,
+        "deviceType": identity.device_type,
+        **({"firmware": identity.firmware} if identity.firmware else {}),
+    }
+    return ex, link, target
+
+
+async def test_a_protocol_1_rule_current_takes_the_battery_row_checks():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, link, target = _row_rule_executor(1)
+    current = {**target, "setting": "maxChargeCurrentP1"}
+    ack = await ex.dispatch("set_battery_charge_current", {**current, "batteryChargeCurrentA": 80})
+    assert link.registers[332] == 800
+    assert ack["settings"] == {"maxChargeCurrentP1": 80}
+    assert ack["prev"] == {"maxChargeCurrentP1": 60}
+    assert ack["prevSmgBatteryChargeCurrentA"] == 60
+    link.writes.clear()
+    # The row's bounds (5 to 100 A) and its relation with the mains current
+    # (30 A) refuse before any write.
+    for value, reason in ((101, "Invalid battery setting"), (20, "relation_violated")):
+        with pytest.raises(SmgRuleRefused, match=reason):
+            await ex.dispatch(
+                "set_battery_charge_current", {**current, "batteryChargeCurrentA": value}
+            )
+    assert link.writes == []
+    # The restore names what the rule wrote; a manual change since wins.
+    restore = {**current, "batteryChargeCurrentA": 60, "expectedBatteryChargeCurrentA": 80}
+    link.registers[332] = 700
+    assert (await ex.dispatch("restore_battery_charge_current", restore))["skipped"] == "superseded"
+    link.registers[332] = 800
+    await ex.dispatch("restore_battery_charge_current", restore)
+    assert link.registers[332] == 600
+    assert link.writes == [(332, 600)]
+
+
+async def test_a_com_a11_island_rule_writes_640_and_641_through_the_rows():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, link, _ = _row_rule_executor(4)
+    ack = await ex.dispatch("set_grid_charge_current", {"currentA": 60})
+    assert link.registers[641] == 600
+    assert ack["prevSmgGridChargeCurrentA"] == 80
+    ack = await ex.dispatch("set_battery_charge_current", {"batteryChargeCurrentA": 120})
+    assert link.registers[640] == 1200
+    assert ack["settings"] == {"maxChargeCurrentA11": 120}
+    # 0x8003 is a 160 A type; 161 A is outside the row.
+    with pytest.raises(SmgRuleRefused):
+        await ex.dispatch("set_battery_charge_current", {"batteryChargeCurrentA": 161})
+    assert [a for a, _ in link.writes] == [641, 640]
+
+
+async def test_a_com_a11_soc_pair_needs_a_lib_battery_at_630_and_clears_the_cutoff():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, link, target = _row_rule_executor(4)
+    soc = {
+        **target,
+        "backToGridSetting": "socBackToUtility",
+        "backToBatterySetting": "socBackToBattery",
+    }
+    # 630 holds 2 (USER): the unit ignores the SOC points.
+    with pytest.raises(SmgRuleRefused, match="battery_not_bms"):
+        await ex.dispatch(
+            "set_smg_soc_thresholds", {**soc, "backToGridSoc": 25, "backToBatterySoc": 40}
+        )
+    link.registers[630] = 8
+    # The low DC cut-off at 650 is 10 %: a back-to-grid point at it is refused.
+    with pytest.raises(SmgRuleRefused):
+        await ex.dispatch(
+            "set_smg_soc_thresholds", {**soc, "backToGridSoc": 10, "backToBatterySoc": 40}
+        )
+    assert link.writes == []
+    ack = await ex.dispatch(
+        "set_smg_soc_thresholds", {**soc, "backToGridSoc": 25, "backToBatterySoc": 40}
+    )
+    assert (link.registers[647], link.registers[648]) == (25, 40)
+    assert [a for a, _ in link.writes] == [647, 648]
+    assert ack["prevSmgBackToGridSoc"] == 20
+
+
+async def test_a_protocol_2_soc_pair_takes_the_rows_in_a_safe_order():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, link, target = _row_rule_executor(2, {322: 8})
+    soc = {
+        **target,
+        "backToGridSetting": "socBackToUtilityP2",
+        "backToBatterySetting": "socBackToBatteryP2",
+    }
+    ack = await ex.dispatch(
+        "set_smg_soc_thresholds", {**soc, "backToGridSoc": 40, "backToBatterySoc": 90}
+    )
+    assert (link.registers[341], link.registers[342]) == (40, 90)
+    assert ack["prev"] == {"socBackToUtilityP2": 30, "socBackToBatteryP2": 95}
+    assert [a for a, _ in link.writes] == [341, 342]
+    # The unit switches on these only with a Lib (BMS) battery type.
+    link.registers[322] = 2
+    link.writes.clear()
+    with pytest.raises(SmgRuleRefused, match="battery_not_bms"):
+        await ex.dispatch("set_smg_soc_thresholds", {"backToGridSoc": 35, "backToBatterySoc": 90})
+    assert link.writes == []
+
+
+async def test_a_rule_on_an_unevidenced_protocol_1_unit_writes_nothing():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, link, _ = _row_rule_executor(1, {171: 0x3700})
+    link.identity = DeviceIdentity(1, 0x3700, "unit", link.identity.firmware)
+    with pytest.raises(SmgRuleRefused, match="no_writable_register"):
+        await ex.dispatch("set_battery_charge_current", {"batteryChargeCurrentA": 80})
+    assert link.writes == []
+
+
 # ── Anenji GES48120M250-500P settings on the Sumry/GES map (D-3840) ──────────
 #
 # Mirrors group 'settings' of `sumry_ges_7530_test.dart` in the monorepo's

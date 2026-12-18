@@ -79,6 +79,7 @@ from .base import BaseExecutor
 from .smg_rule_write import (
     SMG_RULE_COMMANDS,
     SmgRuleRefused,
+    is_rule_key,
     parse_smg_rule_request,
     run_smg_rule_write,
 )
@@ -744,6 +745,49 @@ class SmgSettingsExecutor(BaseExecutor):
         raise NotImplementedError(f"SmgSettingsExecutor does not support command {command_name!r}")
 
 
+class _RuleExecutor:
+    """The rule write's view of a unit whose rule keys are battery rows
+    (svitgrid D-4097): the rows come first in the catalogue, read word by
+    word, and write through `_write_battery_row` with the group lock the
+    caller holds. Any other key goes to the catalogue executor."""
+
+    def __init__(self, owner, session: RegisterLink, inner: SmgSettingsExecutor, rows):
+        self._owner = owner
+        self._session = session
+        self._inner = inner
+        self._rows = {row.key: row for row in rows}
+        self.settings = [*rows, *inner.settings]
+
+    async def read(self) -> SmgReadResult:
+        result = await self._inner.read()
+        values = dict(result.values)
+        for row in self._rows.values():
+            with suppress(TransactionFailed, TimeoutError):
+                word = await self._session.read_registers(
+                    row.address, 1, timeout_s=self._owner._timeout_s
+                )
+                # A word outside the row's range stays unread, as on the S3.
+                if len(word) == 1 and row.contains(word[0]):
+                    values[row.key] = row.to_display(word[0])
+        return SmgReadResult(values=values, unconfirmed=result.unconfirmed)
+
+    async def apply(self, key: str, display_value: float) -> VerifiedWrite:
+        row = self._rows.get(key)
+        if row is None:
+            return await self._inner.apply(key, display_value)
+        result = await self._owner._write_battery_row(self._session, row, display_value, held=True)
+        raw = row.raw_for(display_value)
+        ok = bool(result.get("ok")) and raw is not None
+        return VerifiedWrite(
+            ok=ok,
+            skipped=False,
+            written=raw if raw is not None else 0,
+            read_back=raw if ok else None,
+            message="" if ok else str(result.get("message") or "write_failed"),
+            refusal=result.get("refusal"),
+        )
+
+
 class SmgProtocolChanged(ValueError):
     """The raw sweep found a different inverter layout after the catalogue read."""
 
@@ -805,6 +849,8 @@ async def read_smg_sync_body(
 
 # Register 322 on protocol 11 and its Lib (BMS) value.
 SMG_BATTERY_TYPE_REGISTER = 322
+# Com A11 (SmartESS 3 to 6) keeps the battery type here (D-4097).
+SMG_A11_BATTERY_TYPE_REGISTER = 630
 SMG_BATTERY_LIB = 8
 
 
@@ -950,7 +996,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             return {"ok": True, "readBack": setting.to_display(raw)}
 
     async def _write_battery_row(
-        self, session: RegisterLink, row: BatteryRow, value: float
+        self, session: RegisterLink, row: BatteryRow, value: float, *, held: bool = False
     ) -> dict:
         """Check identity, battery type and relations, write one word, then reread.
 
@@ -990,43 +1036,53 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         raw = row.raw_for(value)
         if raw is None or not row.fits_pack(pack):
             return {"ok": False, "readBack": None, "message": "Invalid battery setting"}
+        if held:
+            return await self._battery_row_held(session, row, raw, identity, read_words)
         async with self._group_lock:
+            return await self._battery_row_held(session, row, raw, identity, read_words)
+
+    async def _battery_row_held(
+        self, session: RegisterLink, row: BatteryRow, raw: int, identity, read_words
+    ) -> dict:
+        """`_write_battery_row` with the group lock held."""
+        spec = row.spec
+        pack = self._nominal_pack_voltage
+        try:
+            live = await identity()
+            if live is None:
+                return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
+            protocol, device = live
+            before = await read_words(protocol)
+        except (TransactionFailed, TimeoutError):
+            return {"ok": False, "readBack": None, "message": "Unconfirmed inverter settings"}
+        reason = row.refusal(before, raw, protocol=protocol, pack=pack, device_type=device)
+        if reason is not None:
+            return {"ok": False, "readBack": None, "message": reason}
+        if before[row.address] != raw:
             try:
-                live = await identity()
-                if live is None:
-                    return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
-                protocol, device = live
-                before = await read_words(protocol)
+                await session.write_register(row.address, raw, timeout_s=self._timeout_s)
+            except WriteRefused as err:
+                return {
+                    "ok": False,
+                    "readBack": None,
+                    "message": str(err),
+                    "refusal": err.reason,
+                }
             except (TransactionFailed, TimeoutError):
-                return {"ok": False, "readBack": None, "message": "Unconfirmed inverter settings"}
-            reason = row.refusal(before, raw, protocol=protocol, pack=pack, device_type=device)
-            if reason is not None:
-                return {"ok": False, "readBack": None, "message": reason}
-            if before[row.address] != raw:
-                try:
-                    await session.write_register(row.address, raw, timeout_s=self._timeout_s)
-                except WriteRefused as err:
-                    return {
-                        "ok": False,
-                        "readBack": None,
-                        "message": str(err),
-                        "refusal": err.reason,
-                    }
-                except (TransactionFailed, TimeoutError):
-                    # A missing reply is inconclusive. Never resend the write.
-                    pass
-                try:
-                    after = await read_words(protocol)
-                    same = await identity() == live
-                except (TransactionFailed, TimeoutError):
-                    after, same = {}, False
-                if (
-                    not same
-                    or after.get(row.address) != raw
-                    or not row.battery_allows(after.get(spec.battery_type_address))
-                ):
-                    return {"ok": False, "readBack": None, "message": "Unconfirmed setting change"}
-            return {"ok": True, "readBack": row.to_display(raw)}
+                # A missing reply is inconclusive. Never resend the write.
+                pass
+            try:
+                after = await read_words(protocol)
+                same = await identity() == live
+            except (TransactionFailed, TimeoutError):
+                after, same = {}, False
+            if (
+                not same
+                or after.get(row.address) != raw
+                or not row.battery_allows(after.get(spec.battery_type_address))
+            ):
+                return {"ok": False, "readBack": None, "message": "Unconfirmed setting change"}
+        return {"ok": True, "readBack": row.to_display(raw)}
 
     async def _write_window(self, session: RegisterLink, payload: dict) -> dict:
         """Serialize the three-word comparison, one-word edit and full readback."""
@@ -1108,12 +1164,16 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             for key in keys
         ):
             raise SmgRuleRefused(NO_PUBLIC_SOURCE)
-        if command_name.endswith("_smg_soc_thresholds") and current["protocolNumber"] == 11:
+        if command_name.endswith("_smg_soc_thresholds"):
             # The unit switches on these only with a Lib (BMS) battery type;
             # on any other type they do nothing (the cloud's battery_not_bms).
-            battery_type = await session.read_registers(
-                SMG_BATTERY_TYPE_REGISTER, 1, timeout_s=self._timeout_s
+            # Com A11 keeps the type at 630 (D-4097).
+            type_register = (
+                SMG_A11_BATTERY_TYPE_REGISTER
+                if current["protocolNumber"] in (3, 4, 5, 6)
+                else SMG_BATTERY_TYPE_REGISTER
             )
+            battery_type = await session.read_registers(type_register, 1, timeout_s=self._timeout_s)
             if battery_type != [SMG_BATTERY_LIB]:
                 raise SmgRuleRefused("battery_not_bms")
         inner = SmgSettingsExecutor(
@@ -1124,8 +1184,16 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             device_type=None if request.restore else current.get("deviceType"),
             timeout_s=self._timeout_s,
         )
+        # D-4097: on protocols 1, 2 and Com A11 the rule keys are battery
+        # rows. They take the manual edit's checks, as on the S3.
+        rows = [
+            row
+            for row in battery_rows_for(current, self._nominal_pack_voltage)
+            if is_rule_key(row.key)
+        ]
+        executor = _RuleExecutor(self, session, inner, rows) if rows else inner
         async with self._group_lock:
-            return await run_smg_rule_write(inner, request)
+            return await run_smg_rule_write(executor, request)
 
     async def read_sync_body(self) -> dict | None:
         """The settings snapshot body from the collector connected right now.
