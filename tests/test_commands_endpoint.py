@@ -723,6 +723,9 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("overloadBypassA11", 684),
             ("dryContactModeA11", 689),
             ("autoMainsOutputA11", 690),
+            ("acInputRangeP1", 302),
+            ("buzzerModeP1", 303),
+            ("autoMainsOutputP1", 338),
             ("overloadRestartP1", 308),
             ("overTempRestartP1", 309),
             ("overloadBypassP1", 310),
@@ -733,7 +736,7 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("op2OnHourA11", 610),
             ("op2OffHourA11", 611),
         )
-        if address not in (308, 309, 310) or protocol == 1
+        if address not in (302, 303, 308, 309, 310, 338) or protocol == 1
         if address not in (608, 609, 610, 611) or protocol in (4, 6)
         if address not in (606, 607, 639, 677, 678, 681, 682, 683, 684, 689, 690)
         or protocol in (3, 4, 5, 6)
@@ -748,10 +751,10 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
         wait_for,
     )
 
-    p1 = address in (308, 309, 310)
+    p1 = address in (302, 303, 308, 309, 310, 338)
     if protocol in (1, 2, 11) and not p1:
         address = {"backlight": 305, "autoReturn": 306}[setting]
-    value = {606: 230, 607: 60, 608: 100, 639: 900}.get(address, 1)
+    value = {302: 2, 303: 3, 606: 230, 607: 60, 608: 100, 639: 900}.get(address, 1)
     raw = {606: 2300, 607: 6000}.get(address, value)
     inverter = FakeAnenji(
         {

@@ -39,11 +39,11 @@ from ..eybond_at.smg_settings import (
     MANUAL_SMG_BY_KEY,
     OP2_SETTINGS,
     OPTIONAL_MANUAL_WORDS,
+    P1_CONTROLS,
     P1_FIRMWARE,
-    P1_SWITCHES,
     STRICT_A11_SETTINGS,
     SmgSetting,
-    matches_p1_switches,
+    matches_p1_controls,
     smg_settings_for,
     unevaluatable_constraints_for,
     valid_manual_smg_target,
@@ -126,6 +126,7 @@ async def write_register_verified(
     value: int,
     timeout_s: float = 5.0,
     reconcile_lost_reply: bool = False,
+    protocol_number: int | None = None,
 ) -> VerifiedWrite:
     """Writes `value` to `address` and proves it stuck.
 
@@ -147,6 +148,10 @@ async def write_register_verified(
     well have taken effect, and reporting success for something unconfirmed
     is worse than reporting uncertainty.
     """
+    # Register 303 also belongs to the independent protocol 11 catalogue.
+    optional = OPTIONAL_MANUAL_WORDS.get(address)
+    if optional in P1_CONTROLS and protocol_number != 1:
+        optional = None
     # Skip a write that would change nothing. Fewer writes to an unproven
     # path is strictly better, and it makes an idempotent "apply settings"
     # cheap.
@@ -162,8 +167,8 @@ async def write_register_verified(
                     message="Incomplete or invalid OP2 settings",
                 )
             current = [op2[address]]
-        elif address in OPTIONAL_MANUAL_WORDS:
-            current = await _read_optional_word(link, OPTIONAL_MANUAL_WORDS[address], timeout_s)
+        elif optional is not None:
+            current = await _read_optional_word(link, optional, timeout_s)
             if not current:
                 return VerifiedWrite(
                     ok=False,
@@ -193,7 +198,7 @@ async def write_register_verified(
                 message=f"register {address} already holds {value}",
             )
     except TransactionFailed:
-        if address in _PANEL_MAX or address in _OP2_ADDRESSES or address in OPTIONAL_MANUAL_WORDS:
+        if address in _PANEL_MAX or address in _OP2_ADDRESSES or optional is not None:
             raise
         # Could not pre-read. Fall through and attempt the write anyway: the
         # read-back below is what decides the outcome.
@@ -365,12 +370,12 @@ class SmgSettingsExecutor(BaseExecutor):
             - set(display)
             - {681}
             - _OP2_ADDRESSES
-            - OPTIONAL_MANUAL_WORDS.keys()
+            - {s.address for s in self.settings if s.key in MANUAL_SMG_BY_KEY}
         )
         values: dict[int, int] = {}
         if include_display:
             for setting in self.settings:
-                if setting.address in OPTIONAL_MANUAL_WORDS:
+                if setting == OPTIONAL_MANUAL_WORDS.get(setting.address):
                     with suppress(TransactionFailed, TimeoutError):
                         words = await _read_optional_word(self._link, setting, self._timeout_s)
                         if words:
@@ -469,6 +474,7 @@ class SmgSettingsExecutor(BaseExecutor):
                 value=raw,
                 timeout_s=self._timeout_s,
                 reconcile_lost_reply=True,
+                protocol_number=self.protocol_number,
             )
 
         current = dict(await self._read_raw())
@@ -812,8 +818,8 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             nominal_pack_voltage=self._nominal_pack_voltage,
             timeout_s=self._timeout_s,
         )
-        if matches_p1_switches(current):
-            if command_name == "set_inverter_setting" and MANUAL_SMG_BY_KEY.get(key) in P1_SWITCHES:
+        if matches_p1_controls(current):
+            if command_name == "set_inverter_setting" and MANUAL_SMG_BY_KEY.get(key) in P1_CONTROLS:
                 device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
                 words = await session.read_registers(
                     REG_FIRMWARE, FIRMWARE_REGISTERS, timeout_s=self._timeout_s
@@ -823,7 +829,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     int.from_bytes(expected[i : i + 2], "big") for i in range(0, len(expected), 2)
                 ]:
                     return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
-            inner.settings.extend(P1_SWITCHES)
+            inner.settings.extend(P1_CONTROLS)
         result = await inner.dispatch(command_name, payload)
         if command_name == "read_inverter_settings":
             # In cloud mode no settings mirror reaches the app, so the raw sync

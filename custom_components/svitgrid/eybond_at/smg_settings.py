@@ -378,10 +378,16 @@ P1_SWITCHES = (
     SmgSetting("overTempRestartP1", 309, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
     SmgSetting("overloadBypassP1", 310, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
 )
+P1_MODES = (
+    SmgSetting("acInputRangeP1", 302, 1, "", 0, 0, 2, SmgRisk.PROTECTIVE),
+    SmgSetting("buzzerModeP1", 303, 1, "", 0, 0, 3),
+    SmgSetting("autoMainsOutputP1", 338, 1, "", 0, 0, 1, SmgRisk.PROTECTIVE),
+)
+P1_CONTROLS = (*P1_SWITCHES, *P1_MODES)
 P1_FIRMWARE = "3501_A6250322v1"
 
 
-def matches_p1_switches(identity: dict) -> bool:
+def matches_p1_controls(identity: dict) -> bool:
     return (
         type(identity.get("protocolNumber")) is int
         and identity["protocolNumber"] == 1
@@ -391,7 +397,7 @@ def matches_p1_switches(identity: dict) -> bool:
     )
 
 
-OPTIONAL_MANUAL_WORDS = {s.address: s for s in (_OVERLOAD, *_SHARED_A11, *P1_SWITCHES)}
+OPTIONAL_MANUAL_WORDS = {s.address: s for s in (_OVERLOAD, *_SHARED_A11, *P1_CONTROLS)}
 MANUAL_SMG_BY_KEY = {s.key: s for s in (*OP2_SETTINGS, *OPTIONAL_MANUAL_WORDS.values())}
 
 
@@ -406,8 +412,8 @@ def valid_manual_smg_target(payload: dict) -> bool:
     device = payload.get("deviceType")
     value = payload.get("value")
     setting = MANUAL_SMG_BY_KEY[payload["setting"]]
-    if setting in P1_SWITCHES:
-        return matches_p1_switches(payload) and setting.accepts_manual_value(value)
+    if setting in P1_CONTROLS:
+        return matches_p1_controls(payload) and setting.accepts_manual_value(value)
     return (
         type(number) is int
         and number in ((3, 4, 5, 6) if setting in _SHARED_A11 else (4, 6))
