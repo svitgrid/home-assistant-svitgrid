@@ -84,6 +84,15 @@ class TestConformsToFixture:
         expected_pairs = [(c["low"], c["high"]) for c in fixture["constraints"]]
         assert actual_pairs == expected_pairs
 
+    def test_constraint_rules_match(self, fixture):
+        from custom_components.svitgrid.eybond_at.smg_settings import (
+            constraint_rules_for_testing,
+        )
+
+        actual = constraint_rules_for_testing()[: len(fixture["constraints"])]
+        expected = [(c["key"], c["low"], c["high"], c["rule"]) for c in fixture["constraints"]]
+        assert actual == expected
+
     def test_every_entry_count_matches(self, fixture):
         settings24 = smg_settings_for(
             protocol_number=smg_ii_protocol_number, nominal_pack_voltage=24
@@ -318,6 +327,19 @@ class TestValidateSmgSettings:
         v[325] = 290
         v[329] = 240
         assert len(validate_smg_settings(v)) >= 2
+
+    def test_accepts_an_equalization_voltage_equal_to_the_bulk_voltage(self):
+        # "No equalization": bulk and equalization hold the same voltage.
+        assert validate_smg_settings({324: 282, 334: 282}) == []
+        assert [v.key for v in validate_smg_settings({324: 282, 334: 281})] == [
+            "bulkBelowEqualization"
+        ]
+
+    def test_only_checks_the_rules_on_that_address(self):
+        values = {324: 282, 334: 280, 341: 20, 342: 30}
+        assert [v.key for v in validate_smg_settings(values)] == ["bulkBelowEqualization"]
+        assert validate_smg_settings(values, only=342) == []
+        assert [v.key for v in validate_smg_settings(values, only=334)] == ["bulkBelowEqualization"]
 
     def test_ignores_constraints_whose_fields_are_absent(self):
         assert validate_smg_settings({324: 282}) == []

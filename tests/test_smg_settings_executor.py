@@ -219,6 +219,49 @@ async def test_a_pack_damaging_combination_is_refused():
     assert ex.link.writes == []
 
 
+async def test_a_broken_rule_between_two_other_registers_does_not_block_a_write():
+    # A write answers only for the rules on its own register (ANJ-11KW,
+    # 2026-12-19). Equalization 28.0 V already sits below bulk 28.2 V.
+    regs = bench_registers()
+    regs[334] = 280
+    ex = make_executor(registers=regs, protocol_number=11, pack_voltage=24)
+
+    async def send(key, value):
+        return await ex.dispatch("set_inverter_setting", {"setting": key, "value": value})
+
+    assert (await send("floatChargeVoltage", 27.5))["ok"] is True
+    refused = await send("equalizationVoltage", 27.9)
+    assert refused["ok"] is False
+    assert refused["message"] == "would break bulkBelowEqualization"
+    # Equalization equal to bulk is the normal "no equalization" state.
+    assert (await send("equalizationVoltage", 28.2))["ok"] is True
+
+
+async def test_anj_11kw_soc_writes_are_not_blocked_by_bulk_equal_to_equalization():
+    # Production, 2026-12-19: ANJ-11KW, protocol 4, Li2 battery, bulk (637)
+    # and equalization (652) both 56.0 V, SOC thresholds 50 / 51 %.
+    session = FakeLink({184: 4, 637: 560, 652: 560, 638: 544, 631: 630, 647: 50, 648: 51, 650: 10})
+    session.identity = DeviceIdentity(4, 0x8401, "unit", "test")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv"
+    )
+
+    async def send(key, value):
+        return await ex.dispatch(
+            "set_inverter_setting", {"inverterId": "inv", "setting": key, "value": value}
+        )
+
+    battery = await send("socBackToBattery", 55)
+    assert battery["ok"] is True, battery
+    assert session.writes == [(648, 55)]
+    session.registers[648] = 51
+    session.writes.clear()
+    utility = await send("socBackToUtility", 55)
+    assert utility["ok"] is False
+    assert utility["message"] == "would break backToUtilityBelowBackToBattery"
+    assert not session.writes
+
+
 async def test_a_contradicted_derived_bound_locks_the_whole_group():
     # 324 at 48 V derives to 480..640; a unit holding 700 falsifies the
     # derivation the six share, so none of them may be written.
