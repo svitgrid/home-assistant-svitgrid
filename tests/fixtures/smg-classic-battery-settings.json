@@ -1976,7 +1976,7 @@
       "rawMin": 3,
       "rawMax": 30,
       "step": 1,
-      "zeroAllowed": false,
+      "zeroAllowed": true,
       "choices": null,
       "battery": "any",
       "packs": null,
