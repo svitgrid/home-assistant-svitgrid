@@ -120,7 +120,7 @@ def test_sell_to_grid_smart_release_without_a_captured_mode_writes_nothing():
 
 def test_use_battery_restores_both_captured_values():
     state = {"status": "active", "previousWorkMode": 0, "previousTimerEnabled": False}
-    decision = evaluate_event(_event("use_battery"), _READING, state, _OUT, TZ)
+    decision = evaluate_event(_event("use_battery"), dict(_READING, pvPower=2000), state, _OUT, TZ)
     assert decision.commands == [
         ("set_work_mode", {"workMode": 0}),
         ("set_grid_charge_toggle", {"gridChargeEnabled": False}),

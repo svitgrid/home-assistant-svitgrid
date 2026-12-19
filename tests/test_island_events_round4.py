@@ -313,6 +313,18 @@ def test_sell_does_not_restore_selling_first_after_sunset(pv, restored):
     assert decision.commands == [("set_work_mode", {"workMode": restored})]
 
 
+@pytest.mark.parametrize(("pv", "restored"), [(100, 1), (499, 1), (500, 0), (None, 0)])
+def test_use_battery_does_not_restore_selling_first_after_sunset(pv, restored):
+    """The same guard at the end of "On battery" (svitgrid D-4126)."""
+    state = {"status": "active", "previousWorkMode": 0, "previousTimerEnabled": True}
+    reading = {"batterySoc": 60} if pv is None else {"batterySoc": 60, "pvPower": pv}
+    decision = evaluate_event(_event("use_battery"), reading, state, _OUT, TZ)
+    assert decision.commands == [
+        ("set_work_mode", {"workMode": restored}),
+        ("set_grid_charge_toggle", {"gridChargeEnabled": True}),
+    ]
+
+
 @pytest.mark.asyncio
 async def test_sell_floor_through_the_scheduler_puts_the_mode_back_and_resumes():
     inv = _Inverter(workMode=1)
