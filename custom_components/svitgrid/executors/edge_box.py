@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any
 
 from ..bms_roster import parse_semver
 from ..eybond_at.smg_settings import (
+    BATTERY_A11,
+    BATTERY_ROWS_MIN_S3,
     MANUAL_SMG_BY_KEY,
     OPTIONAL_MANUAL_WORDS,
     OUTPUT_AND_TIME_A11,
@@ -23,13 +25,18 @@ from ..eybond_at.smg_settings import (
     P1_USER,
     P2_CONTROLS,
     P2_RATINGS,
+    PRIMARY_PRIORITIES,
     STRICT_A11_SETTINGS,
     WINDOW_BASE,
     WINDOW_FIELDS,
     WINDOW_GROUPS,
+    BatteryNeed,
+    BatteryRow,
     valid_manual_smg_target,
 )
 from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
+from ..harvest.srne_settings import CATALOGUE as SRNE_CATALOGUE
+from ..harvest.srne_settings import SRNE_MODELS
 from ..settings_read_plan import ANENJI_MODELS
 from ..settings_sync import SMG_IDENTITY_CONFLICT
 from .base import BaseExecutor
@@ -50,6 +57,14 @@ SMG_CLASSIC_204_MIN_S3 = (2, 204, 0)
 SMG_P1_MODE_MIN_S3 = (2, 202, 0)
 SMG_P1_SWITCH_MIN_S3 = (2, 201, 0)
 SMG_OUTPUT_MIN_S3 = (2, 200, 0)
+# Output and charger priority by hand, refused under a priority profile.
+SMG_PRIORITY_MIN_S3 = (2, 207, 0)
+# Com A11 battery rows on protocols 3 to 6 (D-2304).
+SMG_BATTERY_MIN_S3 = (2, 207, 0)
+# The first S3 with an SRNE settings writer (svitgrid D-2304). The API's
+# 409 FIRMWARE_TOO_OLD uses the same version.
+SRNE_SETTINGS_MIN_S3 = (2, 207, 0)
+_SRNE_SETTING_KEYS = frozenset(s.key for s in SRNE_CATALOGUE.settings)
 
 # The commands the box refuses without a phone signature
 # (`command_requires_signature`, firmware `command_auth.c`), vendored from the
@@ -73,6 +88,8 @@ EDGE_SIGNED_COMMANDS = frozenset(
         "restore_pi30_thresholds",
         "restore_priority_profile",
         "restore_sell_power_cap",
+        "restore_smg_soc_thresholds",
+        "restore_srne_schedule",
         "restore_solar_sell",
         "restore_work_mode",
         "set_battery_charge",
@@ -89,6 +106,8 @@ EDGE_SIGNED_COMMANDS = frozenset(
         "set_peak_shaving",
         "set_pi30_thresholds",
         "set_sell_power_cap",
+        "set_smg_soc_thresholds",
+        "set_srne_schedule",
         "set_solar_sell",
         "set_state",
         "set_work_mode",
@@ -158,6 +177,22 @@ class EdgeBoxExecutor(BaseExecutor):
             settings = await self._settings_for(self._inverter_id)
             if brand_kind(self._inverter, settings) != "priority":
                 raise NotImplementedError("unsupported_priority_profile")
+        if (
+            command_name in ("set_srne_schedule", "restore_srne_schedule")
+            or command_name == "set_inverter_setting"
+            and payload.get("setting") in _SRNE_SETTING_KEYS
+        ) and (self._inverter is not None and self._inverter.get("modelId") in SRNE_MODELS):
+            # Relayed unchanged: the board checks the identity, the bounds and
+            # the priority profile itself. An older board has no SRNE writer,
+            # and no schedule writer (svitgrid D-4094).
+            state = (
+                await self._store.get_edge_box_state(self._device_id)
+                if self._store is not None
+                else None
+            )
+            version = parse_semver(state.get("version")) if isinstance(state, dict) else None
+            if version is None or version < SRNE_SETTINGS_MIN_S3:
+                raise NotImplementedError("unsupported_srne_firmware")
         protection = False
         require_readback = False
         if command_name == "set_inverter_setting" and payload.get("setting") in (
@@ -176,10 +211,26 @@ class EdgeBoxExecutor(BaseExecutor):
             manual = MANUAL_SMG_BY_KEY.get(payload["setting"])
             minimum = SMG_DISPLAY_MIN_S3
             window = WINDOW_BASE.get(payload["setting"])
-            classic = manual in P1_CONTROLS or manual in P2_CONTROLS
-            protection = classic or manual in STRICT_A11_SETTINGS
-            require_readback = window is not None or classic or manual in OUTPUT_AND_TIME_A11
-            if window is not None:
+            battery = manual if isinstance(manual, BatteryRow) else None
+            classic = manual in P1_CONTROLS or manual in P2_CONTROLS or battery is not None
+            # Output and charger priority (D-2304): the S3 also refuses one
+            # while a priority profile holds the inverter or owes a restore.
+            priority = manual in PRIMARY_PRIORITIES
+            protection = classic or priority or manual in STRICT_A11_SETTINGS
+            require_readback = (
+                window is not None
+                or classic
+                or priority
+                or manual in OUTPUT_AND_TIME_A11
+                or manual in BATTERY_A11
+            )
+            if priority:
+                minimum = SMG_PRIORITY_MIN_S3
+            elif battery is not None:
+                minimum = BATTERY_ROWS_MIN_S3
+            elif manual in BATTERY_A11:
+                minimum = SMG_BATTERY_MIN_S3
+            elif window is not None:
                 minimum = (2, 206, 0) if manual in P2_CONTROLS else (2, 203, 0)
             elif manual == P1_BULK or manual in P2_RATINGS:
                 minimum = (2, 205, 0)
@@ -229,7 +280,17 @@ class EdgeBoxExecutor(BaseExecutor):
                     )
                 )
                 or (
+                    (priority or battery is not None)
+                    and any(
+                        (k in event) != (k in payload)
+                        or type(event.get(k)) is not type(payload.get(k))
+                        or event.get(k) != payload.get(k)
+                        for k in ("protocolNumber", "deviceType", "firmware", "setting", "value")
+                    )
+                )
+                or (
                     classic
+                    and battery is None
                     and any(
                         type(event.get(k)) is not type(payload[k]) or event[k] != payload[k]
                         for k in ("protocolNumber", "deviceType", "firmware", "setting", "value")
@@ -276,7 +337,13 @@ class EdgeBoxExecutor(BaseExecutor):
                         if window is not None
                         else {}
                     )
-                    if manual == P1_BULK:
+                    if battery is not None:
+                        # The S3 rechecks the type and every relation live.
+                        required = {battery.address: battery}
+                        type_address = battery.spec.battery_type_address
+                        if battery.address != type_address:
+                            required[type_address] = BatteryNeed(battery)
+                    elif manual == P1_BULK:
                         required = {322: P1_USER, 330: P1_BULK}
                     elif manual in P1_RATINGS or manual in P2_RATINGS:
                         pair = P1_RATINGS if manual in P1_RATINGS else P2_RATINGS

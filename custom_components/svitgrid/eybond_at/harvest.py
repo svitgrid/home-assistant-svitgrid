@@ -70,6 +70,11 @@ async def poll_once(*, reader, inverter_id: str, store) -> dict | None:
     payload = assemble_payload(inverter_id=inverter_id, fields=values)
     measured_fields = set(payload)
     payload, missing = gate_payload(payload)
+    # A map can require more than the add-on's core: the Sumry/GES map also
+    # needs grid power and load power before a reading is worth storing.
+    missing = sorted(
+        set(missing) | {f for f in reading.register_map.core_fields if f not in payload}
+    )
     if missing:
         _LOGGER.debug("%s: gated, missing required fields %s", inverter_id, missing)
         return None

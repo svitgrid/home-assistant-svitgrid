@@ -314,6 +314,13 @@ DISPATCHABLE_COMMANDS = frozenset(
         # harvest/charge_cap_guard.py; the restore's value may be omitted.
         "set_battery_charge_current",
         "restore_battery_charge_current",
+        # An Anenji's rule writes from its catalogue (svitgrid D-3873):
+        # EybondSmgSettingsExecutor runs them and the battery charge current
+        # above (executors/smg_rule_write.py); an edge box relays them.
+        "set_grid_charge_current",
+        "restore_grid_charge_current",
+        "set_smg_soc_thresholds",
+        "restore_smg_soc_thresholds",
         # SMG II settings screen (Anenji/EASUN over an EyBond collector). A
         # name missing here is rejected before any executor is consulted,
         # and that failure looks identical to a broken executor -- see
@@ -326,6 +333,11 @@ DISPATCHABLE_COMMANDS = frozenset(
         # here, every one was rejected before the box saw it (svitgrid D-2597).
         "apply_priority_profile",
         "restore_priority_profile",
+        # The SRNE Anenji 12 kW's schedule action (svitgrid D-4094): the
+        # WriteExecutor runs both on the unit's schedule words
+        # (harvest/srne_settings.py); an edge box relays them.
+        "set_srne_schedule",
+        "restore_srne_schedule",
     }
 )
 

@@ -14,7 +14,9 @@
 # test_envelope_check.py holds the island scheduler to. zigbee_device_profiles.json
 # (prod's `config/zigbeeDeviceProfiles`) is read at runtime, so it goes into the
 # integration itself, as does deye-settings.json, the Deye settings catalogue
-# harvest/deye_settings.py plans set_inverter_setting with (svitgrid D-2346).
+# harvest/deye_settings.py plans set_inverter_setting with (svitgrid D-2346),
+# and srne-anenji-settings.json, the SRNE Anenji 12 kW catalogue
+# harvest/srne_settings.py reads and writes with (svitgrid D-2304).
 set -euo pipefail
 INVERTER_PROTOCOL_DIR="${1:-$HOME/git/svitgrid/packages/inverter_protocol}"
 FIXTURES_DIR="$(cd "$(dirname "$0")/.." && pwd)/tests/fixtures"
@@ -51,3 +53,8 @@ SRC="$INVERTER_PROTOCOL_DIR/deye-settings.json"
 [ -f "$SRC" ] || { echo "source not found: $SRC" >&2; exit 1; }
 cp "$SRC" "$INTEGRATION_DIR/harvest/deye_settings.json"
 echo "vendored $SRC -> $INTEGRATION_DIR/harvest/deye_settings.json"
+
+SRC="$INVERTER_PROTOCOL_DIR/srne-anenji-settings.json"
+[ -f "$SRC" ] || { echo "source not found: $SRC" >&2; exit 1; }
+cp "$SRC" "$INTEGRATION_DIR/harvest/srne_settings.json"
+echo "vendored $SRC -> $INTEGRATION_DIR/harvest/srne_settings.json"

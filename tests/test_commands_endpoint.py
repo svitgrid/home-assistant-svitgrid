@@ -753,6 +753,8 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
             ("outputVoltageA11", 606),
             ("outputFrequencyA11", 607),
             ("bulkTimeA11", 639),
+            ("maxDischargeCurrentA11", 642),
+            ("lithiumAutoActivationA11", 858),
             ("op2OutputA11", 609),
             ("op2OnHourA11", 610),
             ("op2OffHourA11", 611),
@@ -760,7 +762,7 @@ async def test_app_set_inverter_setting_body_reaches_a_relaying_executor(hass):
         if not key.endswith("P1") or protocol == 1
         if not key.endswith("P2") or protocol == 2
         if address not in (608, 609, 610, 611) or protocol in (4, 6)
-        if address not in (602, 606, 607, 639, 677, 678, 681, 682, 683, 684, 689, 690)
+        if address not in (602, 606, 607, 639, 642, 677, 678, 681, 682, 683, 684, 689, 690, 858)
         or protocol in (3, 4, 5, 6)
     ],
 )
@@ -848,9 +850,21 @@ async def test_signed_display_reaches_eybond_once(hass, protocol, setting, addre
             "value": value,
             "nominalPackVoltage": 48,
         }
-        if setting.startswith("op2") or address in (606, 607, 639, 677, 682, 683, 684, 689, 690):
+        if setting.startswith("op2") or address in (
+            606,
+            607,
+            639,
+            642,
+            677,
+            682,
+            683,
+            684,
+            689,
+            690,
+            858,
+        ):
             payload.update(protocolNumber=protocol, deviceType=0x7803)
-        if address in (606, 607, 639, 682, 683, 684, 689, 690):
+        if address in (606, 607, 639, 642, 682, 683, 684, 689, 690, 858):
             payload["firmware"] = "7803_A6260126v1"
         if address in (318, 319, 602):
             payload.update(

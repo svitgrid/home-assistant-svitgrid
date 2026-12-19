@@ -283,6 +283,7 @@ MODEL_LIMITS: dict[str, ModelLimits] = {
     "anenji_anj_6200": _r(6200),
     "anenji_anj_11kw": _r(11000),
     "anenji_anj_12kw": _r(12000),
+    "anenji_ges_12kw": _r(12000),
     "deye_string": _r(15000),
     "deye_micro": _r(2000),
     "deye_sun_60k_g03": _r(60000),

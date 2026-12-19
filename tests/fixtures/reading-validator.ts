@@ -143,6 +143,8 @@ const MODEL_LIMITS: Record<string, ModelLimits> = {
   anenji_anj_6200: limitsFromRated(6200),
   anenji_anj_11kw: limitsFromRated(11000),
   anenji_anj_12kw: limitsFromRated(12000),
+  // GES48120M250-500P on the Sumry/GES map, bound by its own identity (D-3840).
+  anenji_ges_12kw: limitsFromRated(12000),
   // Deye Grid-Tie
   deye_string: limitsFromRated(15000),
   deye_micro: limitsFromRated(2000),

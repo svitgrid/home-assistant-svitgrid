@@ -21,9 +21,17 @@ from custom_components.svitgrid.executors.smg_settings_executor import (
     NoCollectorConnected,
     SmgSettingsExecutor,
 )
-from custom_components.svitgrid.eybond_at.identity import DeviceIdentity
-from custom_components.svitgrid.eybond_at.session import TransactionFailed
-from custom_components.svitgrid.eybond_at.smg_settings import P1_RATINGS, smg_ii_protocol_number
+from custom_components.svitgrid.eybond_at.identity import DeviceIdentity, EybondPlatform
+from custom_components.svitgrid.eybond_at.session import (
+    TransactionFailed,
+    TransactionRefused,
+    WriteRefused,
+)
+from custom_components.svitgrid.eybond_at.smg_settings import (
+    BATTERY_BY_KEY,
+    P1_RATINGS,
+    smg_ii_protocol_number,
+)
 
 
 class FakeLink:
@@ -776,6 +784,106 @@ async def test_7804_does_not_accept_intermediate_output_ratings(key, value):
     assert not session.writes
 
 
+# svitgrid D-4092 (R-105): no public source backs the general protocol 11 rows
+# on device type 0x7804. Only 320 and 321 stay writable there.
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("maxChargeCurrent", 30),
+        ("maxMainsChargeCurrent", 30),
+        ("socBackToUtility", 20),
+        ("buzzerMode", 1),
+        ("backlight", 1),
+        ("autoReturn", 1),
+        ("equalizationEnabled", 1),
+        ("maxChargeVoltage", 28.2),
+        ("lowVoltageCutoffOffGrid", 21),
+    ],
+)
+async def test_7804_refuses_a_row_with_no_public_source(key, value):
+    session = FakeLink(_collector_registers())
+    session.identity = DeviceIdentity(11, 0x7804, "unit", "7804_A6260126v1")
+    ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
+    result = await ex.dispatch("set_inverter_setting", {"setting": key, "value": value})
+    assert not result["ok"]
+    assert result["message"].startswith("no_public_source:")
+    assert not session.writes
+
+
+async def test_7804_keeps_output_voltage_and_frequency():
+    session = FakeLink(_collector_registers())
+    session.identity = DeviceIdentity(11, 0x7804, "unit", "7804_A6260126v1")
+    ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
+    read = await ex.dispatch("read_inverter_settings", {})
+    assert set(read["settings"]) >= {"outputVoltage", "outputFrequency"}
+    assert "maxChargeCurrent" not in read["settings"]
+    assert (await ex.dispatch("set_inverter_setting", {"setting": "outputVoltage", "value": 220}))[
+        "ok"
+    ]
+    assert (await ex.dispatch("set_inverter_setting", {"setting": "outputFrequency", "value": 60}))[
+        "ok"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("command", "payload"),
+    [
+        (
+            "set_battery_charge_current",
+            {"setting": "maxChargeCurrent", "batteryChargeCurrentA": 40},
+        ),
+        ("set_grid_charge_current", {"setting": "maxMainsChargeCurrent", "currentA": 40}),
+        (
+            "set_smg_soc_thresholds",
+            {
+                "backToGridSetting": "socBackToUtility",
+                "backToBatterySetting": "socBackToBattery",
+                "backToGridSoc": 25,
+                "backToBatterySoc": 40,
+            },
+        ),
+    ],
+)
+async def test_7804_refuses_every_rule_write(command, payload):
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    session = FakeLink({**_collector_registers(), 322: 8})
+    session.identity = DeviceIdentity(11, 0x7804, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv-1"
+    )
+    with pytest.raises(SmgRuleRefused, match="no_public_source"):
+        await ex.dispatch(
+            command, {"inverterId": "inv-1", "protocolNumber": 11, "deviceType": 0x7804, **payload}
+        )
+    # The island scheduler names no identity: the live type still decides.
+    island = {k: v for k, v in payload.items() if not k.endswith("etting")}
+    with pytest.raises(SmgRuleRefused, match="no_public_source"):
+        await ex.dispatch(command, island)
+    assert not session.writes
+
+
+@pytest.mark.parametrize("named", [True, False])
+async def test_7804_still_restores_the_prior_value(named):
+    """svitgrid D-4092: the lock refuses new writes only. A restore writes back
+    the unit's own prior value, so no rule active at ship time is stranded."""
+    session = FakeLink({**_collector_registers(), 322: 8, 332: 400})
+    session.identity = DeviceIdentity(11, 0x7804, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv-1"
+    )
+    payload = {"batteryChargeCurrentA": 60, "expectedBatteryChargeCurrentA": 40}
+    if named:
+        payload |= {
+            "inverterId": "inv-1",
+            "protocolNumber": 11,
+            "deviceType": 0x7804,
+            "setting": "maxChargeCurrent",
+        }
+    await ex.dispatch("restore_battery_charge_current", payload)
+    assert session.registers[332] == 600
+
+
 async def test_7804_refuses_non_string_setting_without_writing():
     session = FakeLink(_collector_registers())
     session.identity = DeviceIdentity(11, 0x7804, "unit", "7804_A6260126v1")
@@ -1023,6 +1131,13 @@ async def test_optional_a11_registers_read_independently(missing, key, other):
         ("outputVoltageA11", 606, 230, 240, 2300, 2400, 200, 2000),
         ("outputFrequencyA11", 607, 50, 60, 5000, 6000, 55, 5500),
         ("bulkTimeA11", 639, 0, 900, 0, 900, 901, 901),
+        # Com A11 battery rows (D-2304).
+        ("maxDischargeCurrentA11", 642, 0, 500, 0, 500, 501, 501),
+        ("equalizationEnabledA11", 651, 0, 1, 0, 1, 2, 2),
+        ("equalizationMinutesA11", 653, 60, 900, 60, 900, 901, 901),
+        ("equalizationTimeoutA11", 654, 120, 0, 120, 0, 901, 901),
+        ("equalizationIntervalA11", 655, 30, 1, 30, 1, 0, 0),
+        ("lithiumAutoActivationA11", 858, 0, 1, 0, 1, 2, 2),
     ],
 )
 async def test_a11_rating_or_timer(
@@ -1535,3 +1650,1014 @@ async def test_p2_window_checks_live_firmware_and_split_words(group, mode, start
     link.registers[start + 1] = 1715
     link.drift = True
     assert not (await send("Mode", 1))["ok"]
+
+
+_P1_WORDS = dict(enumerate([13109, 12337, 24385, 13874, 13616, 13106, 12918, 12544], 626))
+_P2_WORDS = dict(enumerate([12851, 12336, 24386, 12338, 13616, 13362, 13936, 12544], 626))
+_P11_WORDS = dict(enumerate([0x3738, 0x3033, 0x5F41, 0x3632, 0x3630, 0x3132, 0x3676, 0x3100], 626))
+
+
+# D-2304, R-104: output and charger priority on the identities a public
+# source covers. The other words stay read only.
+@pytest.mark.parametrize(
+    "protocol,device,firmware,words,key,address,codes",
+    [
+        (1, 0x3501, "3501_A6250322v1", _P1_WORDS, "outputPriorityP1", 301, range(0, 5)),
+        (1, 0x3501, "3501_A6250322v1", _P1_WORDS, "chargerPriorityP1", 331, range(1, 4)),
+        (2, 0x2300, "2300_B0250426p1", _P2_WORDS, "outputPriorityP2", 301, range(1, 5)),
+        (2, 0x2300, "2300_B0250426p1", _P2_WORDS, "chargerPriorityP2", 331, range(1, 5)),
+        (4, 0x8401, None, {}, "outputPriorityA11", 601, range(1, 4)),
+        (4, 0x8401, None, {}, "chargerPriorityA11", 632, range(1, 5)),
+        (11, 0x7803, "7803_A6260126v1", _P11_WORDS, "outputPriorityP11", 301, range(0, 5)),
+        (11, 0x7803, "7803_A6260126v1", _P11_WORDS, "chargerPriorityP11", 331, range(1, 4)),
+    ],
+)
+async def test_primary_priority_needs_its_identity_and_reads_back(
+    protocol, device, firmware, words, key, address, codes
+):
+    link = FakeLink({184: protocol, 171: device, address: codes[0], **words})
+    link.identity = DeviceIdentity(protocol, device, "unit", firmware or "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+    identity = dict(inverterId="inv", protocolNumber=protocol, deviceType=device)
+    if firmware:
+        identity["firmware"] = firmware
+
+    async def send(value, **overrides):
+        return await ex.dispatch(
+            "set_inverter_setting", identity | dict(setting=key, value=value) | overrides
+        )
+
+    settings = (await ex.dispatch("read_inverter_settings", {"includeDisplayModes": True}))[
+        "settings"
+    ]
+    assert settings[key] == codes[0]
+    for bad in [codes[0] - 1, codes[-1] + 1, True, 1.5]:
+        assert not (await send(bad))["ok"]
+    if firmware:
+        assert not (await send(codes[-1], firmware="other"))["ok"]
+    assert not (await send(codes[-1], deviceType=device + 1))["ok"]
+    assert not link.writes
+    result = await send(codes[-1])
+    assert result["ok"] and result["readBack"] == codes[-1]
+    assert link.writes == [(address, codes[-1])]
+    # A word outside the sourced codes is not a baseline to write from.
+    link.registers[address] = 9
+    assert not (await send(codes[0]))["ok"]
+    assert link.writes == [(address, codes[-1])]
+
+
+@pytest.mark.parametrize(
+    "protocol,device,words,key",
+    [
+        (1, 0x3501, {**_P1_WORDS, 626: 0}, "outputPriorityP1"),
+        (2, 0x2300, {**_P2_WORDS, 633: 0}, "chargerPriorityP2"),
+        (11, 0x7804, _P11_WORDS, "outputPriorityP11"),
+        (11, 0x7801, _P11_WORDS, "chargerPriorityP11"),
+    ],
+)
+async def test_primary_priority_stays_read_only_without_a_source(protocol, device, words, key):
+    link = FakeLink({184: protocol, 171: device, 301: 2, 331: 2, **words})
+    link.identity = DeviceIdentity(protocol, device, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+    settings = (await ex.dispatch("read_inverter_settings", {"includeDisplayModes": True}))[
+        "settings"
+    ]
+    assert key not in settings
+    result = await ex.dispatch(
+        "set_inverter_setting",
+        dict(inverterId="inv", protocolNumber=protocol, deviceType=device, setting=key, value=2),
+    )
+    assert not result["ok"]
+    assert not link.writes
+
+
+@pytest.mark.parametrize("protocol", [1, 2, 3, 4, 5, 6, 11])
+async def test_soc_thresholds_need_650_below_647_below_648(protocol):
+    """D-2304: 647 and 648 on protocols 3 to 6, with 650 read-only."""
+    # 649 is absent: protocols 3 and 5 do not define it.
+    session = FakeLink({184: protocol, 647: 30, 648: 90, 650: 20})
+    session.identity = DeviceIdentity(protocol, 0x8401, "unit", "test")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv"
+    )
+
+    async def send(key, value):
+        return await ex.dispatch(
+            "set_inverter_setting", {"inverterId": "inv", "setting": key, "value": value}
+        )
+
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    if protocol not in (3, 4, 5, 6):
+        assert "socBackToUtility" not in settings
+        assert not (await send("socBackToUtility", 40))["ok"]
+        assert not session.writes
+        return
+    assert settings["socBackToUtility"] == 30
+    assert settings["socBackToBattery"] == 90
+    assert settings["socLowDcCutoff"] == 20
+    for key, value in (
+        ("socBackToUtility", 95),
+        ("socBackToUtility", 20),
+        ("socBackToUtility", 35.5),
+        ("socBackToBattery", 25),
+        ("socBackToBattery", 101),
+        ("socLowDcCutoff", 5),
+    ):
+        assert not (await send(key, value))["ok"], (key, value)
+    assert not session.writes
+    assert (await send("socBackToUtility", 40))["readBack"] == 40
+    assert (await send("socBackToBattery", 95))["readBack"] == 95
+    assert session.writes == [(647, 40), (648, 95)]
+    del session.registers[650]
+    assert not (await send("socBackToUtility", 35))["ok"]
+    assert session.writes == [(647, 40), (648, 95)]
+
+
+def _firmware_words(firmware: str) -> dict[int, int]:
+    raw = firmware.encode() + bytes(1)
+    return dict(enumerate([int.from_bytes(raw[i : i + 2], "big") for i in range(0, 16, 2)], 626))
+
+
+# D-2304: words that keep every relation of each variant, on a USER battery.
+_BATTERY_CASES = {
+    1: (
+        DeviceIdentity(1, 0x3501, "unit", "3501_A6250322v1"),
+        {
+            171: 0x3501,
+            **_firmware_words("3501_A6250322v1"),
+            **dict(
+                zip(
+                    [322, 313, 323, 324, 325, 326, 327, 329, 332, 333, 334, 335, 336, 337, 339],
+                    [2, 0, 320, 282, 270, 0, 230, 210, 600, 300, 292, 60, 120, 30, 0],
+                    strict=True,
+                )
+            ),
+            341: 20,
+            342: 95,
+            343: 10,
+            351: 0,
+            644: 2,
+        },
+        24,
+    ),
+    2: (
+        DeviceIdentity(2, 0x2300, "unit", "2300_B0250426p1"),
+        {
+            171: 0x2300,
+            **_firmware_words("2300_B0250426p1"),
+            **dict(
+                zip(
+                    [322, 313, 323, 324, 325, 326, 327, 329, 330, 332, 333, 334, 335, 336, 337],
+                    [2, 0, 640, 564, 540, 0, 460, 420, 0, 600, 300, 584, 60, 120, 30],
+                    strict=True,
+                )
+            ),
+            338: 0,
+            341: 30,
+            342: 95,
+            343: 20,
+            344: 1000,
+            351: 0,
+            643: 5500,
+            644: 4,
+        },
+        48,
+    ),
+    11: (
+        DeviceIdentity(11, 0x7801, "unit", ""),
+        {
+            171: 0x7801,
+            322: 2,
+            302: 0,
+            308: 0,
+            309: 0,
+            310: 0,
+            324: 284,
+            326: 0,
+            327: 230,
+            329: 210,
+            330: 0,
+            338: 0,
+            339: 0,
+            343: 20,
+            344: 15,
+            351: 0,
+            352: 220,
+            353: 50,
+            354: 1,
+            644: 2,
+        },
+        24,
+    ),
+}
+# D-2304 batch 4: the other pack of P1 and P2, and Com A11 on a P4 0x8003.
+_BATTERY_CASES[(1, 48)] = (
+    _BATTERY_CASES[1][0],
+    {**_BATTERY_CASES[1][1], 323: 640, 324: 564, 325: 540, 327: 460, 329: 420, 334: 584, 644: 4},
+    48,
+)
+_BATTERY_CASES[(2, 24)] = (
+    _BATTERY_CASES[2][0],
+    {**_BATTERY_CASES[2][1], 323: 320, 324: 282, 325: 270, 327: 230, 329: 210, 334: 292, 644: 2},
+    24,
+)
+_A11_WORDS = {
+    630: 2, 631: 630, 637: 564, 638: 540, 640: 1000, 641: 800, 643: 0, 644: 460,
+    645: 440, 646: 420, 647: 20, 648: 95, 649: 15, 650: 10, 652: 584,
+}  # fmt: skip
+_BATTERY_CASES[4] = (DeviceIdentity(4, 0x8003, "unit", ""), {171: 0x8003, **_A11_WORDS}, 48)
+
+
+@pytest.mark.parametrize(
+    "protocol,key,address,value,raw,bad_value,relation_value,user_only",
+    [
+        (1, "socBackToUtilityP1", 341, 25, 25, 51, 9, False),
+        (1, "maxChargeVoltageP1", 324, 28.5, 285, 30.1, 26.5, True),
+        (1, "equalizationEnabledP1", 313, 1, 1, 2, None, False),
+        (2, "maxChargeVoltageP2", 324, 57.0, 570, 62.1, 50.0, True),
+        (2, "bulkTimeP2", 330, 10, 10, 7, None, True),
+        (11, "op2CutoffSocP11", 344, 12, 12, 31, 25, False),
+        (11, "op1CutoffVoltageP11", 352, 21.5, 215, 27.5, 20.5, True),
+        # D-2304 batch 4.
+        ((1, 48), "maxChargeVoltageP1", 324, 57.0, 570, 62.1, 53.0, True),
+        ((1, 48), "backToBatteryVoltageP1", 326, 52.0, 520, 60.1, 55.0, True),
+        ((2, 24), "maxChargeVoltageP2", 324, 29.0, 290, 30.1, 26.0, True),
+        ((2, 24), "lowVoltageCutoffOnMainsP2", 327, 24.0, 240, 28.7, 27.5, True),
+        (2, "autoMainsOutputP2", 338, 1, 1, 2, None, False),
+        (2, "pvGridMaxPowerP2", 344, 3000, 3000, 6201, 6000, False),
+        (11, "overloadBypassP11", 310, 1, 1, 2, None, False),
+        (11, "backToBatteryVoltageP11", 326, 25.0, 250, 29.1, 27.5, True),
+        (4, "maxChargeVoltageA11", 637, 57.0, 570, 62.1, 53.0, True),
+        (4, "batteryOverVoltageA11", 631, 60.0, 600, 66.1, 57.0, True),
+        (4, "backToUtilityVoltageA11", 644, 45.0, 450, 57.3, 44.0, True),
+        (4, "op1CutoffVoltageA11", 645, 43.0, 430, 54.1, 41.0, True),
+        (4, "lowVoltageCutoffOffGridA11", 646, 41.0, 410, 54.1, 45.0, True),
+        (4, "maxMainsChargeCurrentA11", 641, 60, 600, 121, 100, False),
+        (4, "op1CutoffSocA11", 649, 18, 18, 31, 20, False),
+        (4, "socLowDcCutoffA11", 650, 5, 5, 2, 16, False),
+    ],
+)
+async def test_battery_rows_check_type_relations_and_readback(
+    protocol, key, address, value, raw, bad_value, relation_value, user_only
+):
+    from custom_components.svitgrid.eybond_at.session import WriteRefused
+
+    identity, words, pack = _BATTERY_CASES[protocol]
+    protocol = identity.protocol_number
+    type_address = 630 if protocol in (3, 4, 5, 6) else 322
+
+    class BatteryLink(FakeLink):
+        refuse = False
+        drop_ack = False
+        disturb = False
+
+        async def write_register(self, address, value, timeout_s=5.0):
+            if self.refuse:
+                raise WriteRefused(code=3, reason="illegal data value", message="refused")
+            await super().write_register(address, value, timeout_s)
+            if self.disturb:
+                self.registers[type_address] = 6
+            if self.drop_ack:
+                raise TimeoutError
+
+    link = BatteryLink({184: protocol, **words})
+    link.identity = identity
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}),
+        inverter_serial="unit",
+        inverter_id="inv",
+        nominal_pack_voltage=pack,
+    )
+    target = {
+        "inverterId": "inv",
+        "protocolNumber": protocol,
+        "deviceType": identity.device_type,
+        **({"firmware": identity.firmware} if identity.firmware else {}),
+        "setting": key,
+    }
+
+    async def send(v, **changes):
+        return await ex.dispatch("set_inverter_setting", {**target, **changes, "value": v})
+
+    read = await ex.dispatch("read_inverter_settings", {})
+    assert read["batteryTypeRaw"] == 2
+    row = BATTERY_BY_KEY[key]
+    assert read["settings"][key] == row.to_display(link.registers[address])
+    # Out of range, off step, wrong identity: nothing reaches the inverter.
+    for v in (bad_value, True, None, -1, str(value)):
+        assert not (await send(v))["ok"]
+    assert not (await send(value, deviceType=0x7804))["ok"]
+    if relation_value is not None:
+        result = await send(relation_value)
+        assert result["message"] == "relation_violated"
+    if user_only:
+        link.registers[type_address] = 6
+        assert (await send(value))["message"].endswith("battery_required")
+        link.registers[type_address] = 2
+    if row.cells:
+        # The rated cell count at 644 must match the pack.
+        link.registers[644] = 4 if pack == 24 else 2
+        assert (await send(value))["message"] == "cells_mismatch"
+        link.registers[644] = pack // 12
+    link.registers.pop(address)
+    assert not (await send(value))["ok"]
+    link.registers[address] = words[address]
+    assert not link.writes
+    # A Modbus refusal returns at once, with no readback claim.
+    link.refuse = True
+    result = await send(value)
+    assert not result["ok"] and result["refusal"] == "illegal data value"
+    link.refuse = False
+    # Change, then restore.
+    assert (await send(value))["readBack"] == value
+    original = words[address]
+    assert (await send(row.to_display(original)))["ok"]
+    assert link.registers[address] == original
+    # A lost reply is reconciled by one readback and never resent.
+    link.drop_ack = True
+    before = len(link.writes)
+    assert (await send(value))["ok"]
+    assert len(link.writes) == before + 1
+    link.drop_ack = False
+    # A battery type that leaves USER under the write fails the confirmation.
+    link.registers[address] = original
+    if user_only:
+        link.disturb = True
+        assert not (await send(value))["ok"]
+
+
+async def test_battery_rows_never_reach_another_pack_or_device():
+    identity, words, _ = _BATTERY_CASES[1]
+    link = FakeLink({184: 1, **words})
+    link.identity = identity
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}),
+        inverter_serial="unit",
+        inverter_id="inv",
+        nominal_pack_voltage=48,
+    )
+    payload = {
+        "inverterId": "inv",
+        "protocolNumber": 1,
+        "deviceType": 0x3501,
+        "firmware": "3501_A6250322v1",
+        "setting": "maxChargeVoltageP1",
+        "value": 28.5,
+    }
+    assert not (await ex.dispatch("set_inverter_setting", payload))["ok"]
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert "maxChargeVoltageP1" not in settings and settings["maxChargeCurrentP1"] == 60
+    # Only 344 and 351 exist on 0x7803.
+    link = FakeLink({184: 11, **_BATTERY_CASES[11][1], 171: 0x7803})
+    link.identity = DeviceIdentity(11, 0x7803, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+    base = {"inverterId": "inv", "protocolNumber": 11, "deviceType": 0x7803}
+    assert not (
+        await ex.dispatch("set_inverter_setting", {**base, "setting": "op2OutputP11", "value": 0})
+    )["ok"]
+    assert (
+        await ex.dispatch(
+            "set_inverter_setting", {**base, "setting": "op2CutoffSocP11", "value": 12}
+        )
+    )["ok"]
+    assert link.writes == [(344, 12)]
+
+
+def _a11_executor(protocol: int, device: int, extra: dict[int, int] | None = None):
+    link = FakeLink({184: protocol, 171: device, **_A11_WORDS, **(extra or {})})
+    link.identity = DeviceIdentity(protocol, device, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}),
+        inverter_serial="unit",
+        inverter_id="inv",
+        nominal_pack_voltage=48,
+    )
+
+    async def send(key, value):
+        return await ex.dispatch(
+            "set_inverter_setting",
+            {
+                "inverterId": "inv",
+                "protocolNumber": protocol,
+                "deviceType": device,
+                "setting": key,
+                "value": value,
+            },
+        )
+
+    return ex, link, send
+
+
+@pytest.mark.parametrize(
+    "device,amps",
+    [(0x7300, 160), (0x8000, 160), (0x8003, 160), (0x8401, 160), (0x8100, 140), (0x7400, 140)],
+)
+async def test_a11_charge_current_reaches_160_a_only_on_four_types(device, amps):
+    _, link, send = _a11_executor(4, device)
+    assert (await send("maxChargeCurrentA11", 150))["ok"] is (amps == 160)
+    assert (await send("maxChargeCurrentA11", 161))["ok"] is False
+
+
+async def test_a11_lib_caps_the_bulk_voltage_at_58_v():
+    _, link, send = _a11_executor(4, 0x8003, {630: 8})
+    assert (await send("maxChargeVoltageA11", 58.5))["message"] == "battery_type_cap"
+    assert not link.writes
+    assert (await send("maxChargeVoltageA11", 58.0))["ok"]
+    link.registers[630] = 2
+    assert (await send("maxChargeVoltageA11", 58.5))["ok"]
+
+
+async def test_a11_stored_soc_below_3_reads_but_is_never_written():
+    ex, link, send = _a11_executor(4, 0x8003, {649: 0, 650: 2})
+    settings = (await ex.dispatch("read_inverter_settings", {}))["settings"]
+    assert settings["op1CutoffSocA11"] == 0 and settings["socLowDcCutoffA11"] == 2
+    assert not (await send("socLowDcCutoffA11", 2))["ok"]
+    assert not (await send("socLowDcCutoffA11", 1))["ok"]
+    assert (await send("op1CutoffSocA11", 10))["ok"]
+    assert (await send("socLowDcCutoffA11", 3))["ok"]
+
+
+@pytest.mark.parametrize("protocol", [3, 5])
+async def test_a11_p3_and_p5_relate_646_and_650_to_644_and_647(protocol):
+    _, _, send = _a11_executor(protocol, 0x7300)
+    assert not (await send("op1CutoffVoltageA11", 43.0))["ok"]
+    assert (await send("lowVoltageCutoffOffGridA11", 45.0))["ok"]
+    assert (await send("lowVoltageCutoffOffGridA11", 46.0))["message"] == "relation_violated"
+    assert (await send("socLowDcCutoffA11", 19))["ok"]
+    assert (await send("socLowDcCutoffA11", 20))["message"] == "relation_violated"
+
+
+async def test_a11_ful_643_reads_as_637_minus_half_a_volt():
+    _, link, send = _a11_executor(4, 0x8003)
+    assert (await send("backToUtilityVoltageA11", 55.8))["ok"]
+    assert (await send("backToUtilityVoltageA11", 55.9))["message"] == "relation_violated"
+    assert (await send("backToBatteryVoltageA11", 55.8))["message"] == "relation_violated"
+    # 643 also stays 0.5 V under 637 (56.4 V): 55.9 V is the top.
+    assert (await send("backToBatteryVoltageA11", 56.0))["message"] == "relation_violated"
+    assert (await send("backToBatteryVoltageA11", 55.9))["ok"]
+    assert (await send("backToBatteryVoltageA11", 0))["ok"]
+    assert link.writes[-1] == (643, 0)
+
+
+# ── An Anenji's rule writes (svitgrid D-3873, executors/smg_rule_write.py) ──
+
+
+def _rule_executor(overrides: dict[int, int] | None = None):
+    session = FakeLink({**_collector_registers(), 322: 8, **(overrides or {})})
+    session.identity = DeviceIdentity(11, 0x7803, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv-1"
+    )
+    return ex, session
+
+
+_RULE_ID = {"inverterId": "inv-1", "protocolNumber": 11, "deviceType": 0x7803}
+
+
+async def test_a_rule_current_is_written_read_back_and_its_prior_reported():
+    ex, session = _rule_executor()
+    ack = await ex.dispatch(
+        "set_battery_charge_current",
+        {**_RULE_ID, "setting": "maxChargeCurrent", "batteryChargeCurrentA": 40},
+    )
+    assert session.registers[332] == 400
+    assert ack["settings"] == {"maxChargeCurrent": 40}
+    assert ack["prev"] == {"maxChargeCurrent": 60}
+    assert ack["prevSmgBatteryChargeCurrentA"] == 60
+
+
+@pytest.mark.parametrize(
+    ("command", "payload", "reason"),
+    [
+        (
+            "set_battery_charge_current",
+            {**_RULE_ID, "setting": "socBackToUtility", "batteryChargeCurrentA": 20},
+            "setting_not_allowed",
+        ),
+        (
+            "set_battery_charge_current",
+            {"inverterId": "inv-1", "setting": "maxChargeCurrent", "batteryChargeCurrentA": 20},
+            "identity_required",
+        ),
+        (
+            "set_grid_charge_current",
+            {**_RULE_ID, "deviceType": 0x3700, "setting": "maxMainsChargeCurrent", "currentA": 20},
+            "identity_mismatch",
+        ),
+        (
+            "set_grid_charge_current",
+            {**_RULE_ID, "inverterId": "inv-2", "setting": "maxMainsChargeCurrent", "currentA": 20},
+            "identity_mismatch",
+        ),
+        (
+            "set_smg_soc_thresholds",
+            {
+                **_RULE_ID,
+                "backToGridSetting": "socBackToUtility",
+                "backToBatterySetting": "socBackToBattery",
+                "backToGridSoc": 40,
+                "backToBatterySoc": 30,
+            },
+            "back_to_grid_not_below_back_to_battery",
+        ),
+    ],
+)
+async def test_a_rule_write_outside_its_action_or_unit_writes_nothing(command, payload, reason):
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, session = _rule_executor()
+    with pytest.raises(SmgRuleRefused, match=reason):
+        await ex.dispatch(command, payload)
+    assert session.writes == []
+
+
+async def test_a_restore_after_a_manual_change_is_superseded():
+    ex, session = _rule_executor({332: 550})
+    ack = await ex.dispatch(
+        "restore_battery_charge_current",
+        {
+            **_RULE_ID,
+            "setting": "maxChargeCurrent",
+            "batteryChargeCurrentA": 60,
+            "expectedBatteryChargeCurrentA": 40,
+        },
+    )
+    assert ack["skipped"] == "superseded"
+    assert session.writes == []
+
+
+async def test_the_soc_pair_is_written_in_a_safe_order():
+    ex, session = _rule_executor()
+    soc = {
+        **_RULE_ID,
+        "backToGridSetting": "socBackToUtility",
+        "backToBatterySetting": "socBackToBattery",
+    }
+    await ex.dispatch(
+        "set_smg_soc_thresholds", {**soc, "backToGridSoc": 50, "backToBatterySoc": 60}
+    )
+    assert [a for a, _ in session.writes] == [342, 341]
+    session.writes.clear()
+    await ex.dispatch(
+        "set_smg_soc_thresholds", {**soc, "backToGridSoc": 16, "backToBatterySoc": 25}
+    )
+    assert [a for a, _ in session.writes] == [341, 342]
+
+
+async def test_the_soc_pair_needs_a_lib_battery():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, session = _rule_executor({322: 2})
+    with pytest.raises(SmgRuleRefused, match="battery_not_bms"):
+        await ex.dispatch("set_smg_soc_thresholds", {"backToGridSoc": 25, "backToBatterySoc": 40})
+    assert session.writes == []
+
+
+@pytest.mark.parametrize("payload", [{}, _RULE_ID])
+async def test_the_soc_pair_refuses_back_to_grid_at_or_below_the_cutoff(payload):
+    # The bench unit cuts the battery at 15 % (343), so the unit would never
+    # reach a back-to-grid point of 15 % or less. The catalogue's
+    # lowDcCutoffBelowBackToUtility constraint refuses it on the block read
+    # just before the write, as the cloud's cut-off check does (D-3873).
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, session = _rule_executor()
+    soc = {**payload}
+    if payload:
+        soc |= {"backToGridSetting": "socBackToUtility", "backToBatterySetting": "socBackToBattery"}
+    with pytest.raises(SmgRuleRefused, match="lowDcCutoffBelowBackToUtility"):
+        await ex.dispatch(
+            "set_smg_soc_thresholds", {**soc, "backToGridSoc": 15, "backToBatterySoc": 40}
+        )
+    assert session.writes == []
+    # A cut-off lowered since: the same pair is fine.
+    session.registers[343] = 10
+    await ex.dispatch(
+        "set_smg_soc_thresholds", {**soc, "backToGridSoc": 15, "backToBatterySoc": 40}
+    )
+    assert session.registers[341] == 15
+
+
+async def test_the_soc_pair_restore_is_refused_under_a_cutoff_raised_since():
+    # The unit would never reach the owner's old back-to-grid point now, so
+    # the restore writes nothing and says why.
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, session = _rule_executor({343: 30})
+    with pytest.raises(SmgRuleRefused, match="lowDcCutoffBelowBackToUtility"):
+        await ex.dispatch(
+            "restore_smg_soc_thresholds", {"backToGridSoc": 20, "backToBatterySoc": 40}
+        )
+    assert session.writes == []
+
+
+async def test_the_island_values_order_is_checked_too():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, session = _rule_executor()
+    with pytest.raises(SmgRuleRefused, match="back_to_grid_not_below_back_to_battery"):
+        await ex.dispatch("set_smg_soc_thresholds", {"backToGridSoc": 40, "backToBatterySoc": 40})
+    assert session.writes == []
+
+
+async def test_the_island_names_values_only_and_the_live_catalogue_picks_the_key():
+    ex, session = _rule_executor()
+    ack = await ex.dispatch("set_grid_charge_current", {"currentA": 20})
+    assert session.registers[333] == 200
+    assert ack["prevSmgGridChargeCurrentA"] == 30
+    ack = await ex.dispatch("restore_grid_charge_current", {"currentA": 30})
+    assert session.registers[333] == 300
+
+
+# ── Rule writes on protocols 1, 2 and Com A11 (svitgrid D-4097) ─────────────
+#
+# On these maps the rule keys are D-2304 battery rows. A rule write and its
+# restore take the row's manual-edit checks (`_write_battery_row`): identity,
+# battery type, pack, relations, one write and a reread.
+
+
+def _row_rule_executor(case, overrides: dict[int, int] | None = None):
+    identity, words, pack = _BATTERY_CASES[case]
+    link = FakeLink({184: identity.protocol_number, **words, **(overrides or {})})
+    link.identity = identity
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}),
+        inverter_serial="unit",
+        inverter_id="inv",
+        nominal_pack_voltage=pack,
+    )
+    target = {
+        "inverterId": "inv",
+        "protocolNumber": identity.protocol_number,
+        "deviceType": identity.device_type,
+        **({"firmware": identity.firmware} if identity.firmware else {}),
+    }
+    return ex, link, target
+
+
+async def test_a_protocol_1_rule_current_takes_the_battery_row_checks():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, link, target = _row_rule_executor(1)
+    current = {**target, "setting": "maxChargeCurrentP1"}
+    ack = await ex.dispatch("set_battery_charge_current", {**current, "batteryChargeCurrentA": 80})
+    assert link.registers[332] == 800
+    assert ack["settings"] == {"maxChargeCurrentP1": 80}
+    assert ack["prev"] == {"maxChargeCurrentP1": 60}
+    assert ack["prevSmgBatteryChargeCurrentA"] == 60
+    link.writes.clear()
+    # The row's bounds (5 to 100 A) and its relation with the mains current
+    # (30 A) refuse before any write.
+    for value, reason in ((101, "Invalid battery setting"), (20, "relation_violated")):
+        with pytest.raises(SmgRuleRefused, match=reason):
+            await ex.dispatch(
+                "set_battery_charge_current", {**current, "batteryChargeCurrentA": value}
+            )
+    assert link.writes == []
+    # The restore names what the rule wrote; a manual change since wins.
+    restore = {**current, "batteryChargeCurrentA": 60, "expectedBatteryChargeCurrentA": 80}
+    link.registers[332] = 700
+    assert (await ex.dispatch("restore_battery_charge_current", restore))["skipped"] == "superseded"
+    link.registers[332] = 800
+    await ex.dispatch("restore_battery_charge_current", restore)
+    assert link.registers[332] == 600
+    assert link.writes == [(332, 600)]
+
+
+async def test_a_com_a11_island_rule_writes_640_and_641_through_the_rows():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, link, _ = _row_rule_executor(4)
+    ack = await ex.dispatch("set_grid_charge_current", {"currentA": 60})
+    assert link.registers[641] == 600
+    assert ack["prevSmgGridChargeCurrentA"] == 80
+    ack = await ex.dispatch("set_battery_charge_current", {"batteryChargeCurrentA": 120})
+    assert link.registers[640] == 1200
+    assert ack["settings"] == {"maxChargeCurrentA11": 120}
+    # 0x8003 is a 160 A type; 161 A is outside the row.
+    with pytest.raises(SmgRuleRefused):
+        await ex.dispatch("set_battery_charge_current", {"batteryChargeCurrentA": 161})
+    assert [a for a, _ in link.writes] == [641, 640]
+
+
+async def test_a_com_a11_soc_pair_needs_a_lib_battery_at_630_and_clears_the_cutoff():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, link, target = _row_rule_executor(4)
+    soc = {
+        **target,
+        "backToGridSetting": "socBackToUtility",
+        "backToBatterySetting": "socBackToBattery",
+    }
+    # 630 holds 2 (USER): the unit ignores the SOC points.
+    with pytest.raises(SmgRuleRefused, match="battery_not_bms"):
+        await ex.dispatch(
+            "set_smg_soc_thresholds", {**soc, "backToGridSoc": 25, "backToBatterySoc": 40}
+        )
+    link.registers[630] = 8
+    # The low DC cut-off at 650 is 10 %: a back-to-grid point at it is refused.
+    with pytest.raises(SmgRuleRefused):
+        await ex.dispatch(
+            "set_smg_soc_thresholds", {**soc, "backToGridSoc": 10, "backToBatterySoc": 40}
+        )
+    assert link.writes == []
+    ack = await ex.dispatch(
+        "set_smg_soc_thresholds", {**soc, "backToGridSoc": 25, "backToBatterySoc": 40}
+    )
+    assert (link.registers[647], link.registers[648]) == (25, 40)
+    assert [a for a, _ in link.writes] == [647, 648]
+    assert ack["prevSmgBackToGridSoc"] == 20
+
+
+async def test_a_protocol_2_soc_pair_takes_the_rows_in_a_safe_order():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, link, target = _row_rule_executor(2, {322: 8})
+    soc = {
+        **target,
+        "backToGridSetting": "socBackToUtilityP2",
+        "backToBatterySetting": "socBackToBatteryP2",
+    }
+    ack = await ex.dispatch(
+        "set_smg_soc_thresholds", {**soc, "backToGridSoc": 40, "backToBatterySoc": 90}
+    )
+    assert (link.registers[341], link.registers[342]) == (40, 90)
+    assert ack["prev"] == {"socBackToUtilityP2": 30, "socBackToBatteryP2": 95}
+    assert [a for a, _ in link.writes] == [341, 342]
+    # The unit switches on these only with a Lib (BMS) battery type.
+    link.registers[322] = 2
+    link.writes.clear()
+    with pytest.raises(SmgRuleRefused, match="battery_not_bms"):
+        await ex.dispatch("set_smg_soc_thresholds", {"backToGridSoc": 35, "backToBatterySoc": 90})
+    assert link.writes == []
+
+
+async def test_a_rule_on_an_unevidenced_protocol_1_unit_writes_nothing():
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, link, _ = _row_rule_executor(1, {171: 0x3700})
+    link.identity = DeviceIdentity(1, 0x3700, "unit", link.identity.firmware)
+    with pytest.raises(SmgRuleRefused, match="no_writable_register"):
+        await ex.dispatch("set_battery_charge_current", {"batteryChargeCurrentA": 80})
+    assert link.writes == []
+
+
+# ── Anenji GES48120M250-500P settings on the Sumry/GES map (D-3840) ──────────
+#
+# Mirrors group 'settings' of `sumry_ges_7530_test.dart` in the monorepo's
+# inverter_protocol. The unit refuses every address below 0x7530 with
+# exception 02, so nothing here may read register 184. The words are the Dart
+# mock's: the PDF defaults 0xA028 = 1, 0xA02E = 2, 0xA089 = 0.
+
+GES_SERIAL = "GES48120SIM0001"
+
+
+class GesSession:
+    """A GES unit behind a collector: refuses reads below 0x7530, takes FC10."""
+
+    def __init__(
+        self,
+        overrides: dict[int, int] | None = None,
+        *,
+        refuse_reads_from: int | None = None,
+        refuse_writes: int | None = None,
+        ignore_writes: bool = False,
+        identity: DeviceIdentity | None = None,
+    ):
+        self.registers = {
+            0xC738: 45,
+            0xC739: 10,
+            0xC768: 220,
+            0xA028: 1,
+            0xA02E: 2,
+            0xA089: 0,
+            **(overrides or {}),
+        }
+        self.refuse_reads_from = refuse_reads_from
+        self.refuse_writes = refuse_writes
+        self.ignore_writes = ignore_writes
+        self.reads: list[tuple[int, int]] = []
+        self.writes: list[tuple[int, int]] = []
+        self.identity = identity or DeviceIdentity(
+            220, 45, GES_SERIAL, "", platform=EybondPlatform.SUMRY_GES
+        )
+
+    async def read_registers(self, address, count, timeout_s=5.0):
+        self.reads.append((address, count))
+        if address < 0x7530:
+            raise TransactionRefused(2)
+        if self.refuse_reads_from is not None and self.refuse_reads_from <= address < 0xC000:
+            raise TransactionRefused(9)
+        return [self.registers.get(address + i, 0) for i in range(count)]
+
+    async def write_register(self, address, value, timeout_s=5.0):
+        self.writes.append((address, value))
+        if self.refuse_writes is not None:
+            raise WriteRefused(
+                code=self.refuse_writes, reason="device_error", message="write refused"
+            )
+        if not self.ignore_writes:
+            self.registers[address] = value
+
+
+def _ges_executor(session: GesSession) -> EybondSmgSettingsExecutor:
+    return EybondSmgSettingsExecutor(
+        hub=FakeHub({GES_SERIAL: session}), inverter_serial=GES_SERIAL, inverter_id="ges-1"
+    )
+
+
+async def _ges_set(session: GesSession, key: str, value) -> dict:
+    return await _ges_executor(session).dispatch(
+        "set_inverter_setting", {"inverterId": "ges-1", "setting": key, "value": value}
+    )
+
+
+def test_the_ges_catalogue_holds_the_three_settled_rows_only():
+    from custom_components.svitgrid.eybond_at.ges_settings import GES_SETTINGS, ges_setting_for
+
+    assert [(s.key, s.address) for s in GES_SETTINGS] == [
+        ("gesOutputPriority", 0xA028),
+        ("gesChargerPriority", 0xA02E),
+        ("gesMaxOnGridPower", 0xA089),
+    ]
+    by_key = {s.key: s for s in GES_SETTINGS}
+    assert by_key["gesOutputPriority"].choices == (0, 1, 2)
+    assert by_key["gesChargerPriority"].choices == (0, 1, 2, 3)
+    on_grid = by_key["gesMaxOnGridPower"]
+    assert on_grid.accepts(15000)
+    assert not on_grid.accepts(15050)
+    assert not on_grid.accepts(125)
+    assert not on_grid.accepts(-50)
+    assert not on_grid.accepts(True)
+    assert ges_setting_for("gesFeedInEnable") is None
+    assert not {0xA088, 0xA038, 0xA039} & {s.address for s in GES_SETTINGS}
+
+
+async def test_a_ges_read_returns_the_three_registers_without_register_184():
+    session = GesSession()
+    result = await _ges_executor(session).dispatch("read_inverter_settings", {})
+    assert result == {
+        "ok": True,
+        "platform": "sumry_ges",
+        "settings": {"gesOutputPriority": 1, "gesChargerPriority": 2, "gesMaxOnGridPower": 0},
+    }
+    # One 1-word FC03 per register, and never the SMG identity or map.
+    assert session.reads == [(0xA028, 1), (0xA02E, 1), (0xA089, 1)]
+    assert session.writes == []
+
+
+async def test_a_ges_read_refused_with_exception_09_reports_the_lock():
+    session = GesSession(refuse_reads_from=0xA000)
+    result = await _ges_executor(session).dispatch("read_inverter_settings", {})
+    assert result == {"ok": True, "platform": "sumry_ges", "settings": {}, "locked": True}
+
+
+async def test_a_ges_register_that_fails_to_read_is_absent():
+    class Flaky(GesSession):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            if address == 0xA02E:
+                raise TransactionFailed("timed out")
+            return await super().read_registers(address, count, timeout_s)
+
+    result = await _ges_executor(Flaky()).dispatch("read_inverter_settings", {})
+    assert result["settings"] == {"gesOutputPriority": 1, "gesMaxOnGridPower": 0}
+    assert "locked" not in result
+
+
+async def test_a_ges_write_checks_identity_pre_reads_writes_once_and_reads_back():
+    session = GesSession()
+    result = await _ges_set(session, "gesOutputPriority", 2)
+    assert result["ok"] is True
+    assert result["readBack"] == 2
+    assert session.writes == [(0xA028, 2)]
+    assert session.reads == [(0xC738, 2), (0xC768, 1), (0xA028, 1), (0xA028, 1)]
+
+
+async def test_a_ges_value_the_register_already_holds_is_not_written():
+    session = GesSession()
+    result = await _ges_set(session, "gesChargerPriority", 2)
+    assert result["ok"] is True
+    assert result["readBack"] == 2
+    assert session.writes == []
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("gesOutputPriority", 3),
+        ("gesOutputPriority", -1),
+        ("gesChargerPriority", 4),
+        ("gesMaxOnGridPower", 15001),
+        ("gesMaxOnGridPower", 1.5),
+        ("gesMaxOnGridPower", "500"),
+        ("gesMaxOnGridPower", True),
+        ("gesFeedInEnable", 1),
+        ("gesUserPassword", 1234),
+        ("maxChargeCurrent", 20),
+    ],
+)
+async def test_a_ges_write_refuses_bad_input_without_touching_the_unit(key, value):
+    session = GesSession()
+    result = await _ges_set(session, key, value)
+    assert result["ok"] is False
+    assert result["readBack"] is None
+    assert session.reads == []
+    assert session.writes == []
+
+
+async def test_a_ges_value_outside_the_table_is_out_of_range():
+    result = await _ges_set(GesSession(), "gesMaxOnGridPower", 15001)
+    assert result["message"].startswith("writeRefusedOutOfRange:")
+
+
+async def test_an_integral_float_is_written_as_its_integer():
+    session = GesSession()
+    result = await _ges_set(session, "gesMaxOnGridPower", 500.0)
+    assert result["ok"] is True
+    assert session.writes == [(0xA089, 500)]
+    assert type(session.writes[0][1]) is int
+
+
+@pytest.mark.parametrize("overrides", [{0xC738: 44}, {0xC739: 11}, {0xC768: 221}])
+async def test_another_identity_refuses_the_ges_write(overrides):
+    session = GesSession(overrides)
+    result = await _ges_set(session, "gesOutputPriority", 2)
+    assert result["ok"] is False
+    assert result["message"].startswith("identityMismatch:")
+    assert session.writes == []
+
+
+async def test_exception_09_on_the_ges_write_is_the_password_lock():
+    session = GesSession(refuse_writes=9)
+    result = await _ges_set(session, "gesMaxOnGridPower", 500)
+    assert result["ok"] is False
+    assert result["message"].startswith("writeRefusedLocked:")
+    assert session.writes == [(0xA089, 500)]
+
+
+async def test_exception_09_on_the_ges_pre_read_stops_before_any_write():
+    session = GesSession(refuse_reads_from=0xA000)
+    result = await _ges_set(session, "gesMaxOnGridPower", 500)
+    assert result["ok"] is False
+    assert result["message"].startswith("writeRefusedLocked:")
+    assert session.writes == []
+
+
+@pytest.mark.parametrize(
+    ("code", "token"),
+    [(3, "writeRefusedOutOfRange"), (7, "writeRefusedReadOnly"), (8, "writeRefusedWorkingMode")],
+)
+async def test_a_ges_exception_reads_as_its_own_token(code, token):
+    result = await _ges_set(GesSession(refuse_writes=code), "gesChargerPriority", 0)
+    assert result["ok"] is False
+    assert result["message"].startswith(f"{token}:")
+
+
+async def test_another_ges_exception_is_a_plain_sentence():
+    result = await _ges_set(GesSession(refuse_writes=4), "gesChargerPriority", 0)
+    assert result["ok"] is False
+    assert ":" not in result["message"].split(" ")[0]
+    assert "0x04" in result["message"]
+
+
+async def test_an_acknowledged_ges_write_the_unit_ignored_is_not_confirmed():
+    session = GesSession(ignore_writes=True)
+    result = await _ges_set(session, "gesChargerPriority", 0)
+    assert result["ok"] is False
+    assert result["readBack"] == 2
+
+
+async def test_a_lost_ges_read_back_is_not_confirmed():
+    class LostReadBack(GesSession):
+        async def read_registers(self, address, count, timeout_s=5.0):
+            if address == 0xA02E and self.writes:
+                raise TransactionFailed("timed out")
+            return await super().read_registers(address, count, timeout_s)
+
+    result = await _ges_set(LostReadBack(), "gesChargerPriority", 0)
+    assert result["ok"] is False
+    assert result["readBack"] is None
+
+
+async def test_an_smg_session_refuses_the_ges_keys_as_before():
+    link = FakeLink(_collector_registers())
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"99432604107106": link}), inverter_serial="99432604107106"
+    )
+    result = await ex.dispatch("set_inverter_setting", {"setting": "gesOutputPriority", "value": 1})
+    assert result["ok"] is False
+    assert result["message"] == 'unknown setting "gesOutputPriority"'
+    assert link.writes == []
+
+
+async def test_a_ges_session_refuses_the_other_smg_commands():
+    session = GesSession()
+    with pytest.raises(NotImplementedError):
+        await _ges_executor(session).dispatch("set_grid_charge_current", {"currentA": 20})
+    assert session.writes == []

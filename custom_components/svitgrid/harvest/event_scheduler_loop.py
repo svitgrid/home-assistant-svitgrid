@@ -69,11 +69,13 @@ from ..edge_reading_pipeline import (
     carry_grid_relay,
     derive_grid_present_with_relay,
 )
+from ..eybond_at.ges_settings import is_manual_ges_write
 from ..eybond_at.smg_settings import is_manual_smg_write
 from ..operations_journal import SOURCE_INVERTER, now_iso, record_safely
 from ..zigbee_devices import zigbee_signal_from_doc
 from . import priority_profile as pp
 from . import socket_actions as sa
+from . import srne_settings as srne
 from .brand_commands import is_smg_priority_inverter
 from .event_evaluator import (
     BMS_TEMPERATURE_KEY,
@@ -82,6 +84,8 @@ from .event_evaluator import (
     MAINTENANCE_MODE,
     NEEDS_CLOUD,
     SKIPPED_REASON_KEY,
+    SRNE_SCHEDULE_KEY,
+    SRNE_SET_COMMAND,
     ZIGBEE_CONDITION_TYPES,
     ZIGBEE_SIGNALS_KEY,
     EvaluatorDecision,
@@ -230,7 +234,23 @@ async def _dispatch_all(
             # A legacy custom action can name a generic command on start or restore.
             if is_manual_smg_write(cmd_name, payload):
                 raise NotImplementedError("manual SMG setting")
-            results.append((cmd_name, await executor.dispatch(cmd_name, payload, **kwargs)))
+            if is_manual_ges_write(cmd_name, payload):
+                raise NotImplementedError("manual GES setting")
+            result = await executor.dispatch(cmd_name, payload, **kwargs)
+            results.append((cmd_name, result))
+            # An SRNE schedule writer answers a refusal or a failed word in
+            # its result, not by raising (svitgrid D-4094). The result still
+            # counts: a set that failed partway reports the words it read.
+            if (
+                cmd_name in srne.SCHEDULE_COMMANDS
+                and isinstance(result, dict)
+                and result.get("ok") is False
+                and failure is None
+            ):
+                reason = result.get("reason")
+                failure = _Failure(
+                    cmd_name, reason if isinstance(reason, str) else "write_failed", None
+                )
         except Exception as exc:  # noqa: BLE001
             if failure is None:
                 failure = _Failure(cmd_name, _reason_for(exc), exc)
@@ -429,6 +449,13 @@ def _word(lo: int, hi: int):
     return parse
 
 
+def _amps(value):
+    """A charge current in amps, 0-160 A in 0.1 A steps, else None."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return round(float(value), 1) if 0 <= value <= 160 else None
+
+
 # (ACK key, execution-state key, parse): the prior values an activation keeps
 # for its restore. WriteExecutor names each ``prev<Field>`` after the payload
 # field it wrote, so a key means the same register whichever command reported
@@ -446,6 +473,11 @@ _PRIOR_CAPTURES = (
     ("prevEnergyPattern", "previousEnergyPattern", _word(0, 1)),
     # Max A Charge: the host's held prior, 0-350 A, where 0 is legal.
     ("prevBatteryChargeCurrentA", "previousBatteryChargeCurrentA", _word(0, 350)),
+    # An Anenji's catalogue writes (svitgrid D-3873, executors/smg_rule_write.py).
+    ("prevSmgBatteryChargeCurrentA", "previousSmgBatteryChargeCurrentA", _amps),
+    ("prevSmgGridChargeCurrentA", "previousSmgGridChargeCurrentA", _amps),
+    ("prevSmgBackToGridSoc", "previousSmgBackToGridSoc", _word(0, 100)),
+    ("prevSmgBackToBatterySoc", "previousSmgBackToBatterySoc", _word(0, 100)),
 )
 
 
@@ -506,6 +538,35 @@ def _capture_priority_ack(state: dict, result: dict) -> None:
     prev = pp.parse_prev(result.get("prev"))
     if prev is not None:
         state[pp.PREV_KEY] = prev
+
+
+def capture_srne_schedule(state: dict, commands: list, results: list) -> None:
+    """Keep what each ``set_srne_schedule`` reported (svitgrid D-4094).
+
+    The writer reads every word it names before it writes and returns the
+    values as ``prev``. The record keeps, per word, the first value read (a
+    retry reads the event's own write back) and the value this event sent,
+    which the restore names as ``expected``. A set that read nothing leaves
+    no record. The record lives in the execution state, which the event
+    store persists, so a restart still restores.
+    """
+    sent = [payload for name, payload in commands if name == SRNE_SET_COMMAND]
+    acks = [result for name, result in results if name == SRNE_SET_COMMAND]
+    for payload, result in zip(sent, acks, strict=False):
+        prev = result.get("prev") if isinstance(result, dict) else None
+        values = payload.get("values") if isinstance(payload, dict) else None
+        if not isinstance(prev, dict) or not isinstance(values, dict):
+            continue
+        record = state.get(SRNE_SCHEDULE_KEY)
+        if not isinstance(record, dict):
+            record = {"identity": payload.get("identity"), "prev": {}, "applied": {}}
+        for key, value in values.items():
+            if key in prev and key not in record["prev"]:
+                record["prev"][key] = prev[key]
+            if key in record["prev"]:
+                record["applied"][key] = value
+        if record["prev"]:
+            state[SRNE_SCHEDULE_KEY] = record
 
 
 def _failed_state(exec_state: dict, failure: _Failure, now_utc: datetime) -> dict:
@@ -621,6 +682,7 @@ async def _tick(
     maintenance_for: object = None,
     record_maintenance_run: object = None,
     grid: GridPresenceTracker | None = None,
+    native_settings_for: object = None,
 ) -> None:
     """Single scheduler tick.
 
@@ -668,6 +730,11 @@ async def _tick(
                    of each maintenance run that completed or ended incomplete,
                    once the decision's state is kept
                    (``BatteryMaintenanceStore.async_record_run``).
+    native_settings_for : callable(inverter_id: str) -> dict | None, the last
+                   settings read of an inverter the integration harvests itself
+                   (``settings_sync.find_settings_snapshot``). An SRNE schedule
+                   action reads the unit's identity and schedule from it
+                   (svitgrid D-4094).
     grid         : GridPresenceTracker or None, kept across ticks. With one, a
                    rule judges the grid by the verdict ingest would store
                    (``ingestGridPresent``); without it, by the raw reading.
@@ -738,6 +805,8 @@ async def _tick(
                 brand["settings"] = smg_settings[inverter_id]
             elif needs_settings(event):
                 brand["settings"] = await settings_for(inverter_id)
+        elif inverter is None and native_settings_for is not None and needs_settings(event):
+            brand["settings"] = native_settings_for(inverter_id)
         if socket_control:
             brand["socket_control"] = True
         if event.get("mode") == MAINTENANCE_MODE:
@@ -799,6 +868,7 @@ async def _tick(
             if decision.action != "deactivate":
                 # A restore's ACK reads the event's own setting: never a prior.
                 capture_priors(state, results, others)
+                capture_srne_schedule(state, decision.commands, results)
             if failure is None:
                 await _switch_sockets(
                     sockets, journal, event, decision.action, exec_state, state, others, now_utc
@@ -993,6 +1063,7 @@ async def run_event_scheduler_loop(
     sockets: object = None,
     maintenance_for: object = None,
     record_maintenance_run: object = None,
+    native_settings_for: object = None,
 ) -> None:
     """Island-mode event scheduler loop.
 
@@ -1023,6 +1094,7 @@ async def run_event_scheduler_loop(
     sockets      : the socket switcher, see ``_tick``.
     maintenance_for : callable(inverter_id), see ``_tick``.
     record_maintenance_run : async callable(inverter_id, at, outcome), see ``_tick``.
+    native_settings_for : callable(inverter_id: str) -> dict | None, see ``_tick``.
 
     GATED: spawned ONLY when cloud_ingest_enabled=False.  With cloud-sync ON
     the cloud engine handles events; double-fire must not occur.
@@ -1049,6 +1121,7 @@ async def run_event_scheduler_loop(
                 maintenance_for,
                 record_maintenance_run,
                 grid,
+                native_settings_for,
             )
         except Exception:  # noqa: BLE001
             _LOGGER.exception(

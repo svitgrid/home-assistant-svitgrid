@@ -341,3 +341,32 @@ class TestCrossFieldConstraintsNeverSpanTheExecutorStrippingBoundary:
                 f"constraint on registers {low}<->{high} spans the pack-dependent/"
                 "pack-independent boundary -- see smg_settings.py docstring"
             )
+
+
+def test_battery_rows_match_the_svitgrid_catalogue():
+    """The component copy equals the svitgrid file, kept in tests/fixtures."""
+    from custom_components.svitgrid.eybond_at.smg_settings import BATTERY_BY_KEY
+
+    fixture = Path(__file__).parent / "fixtures" / "smg-classic-battery-settings.json"
+    component = (
+        Path(__file__).parent.parent
+        / "custom_components/svitgrid/eybond_at/smg_classic_battery_settings.json"
+    )
+    assert component.read_text() == fixture.read_text()
+    data = json.loads(fixture.read_text())
+    rows = data["rows"]
+    assert len(BATTERY_BY_KEY) == len(rows) == 64
+    for r in rows:
+        row = BATTERY_BY_KEY[r["key"]]
+        packs = None if r["packs"] is None else {int(p): tuple(b) for p, b in r["packs"].items()}
+        low, high = (r["rawMin"], r["rawMax"]) if packs is None else packs[min(packs)]
+        cap = lambda c: None if c is None else (tuple(c["types"]), c["rawMax"])  # noqa: E731
+        assert (
+            row.address, row.raw_min, row.raw_max, row.step, row.battery, row.packs, row.cells,
+            row.device_types, row.protocols, row.type_max, row.battery_cap, row.stored_min,
+        ) == (
+            r["address"], low, high, r["step"], r["battery"], packs, r["cells"],
+            tuple(r["deviceTypes"] or ()), tuple(r["protocols"] or ()), cap(r["typeMax"]),
+            cap(r["batteryCap"]), r["storedMin"],
+        )  # fmt: skip
+    assert set(data["batteryRules"]) == {"any", "equalization", "user", "userOrLib"}

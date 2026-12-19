@@ -1,0 +1,2019 @@
+{
+  "note": "D-2304 battery and HEL rows on SmartESS protocols 1, 2, 3 to 6 and 11 (owner ruling R-105). Raw words. A row writes only on its variant's protocols, device types and firmware, after the battery rule (at the variant's batteryTypeAddress) and every relation that names its address hold on words read just before the write. Pack-dependent rows list their bounds per nominal pack voltage in packs; a row with cells also needs the rated cell count at cellsAddress to equal pack / 12. fulAddress = 0 means full: a relation then uses fulBase minus fulOffset for that pack. A relation gap may differ per pack (packGap) and may apply to some protocols only. typeMax raises rawMax for the listed device types; batteryCap lowers it for the listed battery types; storedMin accepts a stored word below rawMin that a new write may not use. Sources: docs/inverter-research/2026-12-17-anenji-ha-evidence.md, sections 'Battery and HEL rows' and 'Batch 4'.",
+  "variants": {
+    "p1": {
+      "protocols": [
+        1
+      ],
+      "deviceTypes": [
+        13569
+      ],
+      "firmware": "3501_A6250322v1",
+      "batteryTypeAddress": 322,
+      "cellsAddress": 644,
+      "fulAddress": 326,
+      "fulBase": 324,
+      "fulOffset": {
+        "24": 4,
+        "48": 20
+      },
+      "relations": [
+        {
+          "low": 333,
+          "high": 332,
+          "gap": 0,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 343,
+          "high": 341,
+          "gap": 1,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 341,
+          "high": 342,
+          "gap": 1,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 325,
+          "high": 324,
+          "gap": 0,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 325,
+          "high": 334,
+          "gap": 0,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 329,
+          "high": 327,
+          "gap": 1,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 327,
+          "high": 326,
+          "gap": 1,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 326,
+          "high": 324,
+          "gap": 4,
+          "packGap": {
+            "24": 4,
+            "48": 20
+          },
+          "protocols": null
+        }
+      ]
+    },
+    "p2": {
+      "protocols": [
+        2
+      ],
+      "deviceTypes": [
+        8960
+      ],
+      "firmware": "2300_B0250426p1",
+      "batteryTypeAddress": 322,
+      "cellsAddress": 644,
+      "fulAddress": 326,
+      "fulBase": 324,
+      "fulOffset": {
+        "24": 10,
+        "48": 20
+      },
+      "relations": [
+        {
+          "low": 333,
+          "high": 332,
+          "gap": 0,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 343,
+          "high": 341,
+          "gap": 1,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 341,
+          "high": 342,
+          "gap": 1,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 325,
+          "high": 324,
+          "gap": 0,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 324,
+          "high": 323,
+          "gap": 10,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 325,
+          "high": 334,
+          "gap": 0,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 334,
+          "high": 323,
+          "gap": 20,
+          "packGap": {
+            "24": 10,
+            "48": 20
+          },
+          "protocols": null
+        },
+        {
+          "low": 329,
+          "high": 327,
+          "gap": 1,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 327,
+          "high": 326,
+          "gap": 1,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 326,
+          "high": 324,
+          "gap": 20,
+          "packGap": {
+            "24": 10,
+            "48": 20
+          },
+          "protocols": null
+        },
+        {
+          "low": 344,
+          "high": 643,
+          "gap": 0,
+          "packGap": null,
+          "protocols": null
+        }
+      ]
+    },
+    "p11": {
+      "protocols": [
+        11
+      ],
+      "deviceTypes": [
+        30721,
+        30723
+      ],
+      "firmware": null,
+      "batteryTypeAddress": 322,
+      "cellsAddress": 644,
+      "fulAddress": 326,
+      "fulBase": 324,
+      "fulOffset": {
+        "24": 10
+      },
+      "relations": [
+        {
+          "low": 344,
+          "high": 343,
+          "gap": 0,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 329,
+          "high": 352,
+          "gap": 0,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 352,
+          "high": 327,
+          "gap": 1,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 327,
+          "high": 326,
+          "gap": 1,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 326,
+          "high": 324,
+          "gap": 10,
+          "packGap": {
+            "24": 10
+          },
+          "protocols": null
+        }
+      ]
+    },
+    "a11": {
+      "protocols": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "deviceTypes": [],
+      "firmware": null,
+      "batteryTypeAddress": 630,
+      "cellsAddress": null,
+      "fulAddress": 643,
+      "fulBase": 637,
+      "fulOffset": {
+        "48": 5
+      },
+      "relations": [
+        {
+          "low": 638,
+          "high": 637,
+          "gap": 0,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 638,
+          "high": 652,
+          "gap": 0,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 637,
+          "high": 631,
+          "gap": 10,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 641,
+          "high": 640,
+          "gap": 1,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 643,
+          "high": 637,
+          "gap": 5,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 644,
+          "high": 643,
+          "gap": 1,
+          "packGap": null,
+          "protocols": null
+        },
+        {
+          "low": 645,
+          "high": 644,
+          "gap": 1,
+          "packGap": null,
+          "protocols": [
+            4,
+            6
+          ]
+        },
+        {
+          "low": 646,
+          "high": 645,
+          "gap": 0,
+          "packGap": null,
+          "protocols": [
+            4,
+            6
+          ]
+        },
+        {
+          "low": 646,
+          "high": 644,
+          "gap": 1,
+          "packGap": null,
+          "protocols": [
+            3,
+            5
+          ]
+        },
+        {
+          "low": 650,
+          "high": 649,
+          "gap": 0,
+          "packGap": null,
+          "protocols": [
+            4,
+            6
+          ]
+        },
+        {
+          "low": 649,
+          "high": 647,
+          "gap": 1,
+          "packGap": null,
+          "protocols": [
+            4,
+            6
+          ]
+        },
+        {
+          "low": 650,
+          "high": 647,
+          "gap": 1,
+          "packGap": null,
+          "protocols": [
+            3,
+            5
+          ]
+        }
+      ]
+    }
+  },
+  "batteryRules": {
+    "any": null,
+    "equalization": [
+      1,
+      2
+    ],
+    "user": [
+      2
+    ],
+    "userOrLib": [
+      2,
+      8
+    ]
+  },
+  "rows": [
+    {
+      "key": "maxChargeCurrentP1",
+      "variant": "p1",
+      "address": 332,
+      "scale": 0.1,
+      "unit": "A",
+      "decimals": 0,
+      "rawMin": 50,
+      "rawMax": 1000,
+      "step": 10,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "maxMainsChargeCurrentP1",
+      "variant": "p1",
+      "address": 333,
+      "scale": 0.1,
+      "unit": "A",
+      "decimals": 0,
+      "rawMin": 50,
+      "rawMax": 800,
+      "step": 10,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "socBackToUtilityP1",
+      "variant": "p1",
+      "address": 341,
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 5,
+      "rawMax": 50,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "socBackToBatteryP1",
+      "variant": "p1",
+      "address": 342,
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 60,
+      "rawMax": 100,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "socLowDcCutoffP1",
+      "variant": "p1",
+      "address": 343,
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 3,
+      "rawMax": 30,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "equalizationEnabledP1",
+      "variant": "p1",
+      "address": 313,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "equalization",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "equalizationMinutesP1",
+      "variant": "p1",
+      "address": 335,
+      "scale": 1,
+      "unit": "min",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 900,
+      "step": 5,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "equalization",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "equalizationTimeoutMinutesP1",
+      "variant": "p1",
+      "address": 336,
+      "scale": 1,
+      "unit": "min",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 900,
+      "step": 5,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "equalization",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "equalizationIntervalDaysP1",
+      "variant": "p1",
+      "address": 337,
+      "scale": 1,
+      "unit": "d",
+      "decimals": 0,
+      "rawMin": 1,
+      "rawMax": 90,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "equalization",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "lithiumAutoActivationP1",
+      "variant": "p1",
+      "address": 339,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "maxDischargeCurrentP1",
+      "variant": "p1",
+      "address": 351,
+      "scale": 1,
+      "unit": "A",
+      "decimals": 0,
+      "rawMin": 20,
+      "rawMax": 500,
+      "step": 20,
+      "zeroAllowed": true,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "batteryTypeP1",
+      "variant": "p1",
+      "address": 322,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 8,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": [
+        0,
+        1,
+        2,
+        4,
+        6,
+        8
+      ],
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "maxChargeVoltageP1",
+      "variant": "p1",
+      "address": 324,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          240,
+          300
+        ],
+        "48": [
+          480,
+          620
+        ]
+      },
+      "cells": true,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "floatChargeVoltageP1",
+      "variant": "p1",
+      "address": 325,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          240,
+          300
+        ],
+        "48": [
+          480,
+          620
+        ]
+      },
+      "cells": true,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "backToBatteryVoltageP1",
+      "variant": "p1",
+      "address": 326,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": true,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          240,
+          306
+        ],
+        "48": [
+          480,
+          600
+        ]
+      },
+      "cells": true,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "lowVoltageCutoffOnMainsP1",
+      "variant": "p1",
+      "address": 327,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          220,
+          286
+        ],
+        "48": [
+          440,
+          572
+        ]
+      },
+      "cells": true,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "lowVoltageCutoffOffGridP1",
+      "variant": "p1",
+      "address": 329,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          200,
+          270
+        ],
+        "48": [
+          400,
+          540
+        ]
+      },
+      "cells": true,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "equalizationVoltageP1",
+      "variant": "p1",
+      "address": 334,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          240,
+          300
+        ],
+        "48": [
+          480,
+          620
+        ]
+      },
+      "cells": true,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "maxChargeCurrentP2",
+      "variant": "p2",
+      "address": 332,
+      "scale": 0.1,
+      "unit": "A",
+      "decimals": 0,
+      "rawMin": 100,
+      "rawMax": 800,
+      "step": 10,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "maxMainsChargeCurrentP2",
+      "variant": "p2",
+      "address": 333,
+      "scale": 0.1,
+      "unit": "A",
+      "decimals": 0,
+      "rawMin": 20,
+      "rawMax": 800,
+      "step": 10,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "socBackToUtilityP2",
+      "variant": "p2",
+      "address": 341,
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 20,
+      "rawMax": 50,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "socBackToBatteryP2",
+      "variant": "p2",
+      "address": 342,
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 60,
+      "rawMax": 100,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "socLowDcCutoffP2",
+      "variant": "p2",
+      "address": 343,
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 3,
+      "rawMax": 30,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "equalizationEnabledP2",
+      "variant": "p2",
+      "address": 313,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "equalization",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "equalizationMinutesP2",
+      "variant": "p2",
+      "address": 335,
+      "scale": 1,
+      "unit": "min",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 900,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "equalization",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "equalizationTimeoutMinutesP2",
+      "variant": "p2",
+      "address": 336,
+      "scale": 1,
+      "unit": "min",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 900,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "equalization",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "equalizationIntervalDaysP2",
+      "variant": "p2",
+      "address": 337,
+      "scale": 1,
+      "unit": "d",
+      "decimals": 0,
+      "rawMin": 1,
+      "rawMax": 90,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "equalization",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "maxDischargeCurrentP2",
+      "variant": "p2",
+      "address": 351,
+      "scale": 1,
+      "unit": "A",
+      "decimals": 0,
+      "rawMin": 50,
+      "rawMax": 500,
+      "step": 1,
+      "zeroAllowed": true,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "bulkTimeP2",
+      "variant": "p2",
+      "address": 330,
+      "scale": 1,
+      "unit": "min",
+      "decimals": 0,
+      "rawMin": 5,
+      "rawMax": 900,
+      "step": 5,
+      "zeroAllowed": true,
+      "choices": null,
+      "battery": "user",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "batteryTypeP2",
+      "variant": "p2",
+      "address": 322,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 6,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "autoMainsOutputP2",
+      "variant": "p2",
+      "address": 338,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "pvGridMaxPowerP2",
+      "variant": "p2",
+      "address": 344,
+      "scale": 1,
+      "unit": "W",
+      "decimals": 0,
+      "rawMin": 200,
+      "rawMax": 6200,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "maxChargeVoltageP2",
+      "variant": "p2",
+      "address": 324,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          240,
+          300
+        ],
+        "48": [
+          480,
+          620
+        ]
+      },
+      "cells": true,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "floatChargeVoltageP2",
+      "variant": "p2",
+      "address": 325,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          240,
+          300
+        ],
+        "48": [
+          480,
+          620
+        ]
+      },
+      "cells": true,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "backToBatteryVoltageP2",
+      "variant": "p2",
+      "address": 326,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": true,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          240,
+          290
+        ],
+        "48": [
+          480,
+          620
+        ]
+      },
+      "cells": true,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "lowVoltageCutoffOnMainsP2",
+      "variant": "p2",
+      "address": 327,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          220,
+          286
+        ],
+        "48": [
+          440,
+          572
+        ]
+      },
+      "cells": true,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "lowVoltageCutoffOffGridP2",
+      "variant": "p2",
+      "address": 329,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          200,
+          270
+        ],
+        "48": [
+          400,
+          540
+        ]
+      },
+      "cells": true,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "equalizationVoltageP2",
+      "variant": "p2",
+      "address": 334,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          240,
+          300
+        ],
+        "48": [
+          480,
+          640
+        ]
+      },
+      "cells": true,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "acInputRangeP11",
+      "variant": "p11",
+      "address": 302,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 2,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": [
+        30721
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "bulkTimeP11",
+      "variant": "p11",
+      "address": 330,
+      "scale": 1,
+      "unit": "min",
+      "decimals": 0,
+      "rawMin": 5,
+      "rawMax": 900,
+      "step": 5,
+      "zeroAllowed": true,
+      "choices": null,
+      "battery": "user",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": [
+        30721
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "autoMainsOutputP11",
+      "variant": "p11",
+      "address": 338,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": [
+        30721
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "lithiumAutoActivationP11",
+      "variant": "p11",
+      "address": 339,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": [
+        30721
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "op2CutoffSocP11",
+      "variant": "p11",
+      "address": 344,
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 3,
+      "rawMax": 30,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": [
+        30721,
+        30723
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "maxDischargeCurrentP11",
+      "variant": "p11",
+      "address": 351,
+      "scale": 1,
+      "unit": "A",
+      "decimals": 0,
+      "rawMin": 20,
+      "rawMax": 500,
+      "step": 20,
+      "zeroAllowed": true,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": [
+        30721,
+        30723
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "op1CutoffVoltageP11",
+      "variant": "p11",
+      "address": 352,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          200,
+          270
+        ]
+      },
+      "cells": true,
+      "deviceTypes": [
+        30721
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "op2OverloadWarningP11",
+      "variant": "p11",
+      "address": 353,
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 10,
+      "rawMax": 100,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": [
+        30721
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "op2OutputP11",
+      "variant": "p11",
+      "address": 354,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": [
+        30721
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "batteryTypeP11",
+      "variant": "p11",
+      "address": 322,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 8,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": [
+        0,
+        1,
+        2,
+        4,
+        6,
+        8
+      ],
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": [
+        30721
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "overloadRestartP11",
+      "variant": "p11",
+      "address": 308,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": [
+        30721,
+        30723
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "overTempRestartP11",
+      "variant": "p11",
+      "address": 309,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": [
+        30721,
+        30723
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "overloadBypassP11",
+      "variant": "p11",
+      "address": 310,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": [
+        30721,
+        30723
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "backToBatteryVoltageP11",
+      "variant": "p11",
+      "address": 326,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": true,
+      "choices": null,
+      "battery": "user",
+      "packs": {
+        "24": [
+          240,
+          290
+        ]
+      },
+      "cells": true,
+      "deviceTypes": [
+        30721,
+        30723
+      ],
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "batteryOverVoltageA11",
+      "variant": "a11",
+      "address": 631,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "userOrLib",
+      "packs": {
+        "48": [
+          490,
+          660
+        ]
+      },
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "maxChargeVoltageA11",
+      "variant": "a11",
+      "address": 637,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "userOrLib",
+      "packs": {
+        "48": [
+          480,
+          620
+        ]
+      },
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": {
+        "types": [
+          8
+        ],
+        "rawMax": 580
+      },
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "floatChargeVoltageA11",
+      "variant": "a11",
+      "address": 638,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "userOrLib",
+      "packs": {
+        "48": [
+          480,
+          620
+        ]
+      },
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "maxChargeCurrentA11",
+      "variant": "a11",
+      "address": 640,
+      "scale": 0.1,
+      "unit": "A",
+      "decimals": 0,
+      "rawMin": 100,
+      "rawMax": 1400,
+      "step": 10,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": {
+        "types": [
+          29440,
+          32768,
+          32771,
+          33793
+        ],
+        "rawMax": 1600
+      },
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "maxMainsChargeCurrentA11",
+      "variant": "a11",
+      "address": 641,
+      "scale": 0.1,
+      "unit": "A",
+      "decimals": 0,
+      "rawMin": 50,
+      "rawMax": 1200,
+      "step": 10,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "routine"
+    },
+    {
+      "key": "backToBatteryVoltageA11",
+      "variant": "a11",
+      "address": 643,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": true,
+      "choices": null,
+      "battery": "userOrLib",
+      "packs": {
+        "48": [
+          480,
+          615
+        ]
+      },
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "backToUtilityVoltageA11",
+      "variant": "a11",
+      "address": 644,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "userOrLib",
+      "packs": {
+        "48": [
+          440,
+          572
+        ]
+      },
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "op1CutoffVoltageA11",
+      "variant": "a11",
+      "address": 645,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "userOrLib",
+      "packs": {
+        "48": [
+          400,
+          540
+        ]
+      },
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": [
+        4,
+        6
+      ],
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "lowVoltageCutoffOffGridA11",
+      "variant": "a11",
+      "address": 646,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "userOrLib",
+      "packs": {
+        "48": [
+          400,
+          540
+        ]
+      },
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    },
+    {
+      "key": "op1CutoffSocA11",
+      "variant": "a11",
+      "address": 649,
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 3,
+      "rawMax": 30,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": [
+        4,
+        6
+      ],
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": 0,
+      "risk": "protective"
+    },
+    {
+      "key": "socLowDcCutoffA11",
+      "variant": "a11",
+      "address": 650,
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 3,
+      "rawMax": 30,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "any",
+      "packs": null,
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": 0,
+      "risk": "protective"
+    },
+    {
+      "key": "equalizationVoltageA11",
+      "variant": "a11",
+      "address": 652,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": null,
+      "rawMax": null,
+      "step": 1,
+      "zeroAllowed": false,
+      "choices": null,
+      "battery": "equalization",
+      "packs": {
+        "48": [
+          480,
+          620
+        ]
+      },
+      "cells": false,
+      "deviceTypes": null,
+      "protocols": null,
+      "typeMax": null,
+      "batteryCap": null,
+      "storedMin": null,
+      "risk": "protective"
+    }
+  ]
+}

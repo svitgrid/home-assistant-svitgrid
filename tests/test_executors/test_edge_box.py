@@ -353,8 +353,14 @@ async def test_op2_relay_refuses_invalid_command_before_enqueue(tmp_path, change
         ("dryContactModeA11", "2.198.99"),
         ("autoMainsOutputA11", "2.198.99"),
         ("secondaryOutputModeP2", "2.205.99"),
+        ("outputPriorityP1", "2.206.99"),
+        ("chargerPriorityP2", "2.206.99"),
+        ("outputPriorityA11", "2.206.99"),
+        ("chargerPriorityP11", "2.206.99"),
         ("outputVoltageP2", "2.204.99"),
         ("bulkTimeP1", "2.204.99"),
+        ("maxChargeCurrentP1", "2.206.99"),
+        ("op2CutoffSocP11", "2.206.99"),
         ("powerSavingP2", "2.203.99"),
         ("acInputRangeP1", "2.201.99"),
         ("outputVoltageP1", "2.203.99"),
@@ -363,6 +369,12 @@ async def test_op2_relay_refuses_invalid_command_before_enqueue(tmp_path, change
         ("outputVoltageA11", "2.199.99"),
         ("outputFrequencyA11", "2.199.99"),
         ("bulkTimeA11", "2.199.99"),
+        ("maxDischargeCurrentA11", "2.206.99"),
+        ("equalizationEnabledA11", "2.206.99"),
+        ("equalizationMinutesA11", "2.206.99"),
+        ("equalizationTimeoutA11", "2.206.99"),
+        ("equalizationIntervalA11", "2.206.99"),
+        ("lithiumAutoActivationA11", "2.206.99"),
     ],
 )
 async def test_manual_a11_requires_new_firmware(tmp_path, setting, version):
@@ -435,6 +447,14 @@ async def test_protection_relay_requires_matching_snapshot(tmp_path, change):
     [
         (330, "bulkTimeP1", 10, 0),
         (318, "secondaryOutputModeP2", 2, 0),
+        (301, "outputPriorityP1", 4, 0),
+        (331, "chargerPriorityP1", 3, 1),
+        (301, "outputPriorityP2", 4, 1),
+        (331, "chargerPriorityP2", 4, 1),
+        (601, "outputPriorityA11", 3, 1),
+        (632, "chargerPriorityA11", 4, 1),
+        (301, "outputPriorityP11", 4, 0),
+        (331, "chargerPriorityP11", 3, 1),
         (320, "outputVoltageP2", 240.0, 2200),
         (321, "outputFrequencyP2", 60, 5000),
         (320, "outputVoltageP1", 240.0, 2200),
@@ -454,6 +474,9 @@ async def test_protection_relay_requires_matching_snapshot(tmp_path, change):
         (606, "outputVoltageA11", 230, 2200),
         (607, "outputFrequencyA11", 60, 5000),
         (639, "bulkTimeA11", 0, 900),
+        (642, "maxDischargeCurrentA11", 500, 0),
+        (655, "equalizationIntervalA11", 1, 30),
+        (858, "lithiumAutoActivationA11", 1, 0),
     ],
 )
 async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
@@ -462,7 +485,9 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
     class Store:
         async def get_edge_box_state(self, device_id):
             return {
-                "version": "2.206.0"
+                "version": "2.207.0"
+                if "Priority" in key
+                else "2.206.0"
                 if address == 318
                 else "2.205.0"
                 if address == 330 or key in ("outputVoltageP2", "outputFrequencyP2")
@@ -472,6 +497,8 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
                 if address in (302, 303, 338)
                 else "2.201.0"
                 if address < 400
+                else "2.207.0"
+                if address in (642, 655, 858)
                 else "2.200.0"
             }
 
@@ -480,6 +507,8 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
         identity = {"protocolNumber": 1, "deviceType": 0x3501, "firmware": "3501_A6250322v1"}
     if key.endswith("P2"):
         identity = {"protocolNumber": 2, "deviceType": 0x2300, "firmware": "2300_B0250426p1"}
+    if key.endswith("P11"):
+        identity = {"protocolNumber": 11, "deviceType": 0x7803, "firmware": "7803_A6260126v1"}
     body = dict(identity)
 
     async def settings_for(_):
@@ -508,13 +537,24 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
         payload.update(expectedMode=0, expectedStart=830, expectedEnd=1715)
     start, count = {
         318: (313, 31),
+        301: (300, 3),
+        331: (313, 31),
         302: (300, 3),
         303: (303, 1),
         320: (313, 31),
         321: (313, 31),
         338: (313, 31),
         330: (313, 31),
-    }.get(address, (305, 6) if address < 400 else (600, 10) if address < 630 else (630, 27))
+    }.get(
+        address,
+        (305, 6)
+        if address < 400
+        else (600, 10)
+        if address < 630
+        else (858, 1)
+        if address == 858
+        else (630, 27),
+    )
     words = [0] * count
     for bad in (None, 65535, True):
         if bad is not None:
@@ -560,6 +600,114 @@ async def test_adopted_manual_setting_requires_valid_preimage_and_readback(
             ),
         )
         assert result["ok"] is (type(received) in (int, float) and received == value)
+
+
+@pytest.mark.parametrize(
+    "identity,key,value,address,raw,battery",
+    [
+        (
+            {"protocolNumber": 1, "deviceType": 0x3501, "firmware": "3501_A6250322v1"},
+            "equalizationEnabledP1",
+            1,
+            313,
+            0,
+            2,
+        ),
+        (
+            {"protocolNumber": 2, "deviceType": 0x2300, "firmware": "2300_B0250426p1"},
+            "maxChargeVoltageP2",
+            56.5,
+            324,
+            564,
+            2,
+        ),
+        ({"protocolNumber": 11, "deviceType": 0x7801}, "op2CutoffSocP11", 12, 344, 15, 0),
+        # D-2304 batch 4.
+        ({"protocolNumber": 11, "deviceType": 0x7803}, "overloadBypassP11", 1, 310, 0, 0),
+        (
+            {"protocolNumber": 2, "deviceType": 0x2300, "firmware": "2300_B0250426p1"},
+            "pvGridMaxPowerP2",
+            3000,
+            344,
+            1000,
+            0,
+        ),
+        ({"protocolNumber": 4, "deviceType": 0x8003}, "maxChargeVoltageA11", 57.0, 637, 564, 2),
+        ({"protocolNumber": 4, "deviceType": 0x8003}, "socLowDcCutoffA11", 5, 650, 2, 0),
+    ],
+)
+async def test_battery_row_relay_needs_s3_207_identity_and_battery_type(
+    tmp_path, identity, key, value, address, raw, battery
+):
+    version = "2.206.99"
+
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            return {"version": version}
+
+    a11 = identity["protocolNumber"] in (3, 4, 5, 6)
+    start = 600 if a11 else 300
+    # The battery type: 630 on Com A11, 322 on the classic maps.
+    type_index = (630 if a11 else 322) - start
+    words = [0] * 60
+    body = {**identity, "blocks": [{"startRegister": start, "registers": words}]}
+
+    async def settings_for(_):
+        return {"kind": "smg", "body": body}
+
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        inverter={"modelId": "anenji_anj_11kw", "protocolId": "eybond_at"},
+        settings_for=settings_for,
+        store=Store(),
+        ack_timeout_s=2,
+    )
+    payload = {**identity, "inverterId": "inv-1", "setting": key, "value": value}
+
+    async def send(**changes):
+        sent = {**payload, **changes}
+        return await executor.dispatch(
+            "set_inverter_setting",
+            sent,
+            signing={**SIGNING, "signedEventData": {**sent, "deviceId": "EC-1"}},
+        )
+
+    with pytest.raises(NotImplementedError, match="unsupported_lcd_firmware"):
+        await send()
+    version = "2.207.0"
+    words[type_index] = battery
+    words[address - start] = 65534
+    with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+        await send()
+    words[address - start] = raw
+    if battery == 2:
+        # Battery type 6 permits neither equalization nor the USER rows.
+        words[type_index] = 6
+        with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+            await send()
+        words[type_index] = battery
+    for wrong in (
+        {"deviceType": 0x7803 if identity["protocolNumber"] != 11 else 0x7804},
+        {"value": value + 0.05},
+        {"protocolNumber": 11 if a11 else 3},
+    ):
+        with pytest.raises(NotImplementedError, match="unsupported_panel_target"):
+            await send(**wrong)
+    result, _ = await asyncio.gather(
+        send(),
+        _box_acks(
+            queue,
+            "EC-1",
+            success=True,
+            result={"ok": True, "readBack": value},
+            rejected=None,
+            reason=None,
+        ),
+    )
+    assert result["ok"] is True
 
 
 @pytest.mark.parametrize("fault", ["old", "stale", "missing", "tamper", "duplicate"])
@@ -612,3 +760,127 @@ async def test_relay_blocks_unreviewed_schedule(tmp_path, fault):
             "set_inverter_setting", payload, signing={**SIGNING, "signedEventData": event}
         )
     assert await queue.async_pending_count("EC-1") == 0
+
+
+# The SRNE Anenji 12 kW's settings (svitgrid D-2304) go to the board
+# unchanged; the board checks the identity, bounds and priority profile. A
+# board older than S3 2.207.0 has no SRNE writer, so the command never queues.
+_SRNE_IDENTITY = {"versions": [1, 2, 3, 4], "serial": "AJ2412000123"}
+
+
+def _srne_store(version):
+    class Store:
+        async def get_edge_box_state(self, device_id):
+            assert device_id == "EC-1"
+            return {"version": version}
+
+    return Store()
+
+
+@pytest.mark.parametrize(
+    "setting", ["outputPriority", "chargerPriority", "buzzer", "stopChargeSoc"]
+)
+@pytest.mark.parametrize("version", [None, "2.206.99", "2.193.0"])
+async def test_srne_setting_waits_for_s3_2_207_0(tmp_path, setting, version):
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        ack_timeout_s=0.05,
+        store=_srne_store(version),
+        inverter={"modelId": "srne_anenji_12k", "transport": "solarman_v5"},
+    )
+    with pytest.raises(NotImplementedError, match="unsupported_srne_firmware"):
+        await executor.dispatch(
+            "set_inverter_setting",
+            {"inverterId": "inv-1", "setting": setting, "value": 1, "identity": _SRNE_IDENTITY},
+            signing=SIGNING,
+        )
+    assert await queue.async_pending_count("EC-1") == 0
+
+
+# The SRNE schedule action (svitgrid D-4094) needs the same board: older ones
+# have no schedule writer.
+_SRNE_SCHEDULE = {
+    "inverterId": "inv-1",
+    "identity": _SRNE_IDENTITY,
+    "values": {"chargeSlot1End": "06:00"},
+    "expected": {"chargeSlot1End": "07:00"},
+}
+
+
+@pytest.mark.parametrize("command", ["set_srne_schedule", "restore_srne_schedule"])
+@pytest.mark.parametrize("version", [None, "2.206.99"])
+async def test_srne_schedule_waits_for_s3_2_207_0(tmp_path, command, version):
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        ack_timeout_s=0.05,
+        store=_srne_store(version),
+        inverter={"modelId": "srne_anenji_12k", "transport": "solarman_v5"},
+    )
+    with pytest.raises(NotImplementedError, match="unsupported_srne_firmware"):
+        await executor.dispatch(command, dict(_SRNE_SCHEDULE), signing=SIGNING)
+    assert await queue.async_pending_count("EC-1") == 0
+
+
+@pytest.mark.parametrize("command", ["set_srne_schedule", "restore_srne_schedule"])
+async def test_srne_schedule_needs_a_signature_and_relays_unchanged(tmp_path, command):
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        store=_srne_store("2.207.0"),
+        inverter={"modelId": "srne_anenji_12k", "transport": "solarman_v5"},
+    )
+    with pytest.raises(PermissionError, match="unsigned_write"):
+        await executor.dispatch(command, dict(_SRNE_SCHEDULE))
+    result, row = await asyncio.gather(
+        executor.dispatch(command, dict(_SRNE_SCHEDULE), signing=SIGNING),
+        _box_acks(
+            queue,
+            "EC-1",
+            success=True,
+            result={"ok": True, "written": ["chargeSlot1End"], "readBack": {}, "message": None},
+            rejected=None,
+            reason=None,
+        ),
+    )
+    assert row["payload"] == _SRNE_SCHEDULE
+    assert result["ok"] is True
+
+
+@pytest.mark.parametrize("version", ["2.207.0", "2.210.3"])
+async def test_srne_setting_relays_unchanged_to_a_current_board(tmp_path, version):
+    queue = await _queue(tmp_path)
+    executor = EdgeBoxExecutor(
+        queue,
+        "EC-1",
+        "inv-1",
+        store=_srne_store(version),
+        inverter={"modelId": "srne_anenji_12k", "transport": "solarman_v5"},
+    )
+    payload = {
+        "inverterId": "inv-1",
+        "setting": "outputPriority",
+        "value": 1,
+        "identity": _SRNE_IDENTITY,
+    }
+    result, row = await asyncio.gather(
+        executor.dispatch("set_inverter_setting", dict(payload), signing=SIGNING),
+        _box_acks(
+            queue,
+            "EC-1",
+            success=True,
+            result={"ok": True, "readBack": 1, "message": None},
+            rejected=None,
+            reason=None,
+        ),
+    )
+    assert row["payload"] == payload
+    assert row["signing"] == SIGNING
+    assert result == {"ok": True, "readBack": 1, "message": None, "commandId": row["id"]}

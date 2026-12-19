@@ -77,6 +77,19 @@ class WriteRefused(TransactionFailed):
         self.reason = reason
 
 
+class TransactionRefused(TransactionFailed):
+    """The device answered a read with a Modbus exception: it heard and refused.
+
+    Code 2 means the address is not in its map. The Sumry/GES map refuses
+    register 171 with code 2, and only a refusal makes `identify` try that
+    map's identity: a timeout says nothing about the map (svitgrid D-3840).
+    """
+
+    def __init__(self, code: int) -> None:
+        super().__init__(f"modbus exception 0x{code:02X}")
+        self.code = code
+
+
 # Nothing is sent this soon after a late or a cut answer.
 QUIET_MS = 500
 
@@ -364,6 +377,8 @@ class CollectorSession:
         raw = await self._transact(build_read(self.slave_id, address, count), timeout_s)
         try:
             return parse_read_response(raw)
+        except ModbusExceptionError as err:
+            raise TransactionRefused(err.code) from err
         except ModbusError as err:
             raise TransactionFailed(str(err)) from err
 

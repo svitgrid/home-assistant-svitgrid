@@ -206,7 +206,10 @@ def test_kind_table_names_representative_models():
         "huawei_sun2000_30ktl_m3": None,
         "solax_x3_hybrid_g4_15k": None,
         "victron_multiplus_ii_gx_6k5": None,
-        "srne_anenji_12k": None,
+        # The SRNE Anenji 12 kW's settings catalogue (svitgrid D-2304); the
+        # other SRNE models have none.
+        "srne_anenji_12k": "srne",
+        "srne_asf_10k": None,
         "": None,
         None: None,
     }

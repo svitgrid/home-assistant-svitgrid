@@ -63,6 +63,13 @@ REVERT_AT_KEY = "priorityRevertAt"
 CONTROLLED_KEY = "priorityProfileControlled"
 TARGET_REACHED_AT_KEY = "priorityTargetReachedAt"
 
+# A manual output or charger priority edit (svitgrid D-2304) leaves a receipt
+# whose id starts with this prefix, as the board's PP_MANUAL_RECEIPT_PREFIX.
+MANUAL_RECEIPT_PREFIX = "m:"
+
+# ``hass.data[DOMAIN]`` key: inverter id -> the id of its last manual receipt.
+MANUAL_RECEIPTS = "priority_manual_receipts"
+
 
 def is_held(prev: object) -> bool:
     return isinstance(prev, dict)
@@ -226,4 +233,50 @@ def custom_priority_apply_payload(
     end_ms = (revert_at - PRIORITY_REVERT_MARGIN_S) * 1000
     return priority_apply_payload(
         profile, revert_at, protocol, (now_utc.timestamp() * 1000, end_ms, tz)
+    )
+
+
+def profile_holds(events: list[dict], inverter_id: str) -> bool:
+    """Whether an island event's priority profile holds *inverter_id*.
+
+    The add-on's own state: an event keeps the owner's priorities
+    (``priorityProfilePrev``) from its apply until its restore, as the board's
+    slot stays active.
+    """
+    for event in events:
+        if event.get("inverterId") != inverter_id:
+            continue
+        state = event.get("executionState") or {}
+        if is_held(state.get(PREV_KEY)) or (
+            state.get(CONTROLLED_KEY) is True and state.get("status") == "active"
+        ):
+            return True
+    return False
+
+
+def record_manual_receipt(receipts: dict, inverter_id: str, cmd_id: str) -> None:
+    """Keep a confirmed manual priority edit of *inverter_id*.
+
+    The board's ``pp_record_manual_priority``. The receipts live in memory:
+    this add-on runs no priority profile on a native inverter, so no restore
+    it could skip outlives a restart.
+    """
+    if cmd_id.startswith(MANUAL_RECEIPT_PREFIX):
+        receipts[inverter_id] = cmd_id
+
+
+def restore_skips_for_manual(receipts: dict, inverter_id: str, payload: dict) -> bool:
+    """A tagged restore of an earlier profile skips after a manual edit.
+
+    The board's rule in ``pp_restore_for``: the owner chose the priorities
+    by hand after that profile, so writing the old pair back would undo the
+    choice. An untagged restore (no ``cmdId``) still recovers the unit.
+    """
+    cmd_id = payload.get("cmdId")
+    receipt = receipts.get(inverter_id)
+    return (
+        isinstance(cmd_id, str)
+        and bool(cmd_id)
+        and isinstance(receipt, str)
+        and receipt.startswith(MANUAL_RECEIPT_PREFIX)
     )

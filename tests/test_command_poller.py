@@ -1044,6 +1044,13 @@ async def test_loop_hands_the_polls_envelope_switch_to_each_command(
         "outputVoltageA11",
         "outputFrequencyA11",
         "bulkTimeA11",
+        "maxDischargeCurrentA11",
+        "equalizationMinutesA11",
+        "lithiumAutoActivationA11",
+        # The Anenji GES settings (D-3840): only the signed LAN route writes them.
+        "gesOutputPriority",
+        "gesChargerPriority",
+        "gesMaxOnGridPower",
     ],
 )
 @pytest.mark.parametrize("signed_setting", [None, "backlight"])
@@ -1094,3 +1101,98 @@ async def test_cloud_poller_never_dispatches_op2(setting, signed_setting):
         **{k: v for k, v in ack.items() if k not in ("signature", "signingKeyId", "envelopeCheck")},
     }
     assert verify_payload(signed, ack["signature"], our_pub)
+
+
+# svitgrid D-4094: an SRNE schedule command runs only the identity, values and
+# expected values its signature carries, even with envelope checks off.
+_SRNE_RESTORE = {
+    "inverterId": "inv",
+    "identity": {"versions": [1, 2, 3, 4], "serial": "AJ2412000123"},
+    "values": {"chargeSlot1End": "06:00"},
+    "expected": {"chargeSlot1End": "07:00"},
+}
+
+
+@pytest.mark.parametrize(
+    "field,other",
+    [
+        ("identity", {"versions": [1, 2, 3, 4], "serial": "OTHER"}),
+        ("values", {"chargeSlot1End": "03:00"}),
+        ("expected", None),
+    ],
+)
+async def test_cloud_poller_binds_an_srne_schedule_to_its_signature(field, other):
+    admin_priv, admin_pub = generate_keypair()
+    our_priv, _our_pub = generate_keypair()
+    payload = dict(_SRNE_RESTORE)
+    if other is None:
+        del payload[field]
+    else:
+        payload[field] = other
+    event = {
+        "command": "restore_srne_schedule",
+        "commandId": "cmd",
+        "inverterId": "inv",
+        "payload": _SRNE_RESTORE,
+    }
+    command = {
+        "commandId": "cmd",
+        "command": "restore_srne_schedule",
+        "payload": payload,
+        "signature": sign_payload(event, admin_priv),
+        "signingKeyId": "admin",
+        "signedEventData": event,
+    }
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"ok": True}
+    api_client = AsyncMock()
+    await process_command(
+        command=command,
+        api_client=api_client,
+        api_key="api-key",
+        trusted_public_keys_hex={"admin": admin_pub},
+        our_private_key=our_priv,
+        our_signing_key_id="our-key",
+        executor_version="0.1.0",
+        keystore=AsyncMock(),
+        executors_by_inverter={"inv": executor},
+        envelope_enforce=False,
+    )
+    executor.dispatch.assert_not_awaited()
+    ack = api_client.ack_command.call_args.kwargs["body"]
+    assert ack["rejected"] and ack["reason"] == "schedule_binding"
+
+
+async def test_cloud_poller_runs_an_srne_schedule_its_signature_carries():
+    admin_priv, admin_pub = generate_keypair()
+    our_priv, _our_pub = generate_keypair()
+    event = {
+        "command": "restore_srne_schedule",
+        "commandId": "cmd",
+        "inverterId": "inv",
+        "payload": _SRNE_RESTORE,
+    }
+    command = {
+        "commandId": "cmd",
+        "command": "restore_srne_schedule",
+        "payload": dict(_SRNE_RESTORE),
+        "signature": sign_payload(event, admin_priv),
+        "signingKeyId": "admin",
+        "signedEventData": event,
+    }
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"ok": True, "written": [], "superseded": []}
+    await process_command(
+        command=command,
+        api_client=AsyncMock(),
+        api_key="api-key",
+        trusted_public_keys_hex={"admin": admin_pub},
+        our_private_key=our_priv,
+        our_signing_key_id="our-key",
+        executor_version="0.1.0",
+        keystore=AsyncMock(),
+        executors_by_inverter={"inv": executor},
+        envelope_enforce=False,
+    )
+    executor.dispatch.assert_awaited_once()
+    assert executor.dispatch.await_args.args[0] == "restore_srne_schedule"

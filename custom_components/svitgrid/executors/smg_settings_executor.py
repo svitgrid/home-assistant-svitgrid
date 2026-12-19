@@ -27,6 +27,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from ..eybond_at.ges_settings import GesSettingsExecutor
 from ..eybond_at.identity import (
     FIRMWARE_REGISTERS,
     REG_DEVICE_TYPE,
@@ -37,8 +38,11 @@ from ..eybond_at.identity import (
 from ..eybond_at.register_map import MAX_BLOCK_GAP, MAX_BLOCK_REGISTERS
 from ..eybond_at.session import TransactionFailed, WriteRefused
 from ..eybond_at.smg_settings import (
+    BATTERY_BY_KEY,
     CLASSIC_RATINGS,
     MANUAL_SMG_BY_KEY,
+    NO_PUBLIC_SOURCE,
+    NO_PUBLIC_SOURCE_DETAIL,
     OP2_SETTINGS,
     OPTIONAL_MANUAL_WORDS,
     P1_BULK,
@@ -49,14 +53,22 @@ from ..eybond_at.smg_settings import (
     P2_FIRMWARE,
     P2_RATINGS,
     P2_WORDS,
+    P11_PRIORITIES,
+    P11_PRIORITY_DEVICE_TYPE,
+    P11_WORDS,
+    SOC_A11,
     STRICT_A11_SETTINGS,
     WINDOW_BASE,
     WINDOW_FIELDS,
     WINDOW_GROUPS,
     WINDOW_SETTINGS,
+    BatteryRow,
     SmgSetting,
+    battery_rows_for,
     matches_p1_controls,
     matches_p2_controls,
+    matches_p11_priorities,
+    smg_no_public_source,
     smg_settings_for,
     unevaluatable_constraints_for,
     valid_manual_smg_target,
@@ -64,6 +76,13 @@ from ..eybond_at.smg_settings import (
 )
 from ..settings_read_plan import SMG_SYNC_SPANS, blocks_body
 from .base import BaseExecutor
+from .smg_rule_write import (
+    SMG_RULE_COMMANDS,
+    SmgRuleRefused,
+    is_rule_key,
+    parse_smg_rule_request,
+    run_smg_rule_write,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -188,6 +207,9 @@ async def write_register_verified(
     optional = (P2_WORDS if protocol_number == 2 else OPTIONAL_MANUAL_WORDS).get(address)
     if optional in P1_CONTROLS and protocol_number != 1:
         optional = None
+    # Protocol 11 priorities share 301 and 331 with protocol 1 (D-2304).
+    if protocol_number == 11 and address in P11_WORDS:
+        optional = P11_WORDS[address]
     # Skip a write that would change nothing. Fewer writes to an unproven
     # path is strictly better, and it makes an idempotent "apply settings"
     # cheap.
@@ -321,6 +343,7 @@ class SmgSettingsExecutor(BaseExecutor):
         link: RegisterLink,
         protocol_number: int,
         nominal_pack_voltage: int,
+        device_type: int | None = None,
         timeout_s: float = 5.0,
     ) -> None:
         self._link = link
@@ -334,7 +357,9 @@ class SmgSettingsExecutor(BaseExecutor):
         # voltage with no bounds table still yields the pack-independent
         # settings.
         self.settings: list[SmgSetting] = smg_settings_for(
-            protocol_number=protocol_number, nominal_pack_voltage=nominal_pack_voltage
+            protocol_number=protocol_number,
+            nominal_pack_voltage=nominal_pack_voltage,
+            device_type=device_type,
         )
 
     def _by_key(self, key: str) -> SmgSetting | None:
@@ -413,7 +438,11 @@ class SmgSettingsExecutor(BaseExecutor):
             for setting in self.settings:
                 if setting in WINDOW_SETTINGS or setting in CLASSIC_RATINGS:
                     continue
-                if setting in P2_CONTROLS or setting == OPTIONAL_MANUAL_WORDS.get(setting.address):
+                if (
+                    setting in P2_CONTROLS
+                    or setting in P11_PRIORITIES
+                    or setting == OPTIONAL_MANUAL_WORDS.get(setting.address)
+                ):
                     with suppress(TransactionFailed, TimeoutError):
                         words = await _read_optional_word(self._link, setting, self._timeout_s)
                         if words:
@@ -464,6 +493,8 @@ class SmgSettingsExecutor(BaseExecutor):
         for address in [*addresses[1:], -1]:
             break_here = (
                 address < 0
+                # Protocols 3 and 5 do not define 649: read 650 on its own.
+                or previous == 648
                 or address - previous > MAX_BLOCK_GAP
                 or address - start + 1 > MAX_BLOCK_REGISTERS
             )
@@ -518,6 +549,23 @@ class SmgSettingsExecutor(BaseExecutor):
                 message=f'unknown setting "{key}"',
             )
 
+        if setting.read_only:
+            return VerifiedWrite(
+                ok=False,
+                skipped=False,
+                written=0,
+                read_back=None,
+                message=f"{key} is read-only",
+            )
+        # The SOC words hold whole percent. Never round a fraction into one.
+        if setting in SOC_A11 and not setting.accepts_manual_value(display_value):
+            return VerifiedWrite(
+                ok=False,
+                skipped=False,
+                written=0,
+                read_back=None,
+                message=f"Expected a whole percent from {setting.raw_min} to {setting.raw_max}.",
+            )
         if (key in _PANEL_MODES or key in MANUAL_SMG_BY_KEY) and not setting.accepts_manual_value(
             display_value
         ):
@@ -697,6 +745,49 @@ class SmgSettingsExecutor(BaseExecutor):
         raise NotImplementedError(f"SmgSettingsExecutor does not support command {command_name!r}")
 
 
+class _RuleExecutor:
+    """The rule write's view of a unit whose rule keys are battery rows
+    (svitgrid D-4097): the rows come first in the catalogue, read word by
+    word, and write through `_write_battery_row` with the group lock the
+    caller holds. Any other key goes to the catalogue executor."""
+
+    def __init__(self, owner, session: RegisterLink, inner: SmgSettingsExecutor, rows):
+        self._owner = owner
+        self._session = session
+        self._inner = inner
+        self._rows = {row.key: row for row in rows}
+        self.settings = [*rows, *inner.settings]
+
+    async def read(self) -> SmgReadResult:
+        result = await self._inner.read()
+        values = dict(result.values)
+        for row in self._rows.values():
+            with suppress(TransactionFailed, TimeoutError):
+                word = await self._session.read_registers(
+                    row.address, 1, timeout_s=self._owner._timeout_s
+                )
+                # A word outside the row's range stays unread, as on the S3.
+                if len(word) == 1 and row.contains(word[0]):
+                    values[row.key] = row.to_display(word[0])
+        return SmgReadResult(values=values, unconfirmed=result.unconfirmed)
+
+    async def apply(self, key: str, display_value: float) -> VerifiedWrite:
+        row = self._rows.get(key)
+        if row is None:
+            return await self._inner.apply(key, display_value)
+        result = await self._owner._write_battery_row(self._session, row, display_value, held=True)
+        raw = row.raw_for(display_value)
+        ok = bool(result.get("ok")) and raw is not None
+        return VerifiedWrite(
+            ok=ok,
+            skipped=False,
+            written=raw if raw is not None else 0,
+            read_back=raw if ok else None,
+            message="" if ok else str(result.get("message") or "write_failed"),
+            refusal=result.get("refusal"),
+        )
+
+
 class SmgProtocolChanged(ValueError):
     """The raw sweep found a different inverter layout after the catalogue read."""
 
@@ -754,6 +845,13 @@ async def read_smg_sync_body(
         for i, word in enumerate(read):
             words[start + i] = word
     return {"protocolNumber": protocol_number, "blocks": blocks_body(arrived, words)}
+
+
+# Register 322 on protocol 11 and its Lib (BMS) value.
+SMG_BATTERY_TYPE_REGISTER = 322
+# Com A11 (SmartESS 3 to 6) keeps the battery type here (D-4097).
+SMG_A11_BATTERY_TYPE_REGISTER = 630
+SMG_BATTERY_LIB = 8
 
 
 class NoCollectorConnected(Exception):
@@ -897,6 +995,95 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     }
             return {"ok": True, "readBack": setting.to_display(raw)}
 
+    async def _write_battery_row(
+        self, session: RegisterLink, row: BatteryRow, value: float, *, held: bool = False
+    ) -> dict:
+        """Check identity, battery type and relations, write one word, then reread.
+
+        A lost reply gets one readback and never a second write.
+        """
+        spec = row.spec
+        pack = self._nominal_pack_voltage
+
+        async def identity() -> tuple[int, int] | None:
+            """The live protocol and device type when the row applies to them."""
+            number = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
+            device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
+            if (
+                len(number) != 1
+                or type(number[0]) is not int
+                or number[0] not in row.row_protocols
+                or len(device) != 1
+                or not row.allows_device_type(device[0])
+            ):
+                return None
+            if spec.firmware is not None and not await self._classic_matches(
+                session, device[0], spec.firmware
+            ):
+                return None
+            if self._hub.session_for(self._inverter_serial) is not session:
+                return None
+            return number[0], device[0]
+
+        async def read_words(protocol: int) -> dict[int, int]:
+            words: dict[int, int] = {}
+            for address in row.context(protocol):
+                got = await session.read_registers(address, 1, timeout_s=self._timeout_s)
+                if len(got) == 1 and type(got[0]) is int:
+                    words[address] = got[0]
+            return words
+
+        raw = row.raw_for(value)
+        if raw is None or not row.fits_pack(pack):
+            return {"ok": False, "readBack": None, "message": "Invalid battery setting"}
+        if held:
+            return await self._battery_row_held(session, row, raw, identity, read_words)
+        async with self._group_lock:
+            return await self._battery_row_held(session, row, raw, identity, read_words)
+
+    async def _battery_row_held(
+        self, session: RegisterLink, row: BatteryRow, raw: int, identity, read_words
+    ) -> dict:
+        """`_write_battery_row` with the group lock held."""
+        spec = row.spec
+        pack = self._nominal_pack_voltage
+        try:
+            live = await identity()
+            if live is None:
+                return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
+            protocol, device = live
+            before = await read_words(protocol)
+        except (TransactionFailed, TimeoutError):
+            return {"ok": False, "readBack": None, "message": "Unconfirmed inverter settings"}
+        reason = row.refusal(before, raw, protocol=protocol, pack=pack, device_type=device)
+        if reason is not None:
+            return {"ok": False, "readBack": None, "message": reason}
+        if before[row.address] != raw:
+            try:
+                await session.write_register(row.address, raw, timeout_s=self._timeout_s)
+            except WriteRefused as err:
+                return {
+                    "ok": False,
+                    "readBack": None,
+                    "message": str(err),
+                    "refusal": err.reason,
+                }
+            except (TransactionFailed, TimeoutError):
+                # A missing reply is inconclusive. Never resend the write.
+                pass
+            try:
+                after = await read_words(protocol)
+                same = await identity() == live
+            except (TransactionFailed, TimeoutError):
+                after, same = {}, False
+            if (
+                not same
+                or after.get(row.address) != raw
+                or not row.battery_allows(after.get(spec.battery_type_address))
+            ):
+                return {"ok": False, "readBack": None, "message": "Unconfirmed setting change"}
+        return {"ok": True, "readBack": row.to_display(raw)}
+
     async def _write_window(self, session: RegisterLink, payload: dict) -> dict:
         """Serialize the three-word comparison, one-word edit and full readback."""
         setting = MANUAL_SMG_BY_KEY[payload["setting"]]
@@ -944,6 +1131,70 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     return {"ok": False, "readBack": None, "message": "Unconfirmed schedule change"}
             return {"ok": True, "readBack": word}
 
+    async def _rule_write(
+        self, session: RegisterLink, current: dict, command_name: str, payload: dict
+    ) -> dict[str, Any]:
+        """An Anenji rule write (svitgrid D-3873, ``smg_rule_write.py``).
+
+        A cloud payload names this inverter and the unit the session reports
+        now; a restore never lands on a replaced unit. The island scheduler
+        names neither: it runs beside the unit.
+        """
+        request = parse_smg_rule_request(command_name, payload)
+        if "inverterId" in payload and (
+            not self._inverter_id or payload["inverterId"] != self._inverter_id
+        ):
+            raise SmgRuleRefused("identity_mismatch")
+        if request.keys is not None:
+            if "deviceType" not in current:
+                raise SmgRuleRefused("identity_unknown")
+            for field in ("protocolNumber", "deviceType", "firmware"):
+                if field in payload and payload[field] != current.get(field):
+                    raise SmgRuleRefused("identity_mismatch")
+        if current["protocolNumber"] == 11 and "deviceType" not in current:
+            # The island names no identity: read the type the rule is for.
+            device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
+            if len(device) == 1 and type(device[0]) is int:
+                current["deviceType"] = device[0]
+        keys = request.keys or tuple(request.kind.bases)
+        # svitgrid D-4092 (R-105): no public source backs these rows on 0x7804.
+        # A restore writes back the unit's own prior value, so it still runs.
+        if not request.restore and any(
+            smg_no_public_source(current["protocolNumber"], current.get("deviceType"), key)
+            for key in keys
+        ):
+            raise SmgRuleRefused(NO_PUBLIC_SOURCE)
+        if command_name.endswith("_smg_soc_thresholds"):
+            # The unit switches on these only with a Lib (BMS) battery type;
+            # on any other type they do nothing (the cloud's battery_not_bms).
+            # Com A11 keeps the type at 630 (D-4097).
+            type_register = (
+                SMG_A11_BATTERY_TYPE_REGISTER
+                if current["protocolNumber"] in (3, 4, 5, 6)
+                else SMG_BATTERY_TYPE_REGISTER
+            )
+            battery_type = await session.read_registers(type_register, 1, timeout_s=self._timeout_s)
+            if battery_type != [SMG_BATTERY_LIB]:
+                raise SmgRuleRefused("battery_not_bms")
+        inner = SmgSettingsExecutor(
+            link=session,
+            protocol_number=current["protocolNumber"],
+            nominal_pack_voltage=self._nominal_pack_voltage,
+            # A restore needs the rows the source lock drops from the catalogue.
+            device_type=None if request.restore else current.get("deviceType"),
+            timeout_s=self._timeout_s,
+        )
+        # D-4097: on protocols 1, 2 and Com A11 the rule keys are battery
+        # rows. They take the manual edit's checks, as on the S3.
+        rows = [
+            row
+            for row in battery_rows_for(current, self._nominal_pack_voltage)
+            if is_rule_key(row.key)
+        ]
+        executor = _RuleExecutor(self, session, inner, rows) if rows else inner
+        async with self._group_lock:
+            return await run_smg_rule_write(executor, request)
+
     async def read_sync_body(self) -> dict | None:
         """The settings snapshot body from the collector connected right now.
 
@@ -960,6 +1211,36 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             self._add_session_identity(session, body)
         return body
 
+    def _is_sumry_ges(self, session: RegisterLink) -> bool:
+        """Whether the hub identified this session as the Anenji GES (D-3840).
+
+        That unit refuses register 184 with exception 02, so it never reaches
+        the SMG II path below. Its own executor re-reads the GES identity
+        before every write.
+        """
+        identity = getattr(session, "identity", None)
+        return (
+            isinstance(identity, DeviceIdentity)
+            and identity.is_sumry_ges
+            and identity.serial == self._inverter_serial
+        )
+
+    async def _dispatch_ges(
+        self, session: RegisterLink, command_name: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The two settings commands on the Sumry/GES map, and nothing else.
+
+        SMG II keys are unknown here, and every SMG II rule command is refused:
+        the unit has no priority profile and no SMG II register.
+        """
+        ges = GesSettingsExecutor(session, timeout_s=self._timeout_s)
+        async with self._group_lock:
+            if command_name == "read_inverter_settings":
+                return await ges.read()
+            if command_name == "set_inverter_setting":
+                return await ges.write(payload.get("setting"), payload.get("value"))
+        raise NotImplementedError(f"command {command_name!r} is not supported on the Sumry/GES map")
+
     async def dispatch(
         self,
         command_name: str,
@@ -972,14 +1253,21 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             raise NoCollectorConnected(
                 f"no collector connected for serial {self._inverter_serial!r}"
             )
+        if self._is_sumry_ges(session):
+            return await self._dispatch_ges(session, command_name, payload)
         protocol_words = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
         protocol_number = protocol_words[0] if protocol_words else 0
         current: dict[str, Any] = {"protocolNumber": protocol_number}
         self._add_session_identity(session, current)
+        if command_name in SMG_RULE_COMMANDS:
+            return await self._rule_write(session, current, command_name, payload)
         if command_name == "set_inverter_setting":
             key = payload.get("setting")
             if not isinstance(key, str):
                 return {"ok": False, "readBack": None, "message": "Unknown setting"}
+            # svitgrid D-4092 (R-105): the live device type decides, before any read.
+            if smg_no_public_source(protocol_number, current.get("deviceType"), key):
+                return {"ok": False, "readBack": None, "message": NO_PUBLIC_SOURCE_DETAIL}
             if key in MANUAL_SMG_BY_KEY and (
                 not self._inverter_id
                 or payload.get("inverterId") != self._inverter_id
@@ -1005,6 +1293,8 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
             if key in WINDOW_BASE:
                 return await self._write_window(session, payload)
+            if key in BATTERY_BY_KEY:
+                return await self._write_battery_row(session, BATTERY_BY_KEY[key], payload["value"])
             # EyeBond 1972 lists discrete ratings for this device only.
             if protocol_number == 11 and current.get("deviceType") == 0x7804:
                 ratings = {"outputVoltage": (220, 230, 240), "outputFrequency": (50, 60)}
@@ -1019,6 +1309,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             link=session,
             protocol_number=protocol_number,
             nominal_pack_voltage=self._nominal_pack_voltage,
+            device_type=current.get("deviceType"),
             timeout_s=self._timeout_s,
         )
         if matches_p2_controls(current):
@@ -1041,6 +1332,15 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                 if not await self._classic_matches(session, 0x3501, P1_FIRMWARE):
                     return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
             inner.settings.extend(P1_CONTROLS)
+        if matches_p11_priorities(current):
+            # Read the type again: only 0x7803 has sourced priority codes.
+            if command_name == "set_inverter_setting" and MANUAL_SMG_BY_KEY.get(key) in (
+                P11_PRIORITIES
+            ):
+                device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
+                if device != [P11_PRIORITY_DEVICE_TYPE]:
+                    return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
+            inner.settings.extend(P11_PRIORITIES)
         result = await inner.dispatch(command_name, payload)
         if command_name == "read_inverter_settings":
             # In cloud mode no settings mirror reaches the app, so the raw sync
@@ -1064,6 +1364,20 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                         result["batteryTypeRaw"] = battery[0]
                 if result.get("batteryTypeRaw") != 2:
                     result["settings"].pop(P1_BULK.key, None)
+            rows = battery_rows_for(current, self._nominal_pack_voltage)
+            if rows:
+                with suppress(TransactionFailed, TimeoutError):
+                    battery = await session.read_registers(
+                        rows[0].spec.battery_type_address, 1, timeout_s=self._timeout_s
+                    )
+                    if len(battery) == 1 and type(battery[0]) is int and 0 <= battery[0] <= 8:
+                        result.setdefault("batteryTypeRaw", battery[0])
+            for row in rows:
+                # A word outside the row's range stays hidden, as on the S3.
+                with suppress(TransactionFailed, TimeoutError):
+                    word = await session.read_registers(row.address, 1, timeout_s=self._timeout_s)
+                    if len(word) == 1 and row.contains(word[0]):
+                        result["settings"][row.key] = row.to_display(word[0])
             if body is not None:
                 result["blocks"] = body["blocks"]
         return result

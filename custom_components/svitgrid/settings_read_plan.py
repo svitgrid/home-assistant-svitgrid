@@ -2,7 +2,7 @@
 
 The island settings view serves a *settings snapshot*: the body the
 inverter's harvester would POST to the cloud's ``sync-settings`` route, plus
-``inverterId``, ``modelId`` and ``readAt``. The body comes in one of six
+``inverterId``, ``modelId`` and ``readAt``. The body comes in one of seven
 shapes, the *snapshot kind*, and the app maps every one of them itself. The
 add-on only reads and stores; it never decodes a setting.
 
@@ -27,7 +27,12 @@ import re
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 
-SnapshotKind = Literal["deye", "pi30", "luxpower", "must", "smg", "solis"]
+from .harvest.srne_settings import CATALOGUE as SRNE_CATALOGUE
+from .harvest.srne_settings import PAUSE_S as SRNE_PAUSE_S
+from .harvest.srne_settings import SRNE_MODELS
+from .harvest.srne_settings import snapshot_body as srne_snapshot_body
+
+SnapshotKind = Literal["deye", "pi30", "luxpower", "must", "smg", "solis", "srne"]
 
 # Config register ranges: model family → (start, count)
 #
@@ -117,6 +122,12 @@ ANENJI_MODELS = frozenset(
     {"anenji_anj_4200", "anenji_anj_5kw", "anenji_anj_6200", "anenji_anj_11kw"}
 )
 
+# Anenji collector models on the Sumry/GES 0x7530 map (svitgrid D-3840),
+# `SUMRY_GES_MODEL_IDS` in services/api smg-identity.ts. They reach the add-on
+# through the same SmartESS collector but are not SMG II: no SMG II setting,
+# priority profile or command may reach them. Never add them to ANENJI_MODELS.
+SUMRY_GES_MODELS = frozenset({"anenji_ges_12kw"})
+
 # The catalogue's `InverterBrand.edecoa` models.
 EDECOA_MODELS = frozenset({"edecoa_em_624a"})
 
@@ -157,6 +168,10 @@ def settings_snapshot_kind_for(model_id: str | None) -> SnapshotKind | None:
         return "must"
     if model_id in SOLIS_HYBRID_MODELS:
         return "solis"
+    # The SRNE Anenji 12 kW catalogue's models (svitgrid D-2304), from
+    # `srne-anenji-settings.json`.
+    if model_id in SRNE_MODELS:
+        return "srne"
     return None
 
 
@@ -275,7 +290,7 @@ class SettingsReadPlan:
     ``extra`` carries what a kind reads besides its blocks.
     """
 
-    kind: Literal["deye", "luxpower", "must", "smg", "solis"]
+    kind: Literal["deye", "luxpower", "must", "smg", "solis", "srne"]
     blocks: tuple[tuple[int, int], ...]
     extra: dict = field(default_factory=dict)
 
@@ -306,6 +321,20 @@ def settings_read_plan_for(
         return SettingsReadPlan(kind="deye", blocks=(config_range_for_model(model_id),))
     if kind == "luxpower":
         return SettingsReadPlan(kind="luxpower", blocks=LUXPOWER_SETTINGS_BLOCKS)
+    if kind == "srne":
+        # Identity first, as optional blocks: a unit that refuses them still
+        # mirrors. The catalogue's optional blocks come last, for the same
+        # reason. Every request holds 20 words or fewer, 50 ms apart.
+        return SettingsReadPlan(
+            kind="srne",
+            blocks=SRNE_CATALOGUE.read_blocks,
+            extra={
+                "optional_blocks": SRNE_CATALOGUE.identity_blocks,
+                "trailing_optional_blocks": SRNE_CATALOGUE.optional_read_blocks,
+                "chunk_size": SRNE_CATALOGUE.max_per_read,
+                "pause_s": SRNE_PAUSE_S,
+            },
+        )
     if kind == "must":
         return SettingsReadPlan(
             kind="must",
@@ -382,6 +411,8 @@ def build_snapshot_body(plan: SettingsReadPlan, words: dict[int, int]) -> dict |
             "protocol": "solis",
             "registers": {str(a): words[a] for a in SOLIS_SETTINGS_ADDRESSES},
         }
+    if plan.kind == "srne":
+        return srne_snapshot_body(words)
     return None
 
 
@@ -515,4 +546,43 @@ def onboarding_body(kind: str, settings: dict) -> tuple[dict | None, str | None]
             "protocol": "solis",
             "registers": {str(a): registers[str(a)] for a in SOLIS_SETTINGS_ADDRESSES},
         }, None
+    if kind == "srne":
+        return _checked_srne_body(settings)
     return None, "bad_body"
+
+
+def _checked_srne_body(settings: dict) -> tuple[dict | None, str | None]:
+    """An SRNE body as the contract has it: ``protocol``, an optional
+    ``identity`` (four version words and a serial), the catalogue's required
+    blocks in order, then any of its optional blocks, in order and whole."""
+    if settings.get("protocol") != "srne":
+        return None, "bad_body"
+    body: dict = {"protocol": "srne"}
+    if "identity" in settings:
+        identity = settings["identity"]
+        versions = identity.get("versions") if isinstance(identity, dict) else None
+        serial = identity.get("serial") if isinstance(identity, dict) else None
+        if (
+            not isinstance(versions, list)
+            or len(versions) != 4
+            or not all(_is_word(v) for v in versions)
+            or not isinstance(serial, str)
+        ):
+            return None, "bad_body"
+        body["identity"] = {"versions": list(versions), "serial": serial}
+    blocks = settings.get("blocks")
+    required = len(SRNE_CATALOGUE.read_blocks)
+    expected = SRNE_CATALOGUE.read_blocks
+    if isinstance(blocks, list) and len(blocks) > required:
+        # The optional blocks the body carries, each named once, in order.
+        starts = [b.get("startRegister") if isinstance(b, dict) else None for b in blocks]
+        optional = {start: (start, count) for start, count in SRNE_CATALOGUE.optional_read_blocks}
+        present = starts[required:]
+        if any(s not in optional for s in present) or present != sorted(set(present)):
+            return None, "bad_range"
+        expected = (*expected, *(optional[s] for s in present))
+    blocks, error = _checked_blocks(blocks, expected)
+    if error:
+        return None, error
+    body["blocks"] = blocks
+    return body, None

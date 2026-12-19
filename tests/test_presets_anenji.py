@@ -65,3 +65,80 @@ def test_esphome_map_produces_canonical_reading(hass):
     assert payload["pvPower2"] == 900.0
     assert payload["pvPower"] == 2400.0
     assert "pv1Power" not in payload
+
+
+# ── Every catalogued Anenji model has a collector preset ──────────────────
+#
+# The app's catalogue (packages/inverter_protocol models_catalog.dart in the
+# svitgrid repo) lists the Anenji models an owner can pick. The HA pairing
+# dropdown shows only models with a preset here, so a catalogued model with
+# no preset cannot be paired through Home Assistant. `anenji_anj_5kw` was
+# missed exactly that way.
+#
+# The two repositories share no source, so ANENJI_CATALOG mirrors the app's
+# Anenji models. The last test checks the mirror against an app checkout when
+# one is at hand.
+
+ANENJI_CATALOG = {
+    "anenji_anj_4200",
+    "anenji_anj_5kw",
+    "anenji_anj_6200",
+    "anenji_anj_11kw",
+    "anenji_ges_12kw",
+}
+
+# model id -> why it has no preset. Empty: every model has one.
+ANENJI_PRESET_EXEMPT: dict[str, str] = {}
+
+
+def _collector_presets() -> dict[str, list[str]]:
+    by_model: dict[str, list[str]] = {}
+    for path in sorted(PRESETS_DIR.glob("anenji-*.yaml")):
+        p = yaml.safe_load(path.read_text())
+        if p.get("protocolId") == "home_assistant_eybond" and p.get("modelId"):
+            by_model.setdefault(p["modelId"], []).append(p["id"])
+    return by_model
+
+
+@pytest.mark.parametrize("model_id", sorted(ANENJI_CATALOG - set(ANENJI_PRESET_EXEMPT)))
+def test_every_catalogued_anenji_model_has_a_collector_preset(model_id):
+    assert model_id in _collector_presets(), (
+        f"{model_id} is in the app catalogue but no presets/anenji-*.yaml names it; "
+        "add a preset or an ANENJI_PRESET_EXEMPT entry with the reason"
+    )
+
+
+def test_every_anenji_collector_preset_names_a_catalogued_model():
+    stray = set(_collector_presets()) - ANENJI_CATALOG
+    assert not stray, f"presets name models the catalogue lacks: {sorted(stray)}"
+    assert set(ANENJI_PRESET_EXEMPT) <= ANENJI_CATALOG
+
+
+def test_the_catalog_mirror_holds_every_anenji_model_of_the_app():
+    """When an app checkout is at hand (SVITGRID_REPO, or ~/git/svitgrid).
+
+    A subset check: the app may lag this branch, but a model the app has and
+    the mirror lacks is the gap this guard exists for."""
+    import os
+    import re
+
+    root = pathlib.Path(os.environ.get("SVITGRID_REPO", pathlib.Path.home() / "git" / "svitgrid"))
+    catalog = (
+        root
+        / "packages"
+        / "inverter_protocol"
+        / "lib"
+        / "src"
+        / "registers"
+        / "models_catalog.dart"
+    )
+    if not catalog.exists():
+        pytest.skip(f"no app catalogue at {catalog}")
+    app_ids = set()
+    for chunk in catalog.read_text().split("InverterModel(")[1:]:
+        body = chunk.split(");")[0]
+        model = re.match(r"\s*id:\s*'([^']+)'", body)
+        if model and re.search(r"brand:\s*InverterBrand\.anenji,", body):
+            app_ids.add(model.group(1))
+    assert app_ids, "found no Anenji model in the app catalogue"
+    assert app_ids <= ANENJI_CATALOG, f"add to ANENJI_CATALOG: {sorted(app_ids - ANENJI_CATALOG)}"

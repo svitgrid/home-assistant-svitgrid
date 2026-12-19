@@ -59,6 +59,7 @@ from homeassistant.config_entries import ConfigEntryState
 from .api_client import async_integration_version
 from .battery_maintenance import battery_maintenance_store, valid_settings
 from .bms_packs import valid_report as valid_bms_report
+from .bms_roster import parse_semver
 from .bms_temperature import has_bms_temperature, household_bms_states
 from .command_auth import verify_signed_command
 from .const import (
@@ -79,10 +80,19 @@ from .edge_api import (
 )
 from .edge_api import _entry_state as _edge_poll_state
 from .entry_reload import update_entry_skipping_listener_reload
+from .executors.smg_rule_write import is_rule_key
+from .eybond_at.smg_settings import battery_rows_for, smg_no_public_source
 from .file_log import LOG_SUBDIR
 from .harvest.brand_commands import is_smg_priority_inverter, island_writes
-from .harvest.event_evaluator import fresh_inverter_reading, plausible_inverter_temperature
+from .harvest.event_evaluator import (
+    SMG_RULE_ACTIONS,
+    SMG_RULE_MODELS,
+    SMG_RULE_PROTOCOL,
+    fresh_inverter_reading,
+    plausible_inverter_temperature,
+)
 from .harvest.reading_metrics import reading_metrics, valid_metric_condition
+from .harvest.srne_settings import is_srne_model
 from .harvest_config_apply import apply_read_source_change, probe_modbus_reachable
 from .inverter_entry import harvest_config_from_api
 from .island_auth import island_key_present_and_valid
@@ -718,6 +728,7 @@ class SvitgridIslandStatusView(HomeAssistantView):
                 if is_smg_priority_inverter(adopted):
                     snapshot = await edge_control_settings(hass, key)
                     inverters[key].update(island_writes(adopted, snapshot))
+            await _advertise_edge_srne_schedule(hass, box, inverters)
         await _advertise_condition_types(hass, entry, inverters, edge_island=bool(boxes))
         if inverters:
             body["inverters"] = inverters
@@ -734,6 +745,7 @@ def _inverter_adverts(hass, boxes: list[EdgeBoxEntry]) -> dict[str, dict]:
     """
     adverts: dict[str, dict] = {}
     for entry in _entries(hass):
+        state = (hass.data.get(DOMAIN) or {}).get(entry.entry_id) or {}
         for inverter in entry.data.get("inverters") or []:
             inverter_id = inverter.get("inverter_id") if isinstance(inverter, dict) else None
             if isinstance(inverter_id, str) and inverter_id:
@@ -741,12 +753,163 @@ def _inverter_adverts(hass, boxes: list[EdgeBoxEntry]) -> dict[str, dict]:
                     "host": "ha",
                     # The app's read-source switch reads it on a true island.
                     "readSource": "native" if inverter.get("harvest_config") else "relay",
+                    **_native_smg_writes(
+                        state.get("eybond_hub"),
+                        inverter,
+                        (state.get("settings_snapshots") or {}).get(inverter_id),
+                    ),
+                    **_native_srne_writes(inverter),
                 }
     for box in boxes:
         for inverter_id in box.inverter_ids:
             adopted = box.inverters.get(inverter_id) or {}
             adverts[inverter_id] = {"host": "edge", **island_writes(adopted)}
     return adverts
+
+
+# The SRNE schedule action (svitgrid D-4094): the add-on writes it over its
+# own Solarman or Modbus TCP link (harvest/srne_settings.py), and an adopted
+# Edge board from S3 2.207.0, the first release with the SRNE writer.
+SRNE_SCHEDULE_ACTION = "srne_schedule"
+_SRNE_NATIVE_PROTOCOLS = ("solarman_v5", "modbus_tcp")
+_SRNE_SCHEDULE_MIN_S3 = (2, 207, 0)
+
+
+def _native_srne_writes(inverter: dict) -> dict:
+    config = inverter.get("harvest_config") or {}
+    if (
+        not isinstance(config, dict)
+        or not is_srne_model(config.get("model_id"))
+        or config.get("protocol") not in _SRNE_NATIVE_PROTOCOLS
+    ):
+        return {}
+    return {"writableActions": [SRNE_SCHEDULE_ACTION], "modes": []}
+
+
+async def _advertise_edge_srne_schedule(hass, box: EdgeBoxEntry, adverts: dict[str, dict]) -> None:
+    """List the schedule action for a box's SRNE 12 kW once the box runs S3
+    2.207.0 or later; the add-on relays the commands to it."""
+    srne = [
+        key
+        for key in box.inverter_ids
+        if is_srne_model((box.inverters.get(key) or {}).get("modelId"))
+    ]
+    if not srne:
+        return
+    store = _first_store(hass)
+    contact = (await store.get_edge_box_state(box.device_id) if store is not None else None) or {}
+    version = parse_semver(contact.get("version"))
+    if version is None or version < _SRNE_SCHEDULE_MIN_S3:
+        return
+    for key in srne:
+        actions = adverts[key].setdefault("writableActions", [])
+        if SRNE_SCHEDULE_ACTION not in actions:
+            actions.append(SRNE_SCHEDULE_ACTION)
+
+
+def _native_smg_writes(hub, inverter: dict, snapshot: dict | None = None) -> dict:
+    """The writes of an Anenji this integration reads over its own collector
+    (svitgrid D-3873, D-4097): the catalogue actions whose keys the connected
+    unit has. Protocol 11 has all three in its catalogue. On protocols 1, 2
+    and Com A11 the rule keys are battery rows, which open only for the
+    evidenced unit at its pack; the Com A11 SOC pair is a catalogue pair.
+    Nothing otherwise, so the app keeps its rule for the inverter.
+
+    ``actionBounds`` carries the SOC pair's range and the owner's own pair
+    from *snapshot*, the last settings read, as the cloud capability does.
+    The executor checks the cut-off again on a fresh read before it writes."""
+    config = inverter.get("harvest_config") or {}
+    if not isinstance(config, dict) or config.get("model_id") not in SMG_RULE_MODELS or hub is None:
+        return {}
+    session = hub.session_for(config.get("inverter_serial"))
+    identity = getattr(session, "identity", None)
+    protocol = getattr(identity, "protocol_number", None)
+    actions = _smg_rule_actions_for(identity, config)
+    if not actions:
+        return {}
+    advert: dict = {"writableActions": actions, "modes": []}
+    soc = _smg_soc_bounds(snapshot, protocol) if "smg_soc_thresholds" in actions else None
+    if soc is not None:
+        advert["actionBounds"] = {"smg_soc_thresholds": soc}
+    return advert
+
+
+def _smg_rule_actions_for(identity, config: dict) -> list[str]:
+    """The rule actions whose keys this unit's catalogue or rows hold."""
+    protocol = getattr(identity, "protocol_number", None)
+    if protocol == SMG_RULE_PROTOCOL:
+        # svitgrid D-4092 (R-105): no public source backs the three actions'
+        # rows on this device type.
+        if smg_no_public_source(
+            protocol, getattr(identity, "device_type", None), "maxChargeCurrent"
+        ):
+            return []
+        return list(SMG_RULE_ACTIONS)
+    if protocol not in (1, 2, 3, 4, 5, 6):
+        return []
+    device_type = getattr(identity, "device_type", None)
+    if type(device_type) is not int:
+        # No device type, no identity to check the rows against.
+        return []
+    firmware = getattr(identity, "firmware", "") or ""
+    unit = {
+        "protocolNumber": protocol,
+        "deviceType": device_type,
+        # The classic rows match the firmware exactly, padding included.
+        "firmware": firmware if device_type in (0x3501, 0x2300) else firmware.strip(),
+    }
+    try:
+        pack = int(config.get("battery_nominal_voltage", 24))
+    except (TypeError, ValueError):
+        return []
+    keys = {row.key for row in battery_rows_for(unit, pack)}
+    if protocol in (3, 4, 5, 6):
+        keys |= {"socBackToUtility", "socBackToBattery"}
+    bases = {
+        "battery_charge_current": ("maxChargeCurrent",),
+        "grid_charge_current": ("maxMainsChargeCurrent",),
+        "smg_soc_thresholds": ("socBackToUtility", "socBackToBattery"),
+    }
+    return [
+        action
+        for action in SMG_RULE_ACTIONS
+        if all(any(is_rule_key(k) and k.startswith(b) for k in keys) for b in bases[action])
+    ]
+
+
+# The SOC pair's registers per map (svitgrid D-3873, D-4097): the battery
+# type and its Lib value, back-to-grid, back-to-battery and the low DC
+# cut-off. Protocols 1, 2 and 11 share the 300 block; Com A11 uses the 600.
+_SMG_SOC_WORDS = {"type": 322, "grid": 341, "battery": 342, "cutoff": 343}
+_SMG_SOC_WORDS_A11 = {"type": 630, "grid": 647, "battery": 648, "cutoff": 650}
+_SMG_BATTERY_LIB = 8
+
+
+def _smg_soc_bounds(snapshot: dict | None, protocol: int | None = SMG_RULE_PROTOCOL) -> dict | None:
+    """The SOC pair's range and owner pair from an SMG settings read, or None
+    when the read is missing, from another map, not a Lib battery, or holds a
+    word outside 0..100."""
+    body = (snapshot or {}).get("body") if isinstance(snapshot, dict) else None
+    if not isinstance(body, dict) or body.get("protocolNumber") != protocol:
+        return None
+    addresses = _SMG_SOC_WORDS_A11 if protocol in (3, 4, 5, 6) else _SMG_SOC_WORDS
+    words: dict[int, int] = {}
+    for block in body.get("blocks") or []:
+        start = block.get("startRegister") if isinstance(block, dict) else None
+        registers = block.get("registers") if isinstance(block, dict) else None
+        if type(start) is int and isinstance(registers, list):
+            words.update({start + i: w for i, w in enumerate(registers) if type(w) is int})
+    held = {name: words.get(address) for name, address in addresses.items()}
+    if held["type"] != _SMG_BATTERY_LIB:
+        return None
+    if any(held[k] is None or not 0 <= held[k] <= 100 for k in ("grid", "battery", "cutoff")):
+        return None
+    return {
+        "minSoc": held["cutoff"] + 1,
+        "maxSoc": 100,
+        "currentBackToGridSoc": held["grid"],
+        "currentBackToBatterySoc": held["battery"],
+    }
 
 
 # The Zigbee conditions an edge island evaluates from its boxes' devices

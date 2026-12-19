@@ -1,0 +1,31 @@
+# Svitgrid HA Preset — Anenji GES48120M250-500P, via its own SmartESS/EyBond WiFi collector.
+#
+# A 12 kW, 48 V split-phase unit on the Sumry/GES 0x7530 register map, not the
+# EASUN/ISolar SMG II map the other Anenji presets use. The add-on takes the
+# collector over and decodes registers itself, so `entityMap` is empty: no
+# Home Assistant entity is in the path. See docs/anenji-eybond-at.md.
+#
+# The MODEL DOES NOT SELECT THE REGISTER MAP. The unit refuses register 171,
+# and the add-on binds the 0x7530 map only when 0xC738 reads model 45 and
+# class 10 and 0xC768 reads protocol 220 (svitgrid D-3840). The model here
+# sets the label the owner sees and the reading-core key.
+#
+# UNMEASURED on Svitgrid hardware. The map comes from open sources and one
+# owner's frames. Grid power is 0x7574 + 0x7575 (positive = import). The
+# add-on's EyBond executor reads and writes three settings (output priority,
+# charger priority, maximum on-grid power) over the LAN; no rule command or
+# priority profile runs here, so `commands` stays empty.
+
+id: anenji-ges-12kw-smartess-v1
+version: "1"
+brand: Anenji
+model: GES48120M250-500P
+modelId: anenji_ges_12kw
+phases: 2
+hasBattery: true
+pvStrings: 2
+protocolId: home_assistant_eybond
+
+entityMap: {}
+
+commands: []
