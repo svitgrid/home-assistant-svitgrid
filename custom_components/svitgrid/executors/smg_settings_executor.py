@@ -1166,6 +1166,15 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             for key in keys
         ):
             raise SmgRuleRefused(NO_PUBLIC_SOURCE)
+        if (
+            command_name.endswith("_smg_soc_thresholds")
+            and current["protocolNumber"] in (1, 2)
+            and not request.values[0] < request.values[1]
+        ):
+            # Protocols 1 and 2 keep 343 < 341 < 342 from their vendor tables.
+            # Com A11 and protocol 11 have no source for that order (R-105),
+            # and a real protocol 4 unit holds 30 / 20 (svitgrid P-72).
+            raise SmgRuleRefused("back_to_grid_not_below_back_to_battery")
         if command_name.endswith("_smg_soc_thresholds"):
             # The unit switches on these only with a Lib (BMS) battery type;
             # on any other type they do nothing (the cloud's battery_not_bms).

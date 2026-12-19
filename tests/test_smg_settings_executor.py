@@ -1404,10 +1404,42 @@ async def test_manual_secondary_window(protocol, group, base, limit):
     ]
     assert link.writes == [(base + 1, 900), (base + 2, 1800), (base, limit)]
     assert all(type(value) is int for _, value in link.writes)
-    for end in [900, 600]:
-        link.registers.update({base: 1, base + 2: end})
-        assert (await send("Mode", 0, expectedMode=1, expectedStart=900, expectedEnd=end))["ok"]
-        assert not (await send("Mode", 1, expectedStart=900, expectedEnd=end))["ok"]
+    # An empty window (start = end) cannot be switched on.
+    link.registers.update({base: 1, base + 2: 900})
+    assert (await send("Mode", 0, expectedMode=1, expectedStart=900, expectedEnd=900))["ok"]
+    assert not (await send("Mode", 1, expectedStart=900, expectedEnd=900))["ok"]
+
+
+@pytest.mark.parametrize("protocol", [3, 4, 5, 6])
+@pytest.mark.parametrize("group,base,mode", [("Output", 602, 1), ("Charge", 633, 2)])
+async def test_an_overnight_secondary_window_turns_off_and_on_again(protocol, group, base, mode):
+    # real-1 (protocol 4, 0x8401) holds both windows 23:00-07:00 switched on,
+    # and its inverter accepts them. A window whose start is after its end
+    # crosses midnight; once switched off it must switch on again.
+    link = FakeLink({184: protocol, 171: 0x8401, base: mode, base + 1: 2300, base + 2: 700})
+    link.identity = DeviceIdentity(protocol, 0x8401, "unit", "")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": link}), inverter_serial="unit", inverter_id="inv"
+    )
+
+    async def send(value, expected_mode):
+        return await ex.dispatch(
+            "set_inverter_setting",
+            dict(
+                inverterId="inv",
+                protocolNumber=protocol,
+                deviceType=0x8401,
+                setting=f"secondary{group}ModeA11",
+                value=value,
+                expectedMode=expected_mode,
+                expectedStart=2300,
+                expectedEnd=700,
+            ),
+        )
+
+    assert (await send(0, mode))["readBack"] == 0
+    assert (await send(mode, 0))["readBack"] == mode
+    assert link.writes == [(base, 0), (base, mode)]
 
 
 async def test_secondary_window_rejects_changed_sibling_after_write():
@@ -2127,6 +2159,18 @@ async def test_a11_stored_soc_below_3_reads_but_is_never_written():
     assert (await send("socLowDcCutoffA11", 3))["ok"]
 
 
+async def test_a11_low_dc_cutoff_goes_back_to_the_0_the_inverter_held():
+    # real-1, real-2 and real-7 (protocol 4) hold 650 = 0 %. After a change
+    # the owner must be able to put 0 back; 1 and 2 stay refused.
+    _, link, send = _a11_executor(4, 0x8401, {647: 50, 648: 51, 649: 15, 650: 0})
+    assert (await send("socLowDcCutoffA11", 3))["ok"]
+    assert (await send("socLowDcCutoffA11", 0))["ok"]
+    assert link.registers[650] == 0
+    for bad in (1, 2):
+        assert not (await send("socLowDcCutoffA11", bad))["ok"]
+    assert link.writes == [(650, 3), (650, 0)]
+
+
 @pytest.mark.parametrize("protocol", [3, 5])
 async def test_a11_p3_and_p5_relate_646_and_650_to_644_and_647(protocol):
     _, _, send = _a11_executor(protocol, 0x7300)
@@ -2198,17 +2242,6 @@ async def test_a_rule_current_is_written_read_back_and_its_prior_reported():
             "set_grid_charge_current",
             {**_RULE_ID, "inverterId": "inv-2", "setting": "maxMainsChargeCurrent", "currentA": 20},
             "identity_mismatch",
-        ),
-        (
-            "set_smg_soc_thresholds",
-            {
-                **_RULE_ID,
-                "backToGridSetting": "socBackToUtility",
-                "backToBatterySetting": "socBackToBattery",
-                "backToGridSoc": 40,
-                "backToBatterySoc": 30,
-            },
-            "back_to_grid_not_below_back_to_battery",
         ),
     ],
 )
@@ -2301,13 +2334,22 @@ async def test_the_soc_pair_restore_is_refused_under_a_cutoff_raised_since():
     assert session.writes == []
 
 
-async def test_the_island_values_order_is_checked_too():
-    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
-
+async def test_a_protocol_11_soc_pair_may_put_back_to_grid_above_back_to_battery():
+    # No source orders 341 against 342 on protocol 11 (R-105); the owner
+    # dropped the rule for single writes and for this action.
     ex, session = _rule_executor()
-    with pytest.raises(SmgRuleRefused, match="back_to_grid_not_below_back_to_battery"):
-        await ex.dispatch("set_smg_soc_thresholds", {"backToGridSoc": 40, "backToBatterySoc": 40})
-    assert session.writes == []
+    soc = {
+        **_RULE_ID,
+        "backToGridSetting": "socBackToUtility",
+        "backToBatterySetting": "socBackToBattery",
+    }
+    await ex.dispatch(
+        "set_smg_soc_thresholds", {**soc, "backToGridSoc": 30, "backToBatterySoc": 20}
+    )
+    assert (session.registers[341], session.registers[342]) == (30, 20)
+    # The island names no identity: the same pair runs there.
+    await ex.dispatch("set_smg_soc_thresholds", {"backToGridSoc": 40, "backToBatterySoc": 40})
+    assert (session.registers[341], session.registers[342]) == (40, 40)
 
 
 async def test_the_island_names_values_only_and_the_live_catalogue_picks_the_key():
@@ -2439,6 +2481,37 @@ async def test_a_protocol_2_soc_pair_takes_the_rows_in_a_safe_order():
     link.writes.clear()
     with pytest.raises(SmgRuleRefused, match="battery_not_bms"):
         await ex.dispatch("set_smg_soc_thresholds", {"backToGridSoc": 35, "backToBatterySoc": 90})
+    assert link.writes == []
+
+
+async def test_a_com_a11_soc_pair_may_put_back_to_grid_above_back_to_battery():
+    ex, link, target = _row_rule_executor(4, {630: 8, 650: 0})
+    soc = {
+        **target,
+        "backToGridSetting": "socBackToUtility",
+        "backToBatterySetting": "socBackToBattery",
+    }
+    await ex.dispatch(
+        "set_smg_soc_thresholds", {**soc, "backToGridSoc": 30, "backToBatterySoc": 20}
+    )
+    assert (link.registers[647], link.registers[648]) == (30, 20)
+
+
+@pytest.mark.parametrize("case", [1, 2])
+async def test_a_protocol_1_or_2_soc_pair_keeps_back_to_grid_below_back_to_battery(case):
+    from custom_components.svitgrid.executors.smg_rule_write import SmgRuleRefused
+
+    ex, link, target = _row_rule_executor(case, {322: 8})
+    suffix = f"P{case}"
+    soc = {
+        **target,
+        "backToGridSetting": f"socBackToUtility{suffix}",
+        "backToBatterySetting": f"socBackToBattery{suffix}",
+    }
+    with pytest.raises(SmgRuleRefused, match="back_to_grid_not_below_back_to_battery"):
+        await ex.dispatch(
+            "set_smg_soc_thresholds", {**soc, "backToGridSoc": 30, "backToBatterySoc": 20}
+        )
     assert link.writes == []
 
 

@@ -9,7 +9,10 @@ what such a payload may write, with the same rules as the S3's
   current never becomes a write to another register;
 - a cloud payload must carry the unit's identity (protocol and device type);
 - the SOC pair is written in the order that keeps back-to-grid below
-  back-to-battery on the unit after each step;
+  back-to-battery on the unit after each step when it can; protocols 1 and 2
+  refuse a pair with back-to-grid at or above back-to-battery
+  (``back_to_grid_not_below_back_to_battery``), Com A11 and protocol 11 take
+  it (svitgrid P-72, R-105);
 - a restore that names the values the rule wrote is skipped (``superseded``)
   when the unit no longer holds them, so a manual change made during the rule
   is never undone.
@@ -139,8 +142,6 @@ def parse_smg_rule_request(command: str, payload: dict[str, Any]) -> SmgRuleRequ
     values = tuple(_num(payload.get(n)) for n in kind.values)
     if any(v is None for v in values):
         raise SmgRuleRefused("bad_payload")
-    if len(values) == 2 and not values[0] < values[1]:
-        raise SmgRuleRefused("back_to_grid_not_below_back_to_battery")
     expected = tuple(_num(payload.get(n)) for n in kind.expected)
     return SmgRuleRequest(
         kind=kind,

@@ -418,7 +418,14 @@ def valid_window_change(setting: SmgSetting, payload: dict) -> bool:
         return False
     if setting.address == base:
         # Read SUF and ZEC but never enable export or assume a CT is installed.
-        return target == 0 or (start < end and (base != 318 or target in (1, 2)))
+        # A Com A11 window whose start is after its end crosses midnight: a
+        # protocol 4 unit holds 23:00-07:00 switched on (svitgrid P-72). The
+        # protocol 2 windows keep start before end; no unit shows a crossing.
+        if target == 0:
+            return True
+        if base in (602, 633):
+            return start != end
+        return start < end and (base != 318 or target in (1, 2))
     return mode == 0
 
 
