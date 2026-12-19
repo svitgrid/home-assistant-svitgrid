@@ -1044,14 +1044,14 @@ _CONSTRAINTS: tuple[_Constraint, ...] = (
     _Constraint("offGridCutoffBelowMainsCutoff", 329, 327, _strictly_below),
     # Cut off below the point we would have switched to utility, not above it.
     _Constraint("lowDcCutoffBelowBackToUtility", 343, 341, _strictly_below),
-    # Return to battery only above the point we left it.
-    _Constraint("backToUtilityBelowBackToBattery", 341, 342, _strictly_below),
+    # No rule orders back-to-utility (341) before back-to-battery (342): no
+    # open source states it on protocol 11 (R-105), owner decision 2026-12-19.
 )
-# The same two SOC rules at the SmartESS addresses (protocols 3 to 6). The
-# address ranges are disjoint, so a snapshot of one map skips the other's.
+# The cut-off rule at the SmartESS addresses (protocols 3 to 6). The address
+# ranges are disjoint, so a snapshot of one map skips the other's. 647 and 648
+# have no order rule either: a real protocol 4 unit holds 30 / 20.
 _SMARTESS_CONSTRAINTS: tuple[_Constraint, ...] = (
     _Constraint("lowDcCutoffBelowBackToUtility", 650, 647, _strictly_below),
-    _Constraint("backToUtilityBelowBackToBattery", 647, 648, _strictly_below),
 )
 
 

@@ -529,12 +529,6 @@
       "low": 650,
       "high": 647,
       "rule": "strictlyBelow"
-    },
-    {
-      "key": "backToUtilityBelowBackToBattery",
-      "low": 647,
-      "high": 648,
-      "rule": "strictlyBelow"
     }
   ],
   "syncBlocks": [
