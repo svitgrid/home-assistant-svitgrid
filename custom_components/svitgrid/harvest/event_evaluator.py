@@ -1061,7 +1061,7 @@ def _event_writes(event: dict, exec_state: dict) -> list[_Write]:
         return _sell_writes(config)
     if mode == "use_battery":
         return [
-            _Write("previousWorkMode", "set_work_mode", {"workMode": 2}),
+            _Write("previousWorkMode", "set_work_mode", {"workMode": 2}, sunset_guard=True),
             _Write("previousTimerEnabled", "set_grid_charge_toggle", {"gridChargeEnabled": False}),
         ]
     if mode == "gen_force":
