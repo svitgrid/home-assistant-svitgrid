@@ -312,7 +312,7 @@
       "key": "bulkBelowEqualization",
       "low": 324,
       "high": 334,
-      "rule": "strictlyBelow"
+      "rule": "belowOrEqual"
     },
     {
       "key": "equalizationBelowOverVoltage",

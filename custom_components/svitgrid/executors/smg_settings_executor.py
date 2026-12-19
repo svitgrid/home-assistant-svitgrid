@@ -682,7 +682,9 @@ class SmgSettingsExecutor(BaseExecutor):
                 ),
             )
 
-        violations = validate_smg_settings(for_validation)
+        # Only the rules on the written address: a rule already broken between
+        # two other registers is not this write's fault (ANJ-11KW, 2026-12-19).
+        violations = validate_smg_settings(for_validation, only=setting.address)
         if violations:
             return VerifiedWrite(
                 ok=False,

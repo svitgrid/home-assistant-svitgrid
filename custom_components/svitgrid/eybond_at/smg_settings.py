@@ -1015,6 +1015,10 @@ def _strictly_below(a: int, b: int) -> bool:
     return a < b
 
 
+def _below_or_equal(a: int, b: int) -> bool:
+    return a <= b
+
+
 @dataclass(frozen=True)
 class _Constraint:
     key: str
@@ -1022,6 +1026,8 @@ class _Constraint:
     high: int
     # True when the values are acceptable.
     ok: Callable[[int, int], bool]
+    # The fixture's name for `ok`: "strictlyBelow" or "belowOrEqual".
+    rule: str = "strictlyBelow"
 
 
 _CONSTRAINTS: tuple[_Constraint, ...] = (
@@ -1029,8 +1035,10 @@ _CONSTRAINTS: tuple[_Constraint, ...] = (
     _Constraint("floatBelowBulk", 325, 324, _strictly_below),
     # Bulk must sit below the overvoltage trip, or charging trips protection.
     _Constraint("bulkBelowOverVoltage", 324, 323, _strictly_below),
-    # Equalization is a deliberate overcharge: above bulk, below the trip.
-    _Constraint("bulkBelowEqualization", 324, 334, _strictly_below),
+    # Equalization is a deliberate overcharge: at or above bulk, below the
+    # trip. Equal to bulk is the normal "no equalization" state: an ANJ-11KW
+    # on a lithium type holds the same voltage in both (2026-12-19).
+    _Constraint("bulkBelowEqualization", 324, 334, _below_or_equal, "belowOrEqual"),
     _Constraint("equalizationBelowOverVoltage", 334, 323, _strictly_below),
     # Off-grid may run the pack lower than on mains, never higher.
     _Constraint("offGridCutoffBelowMainsCutoff", 329, 327, _strictly_below),
@@ -1047,7 +1055,9 @@ _SMARTESS_CONSTRAINTS: tuple[_Constraint, ...] = (
 )
 
 
-def validate_smg_settings(values: dict[int, int]) -> list[SmgConstraintViolation]:
+def validate_smg_settings(
+    values: dict[int, int], *, only: int | None = None
+) -> list[SmgConstraintViolation]:
     """Every cross-field constraint `values` violates.
 
     `values` is keyed by register address and holds RAW values. A constraint
@@ -1057,9 +1067,16 @@ def validate_smg_settings(values: dict[int, int]) -> list[SmgConstraintViolation
     Returns ALL violations rather than stopping at the first: these fields are
     interdependent, the write path is slow, and fixing them one at a time is a
     poor way to spend it.
+
+    With `only`, checks only the constraints that involve that address. A
+    write answers only for the rules on the register it changes: a rule
+    already broken between two other registers is not its fault, and must not
+    block it (ANJ-11KW, 2026-12-19).
     """
     violations: list[SmgConstraintViolation] = []
     for c in (*_CONSTRAINTS, *_SMARTESS_CONSTRAINTS):
+        if only is not None and only not in (c.low, c.high):
+            continue
         low = values.get(c.low)
         high = values.get(c.high)
         if low is None or high is None:
@@ -1111,3 +1128,9 @@ def constraint_address_pairs_for_testing() -> list[tuple[int, int]]:
     ships.
     """
     return [(c.low, c.high) for c in _CONSTRAINTS]
+
+
+def constraint_rules_for_testing() -> list[tuple[str, int, int, str]]:
+    """`(key, low, high, rule)` for every constraint, classic map first, for
+    the conformance test against the fixture."""
+    return [(c.key, c.low, c.high, c.rule) for c in (*_CONSTRAINTS, *_SMARTESS_CONSTRAINTS)]
