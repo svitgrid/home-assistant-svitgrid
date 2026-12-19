@@ -123,7 +123,15 @@ def test_the_catalog_mirror_holds_every_anenji_model_of_the_app():
     import re
 
     root = pathlib.Path(os.environ.get("SVITGRID_REPO", pathlib.Path.home() / "git" / "svitgrid"))
-    catalog = root / "packages" / "inverter_protocol" / "lib" / "src" / "registers" / "models_catalog.dart"
+    catalog = (
+        root
+        / "packages"
+        / "inverter_protocol"
+        / "lib"
+        / "src"
+        / "registers"
+        / "models_catalog.dart"
+    )
     if not catalog.exists():
         pytest.skip(f"no app catalogue at {catalog}")
     app_ids = set()
