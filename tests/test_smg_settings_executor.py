@@ -256,10 +256,10 @@ async def test_anj_11kw_soc_writes_are_not_blocked_by_bulk_equal_to_equalization
     assert session.writes == [(648, 55)]
     session.registers[648] = 51
     session.writes.clear()
+    # No rule orders 647 before 648 (owner decision, 2026-12-19).
     utility = await send("socBackToUtility", 55)
-    assert utility["ok"] is False
-    assert utility["message"] == "would break backToUtilityBelowBackToBattery"
-    assert not session.writes
+    assert utility["ok"] is True, utility
+    assert session.writes == [(647, 55)]
 
 
 async def test_a_contradicted_derived_bound_locks_the_whole_group():
@@ -1779,7 +1779,7 @@ async def test_primary_priority_stays_read_only_without_a_source(protocol, devic
 
 
 @pytest.mark.parametrize("protocol", [1, 2, 3, 4, 5, 6, 11])
-async def test_soc_thresholds_need_650_below_647_below_648(protocol):
+async def test_soc_thresholds_need_650_below_647(protocol):
     """D-2304: 647 and 648 on protocols 3 to 6, with 650 read-only."""
     # 649 is absent: protocols 3 and 5 do not define it.
     session = FakeLink({184: protocol, 647: 30, 648: 90, 650: 20})
@@ -1803,10 +1803,8 @@ async def test_soc_thresholds_need_650_below_647_below_648(protocol):
     assert settings["socBackToBattery"] == 90
     assert settings["socLowDcCutoff"] == 20
     for key, value in (
-        ("socBackToUtility", 95),
         ("socBackToUtility", 20),
         ("socBackToUtility", 35.5),
-        ("socBackToBattery", 25),
         ("socBackToBattery", 101),
         ("socLowDcCutoff", 5),
     ):
@@ -1818,6 +1816,9 @@ async def test_soc_thresholds_need_650_below_647_below_648(protocol):
     del session.registers[650]
     assert not (await send("socBackToUtility", 35))["ok"]
     assert session.writes == [(647, 40), (648, 95)]
+    # No rule orders 647 before 648 (owner decision, 2026-12-19).
+    assert (await send("socBackToBattery", 25))["readBack"] == 25
+    assert session.writes[-1] == (648, 25)
 
 
 def _firmware_words(firmware: str) -> dict[int, int]:
@@ -2826,11 +2827,36 @@ async def test_real_units_with_broken_pairs_still_take_their_soc_writes():
         return await _real_apply(snap, words, key, value)
 
     # real-2: bulk 55.2 V above equalization 54.0 V, and socBackToUtility 30 %
-    # above socBackToBattery 20 %. The add-on reads no protocol 4 voltages.
+    # above socBackToBattery 20 %, which no rule orders. The add-on reads no
+    # protocol 4 voltages.
     r2 = await send("real-2", "socBackToBattery", 35)
     assert r2["ok"] is True, r2
-    refused = await send("real-2", "socBackToBattery", 21)
-    assert refused["message"] == "would break backToUtilityBelowBackToBattery"
+    r2_low = await send("real-2", "socBackToBattery", 21)
+    assert r2_low["ok"] is True, r2_low
     # real-4: a 24 V protocol 11 unit, whose voltages the add-on writes.
     r4 = await send("real-4", "floatChargeVoltage", 26.5)
     assert r4["ok"] is True, r4
+
+
+async def test_back_to_utility_may_sit_at_or_above_back_to_battery():
+    # Owner decision, 2026-12-19: no open source states 647 < 648 (Com A11)
+    # or 341 < 342 (protocol 11), and real-2's inverter accepted 30 / 20.
+    snaps = {s["label"]: s for s in _REAL}
+
+    async def send(label, key, value):
+        snap = snaps[label]
+        _, words = _real_registers(snap)
+        return await _real_apply(snap, words, key, value)
+
+    # real-2 holds 647 = 30, 648 = 20.
+    r2 = await send("real-2", "socBackToBattery", 25)
+    assert r2["ok"] is True, r2
+    # real-1 holds 647 = 50, 648 = 51.
+    r1 = await send("real-1", "socBackToUtility", 60)
+    assert r1["ok"] is True, r1
+    # real-5, protocol 11, holds 341 = 20, 342 = 30.
+    r5 = await send("real-5", "socBackToUtility", 40)
+    assert r5["ok"] is True, r5
+    # The cut-off rule stays: real-1 holds 650 = 0.
+    refused = await send("real-1", "socBackToUtility", 0)
+    assert refused["message"] == "would break lowDcCutoffBelowBackToUtility"

@@ -331,12 +331,6 @@
       "low": 343,
       "high": 341,
       "rule": "strictlyBelow"
-    },
-    {
-      "key": "backToUtilityBelowBackToBattery",
-      "low": 341,
-      "high": 342,
-      "rule": "strictlyBelow"
     }
   ]
 }

@@ -312,10 +312,11 @@ class TestValidateSmgSettings:
         v[343] = 25
         assert validate_smg_settings(v)
 
-    def test_rejects_a_back_to_battery_soc_below_back_to_utility(self):
+    def test_accepts_a_back_to_battery_soc_below_back_to_utility(self):
+        # No open source orders 341 before 342 (owner decision, 2026-12-19).
         v = self.valid()
         v[342] = 15
-        assert validate_smg_settings(v)
+        assert validate_smg_settings(v) == []
 
     def test_rejects_an_equalization_voltage_below_the_bulk_voltage(self):
         v = self.valid()

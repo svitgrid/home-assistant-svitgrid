@@ -1,0 +1,570 @@
+{
+  "protocolNumber": 4,
+  "note": "EASUN/ISolar SMG II protocol 4 (Anenji ANJ-HHS-11KW, 8/11 kW, 48 V) configuration block. Addresses follow Communication Protocol No. 3-10; register 647 is the lower protection threshold and 648 is recovery. Live words have been read. Writes remain unproven on this hardware; 647 and 648 require a direct Edge host with S3 2.190.0 or later, and Com A11 defines buzzer modes 0 through 3 and backlight, LCD auto-return and energy saving values 0 and 1 for protocols 3 through 6. Com A11 defines 642 (0–500 A), equalization at 651 and 653–655 (0 or 1, 0–900 min, 0–900 min, 1–90 days) and automatic lithium activation at 858 (0 or 1) for protocols 3 through 6. Com A11 permits OP2 enable and hours at 609–611 only on protocols 4 and 6. maxChargeCurrent's 1600 is the nameplate's PV+AC 160 A; maxMainsChargeCurrent's 1200 is its AC 120 A. lowVoltageCutoffOnMains has no protocol-4 register and is absent. Plan: docs/superpowers/plans/2026-10-26-anenji-smg-rs485.md.",
+  "packVoltages": {
+    "48": [
+      {
+        "key": "maxChargeVoltage",
+        "address": 637,
+        "scale": 0.1,
+        "unit": "V",
+        "decimals": 1,
+        "rawMin": 480,
+        "rawMax": 640,
+        "risk": "protective",
+        "boundsDerived": true,
+        "unverified": true
+      },
+      {
+        "key": "floatChargeVoltage",
+        "address": 638,
+        "scale": 0.1,
+        "unit": "V",
+        "decimals": 1,
+        "rawMin": 480,
+        "rawMax": 600,
+        "risk": "protective",
+        "boundsDerived": true,
+        "unverified": true
+      },
+      {
+        "key": "batteryOverVoltage",
+        "address": 631,
+        "scale": 0.1,
+        "unit": "V",
+        "decimals": 1,
+        "rawMin": 520,
+        "rawMax": 680,
+        "risk": "protective",
+        "boundsDerived": true,
+        "unverified": true
+      },
+      {
+        "key": "lowVoltageCutoffOffGrid",
+        "address": 646,
+        "scale": 0.1,
+        "unit": "V",
+        "decimals": 1,
+        "rawMin": 360,
+        "rawMax": 500,
+        "risk": "protective",
+        "boundsDerived": true,
+        "unverified": true
+      },
+      {
+        "key": "equalizationVoltage",
+        "address": 652,
+        "scale": 0.1,
+        "unit": "V",
+        "decimals": 1,
+        "rawMin": 480,
+        "rawMax": 640,
+        "risk": "protective",
+        "boundsDerived": true,
+        "unverified": true
+      }
+    ]
+  },
+  "packIndependent": [
+    {
+      "key": "buzzerModeA11",
+      "address": 678,
+      "scale": 1.0,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 3,
+      "risk": "routine",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "backlight",
+      "address": 679,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "risk": "routine",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "powerSavingA11",
+      "address": 681,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "risk": "routine",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "autoReturn",
+      "address": 680,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "risk": "routine",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "maxChargeCurrent",
+      "address": 640,
+      "scale": 0.1,
+      "unit": "A",
+      "decimals": 1,
+      "rawMin": 0,
+      "rawMax": 1600,
+      "risk": "routine",
+      "boundsDerived": false,
+      "unverified": true
+    },
+    {
+      "key": "maxMainsChargeCurrent",
+      "address": 641,
+      "scale": 0.1,
+      "unit": "A",
+      "decimals": 1,
+      "rawMin": 0,
+      "rawMax": 1200,
+      "risk": "routine",
+      "boundsDerived": false,
+      "unverified": true
+    },
+    {
+      "key": "socBackToUtility",
+      "address": 647,
+      "scale": 1.0,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 100,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "socBackToBattery",
+      "address": 648,
+      "scale": 1.0,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 100,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "socLowDcCutoff",
+      "address": 650,
+      "scale": 1.0,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 100,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": true
+    },
+    {
+      "key": "op2OverloadWarningA11",
+      "address": 608,
+      "scale": 1,
+      "unit": "%",
+      "decimals": 0,
+      "rawMin": 10,
+      "rawMax": 100,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "acInputRangeA11",
+      "address": 677,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 2,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "op2OutputA11",
+      "address": 609,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "op2OnHourA11",
+      "address": 610,
+      "scale": 1,
+      "unit": "h",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 23,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "op2OffHourA11",
+      "address": 611,
+      "scale": 1,
+      "unit": "h",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 23,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "outputPriorityA11",
+      "address": 601,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 1,
+      "rawMax": 3,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "chargerPriorityA11",
+      "address": 632,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 1,
+      "rawMax": 4,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "outputVoltageA11",
+      "address": 606,
+      "scale": 0.1,
+      "unit": "V",
+      "decimals": 1,
+      "rawMin": 2200,
+      "rawMax": 2400,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "outputFrequencyA11",
+      "address": 607,
+      "scale": 0.01,
+      "unit": "Hz",
+      "decimals": 2,
+      "rawMin": 5000,
+      "rawMax": 6000,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "bulkTimeA11",
+      "address": 639,
+      "scale": 1,
+      "unit": "min",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 900,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "overloadRestartA11",
+      "address": 682,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "overTempRestartA11",
+      "address": 683,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "overloadBypassA11",
+      "address": 684,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "dryContactModeA11",
+      "address": 689,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "autoMainsOutputA11",
+      "address": 690,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "secondaryOutputModeA11",
+      "address": 602,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 3,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "secondaryOutputStartA11",
+      "address": 603,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 2359,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "secondaryOutputEndA11",
+      "address": 604,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 2359,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "secondaryChargeModeA11",
+      "address": 633,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 4,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "secondaryChargeStartA11",
+      "address": 634,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 2359,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "secondaryChargeEndA11",
+      "address": 635,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 2359,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "maxDischargeCurrentA11",
+      "address": 642,
+      "scale": 1,
+      "unit": "A",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 500,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "equalizationEnabledA11",
+      "address": 651,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "equalizationMinutesA11",
+      "address": 653,
+      "scale": 1,
+      "unit": "min",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 900,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "equalizationTimeoutA11",
+      "address": 654,
+      "scale": 1,
+      "unit": "min",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 900,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "equalizationIntervalA11",
+      "address": 655,
+      "scale": 1,
+      "unit": "d",
+      "decimals": 0,
+      "rawMin": 1,
+      "rawMax": 90,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    },
+    {
+      "key": "lithiumAutoActivationA11",
+      "address": 858,
+      "scale": 1,
+      "unit": "",
+      "decimals": 0,
+      "rawMin": 0,
+      "rawMax": 1,
+      "risk": "protective",
+      "boundsDerived": false,
+      "unverified": false
+    }
+  ],
+  "constraints": [
+    {
+      "key": "floatBelowBulk",
+      "low": 638,
+      "high": 637,
+      "rule": "strictlyBelow"
+    },
+    {
+      "key": "bulkBelowOverVoltage",
+      "low": 637,
+      "high": 631,
+      "rule": "strictlyBelow"
+    },
+    {
+      "key": "bulkBelowEqualization",
+      "low": 637,
+      "high": 652,
+      "rule": "belowOrEqual"
+    },
+    {
+      "key": "equalizationBelowOverVoltage",
+      "low": 652,
+      "high": 631,
+      "rule": "strictlyBelow"
+    },
+    {
+      "key": "lowDcCutoffBelowBackToUtility",
+      "low": 650,
+      "high": 647,
+      "rule": "strictlyBelow"
+    }
+  ],
+  "syncBlocks": [
+    {
+      "address": 600,
+      "count": 10
+    },
+    {
+      "address": 630,
+      "count": 27
+    },
+    {
+      "address": 677,
+      "count": 2
+    }
+  ],
+  "optionalSyncBlocks": [
+    {
+      "address": 610,
+      "count": 2
+    },
+    {
+      "address": 679,
+      "count": 12
+    },
+    {
+      "address": 696,
+      "count": 6
+    },
+    {
+      "address": 709,
+      "count": 1
+    },
+    {
+      "address": 858,
+      "count": 1
+    }
+  ]
+}
