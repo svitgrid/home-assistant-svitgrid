@@ -2704,3 +2704,133 @@ async def test_a_ges_session_refuses_the_other_smg_commands():
     with pytest.raises(NotImplementedError):
         await _ges_executor(session).dispatch("set_grid_charge_current", {"currentA": 20})
     assert session.writes == []
+
+
+# ── real snapshots (P-72 follow-up, 2026-12-19) ───────────────────────────
+# The last settings read of each Anenji unit in production with a full voltage
+# set, anonymised (tests/fixtures/smg-real-snapshots.json, a copy of the
+# monorepo's packages/inverter_protocol/test/fixtures/smg-real-snapshots.json).
+# The invariant: a check never blocks a write because of a value the inverter
+# already holds in registers the write does not touch. The held value, or a
+# one- or ten-step change, may be refused for a rule on its own register only,
+# and only when the proposed words break it.
+
+import json  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from custom_components.svitgrid.eybond_at.smg_settings import (  # noqa: E402
+    constraint_rules_for_testing,
+    smg_settings_for,
+)
+
+_REAL = json.loads((Path(__file__).parent / "fixtures" / "smg-real-snapshots.json").read_text())[
+    "snapshots"
+]
+
+
+def _real_registers(snap: dict) -> tuple[list, dict[int, int]]:
+    """The catalogue and the unit's words: each catalogued setting the read
+    reported, the catalogue minimum for one it did not report (never a rule's
+    word), and 0 for the gaps, so every block reads whole."""
+    table = smg_settings_for(
+        protocol_number=snap["protocolNumber"], nominal_pack_voltage=snap["packVoltage"]
+    )
+    rules = constraint_rules_for_testing()
+    addresses = [s.address for s in table]
+    words = dict.fromkeys(range(min(addresses), max(addresses) + 1), 0)
+    words[184] = snap["protocolNumber"]
+    seen: set[int] = set()
+    for s in table:
+        if s.address in seen:
+            continue
+        seen.add(s.address)
+        held = snap["settings"].get(s.key)
+        if held is None:
+            assert not [r for r in rules if s.address in (r[1], r[2])], (
+                f"{snap['label']}: {s.key} is in a rule but was not read"
+            )
+            words[s.address] = s.raw_min
+        else:
+            words[s.address] = s.to_raw(held)
+    return table, words
+
+
+async def _real_apply(snap: dict, words: dict[int, int], key: str, value: float) -> dict:
+    ex = make_executor(
+        registers=dict(words),
+        protocol_number=snap["protocolNumber"],
+        pack_voltage=snap["packVoltage"],
+    )
+    return await ex.dispatch("set_inverter_setting", {"setting": key, "value": value})
+
+
+async def test_real_snapshots_are_never_blocked_by_rules_between_other_registers():
+    rules = constraint_rules_for_testing()
+    proceeds = 0
+    for snap in _REAL:
+        table, words = _real_registers(snap)
+        for s in table:
+            if s.key not in snap["settings"] or s.unit not in ("V", "A", "%"):
+                continue
+            held = words[s.address]
+            for step in (0, -1, 1, -10, 10):
+                raw = held + step
+                if not s.raw_min <= raw <= s.raw_max:
+                    continue
+                proposed = {**words, s.address: raw}
+
+                def broken(r, proposed=proposed):
+                    low, high = proposed.get(r[1]), proposed.get(r[2])
+                    if low is None or high is None:
+                        return False
+                    return low > high if r[3] == "belowOrEqual" else low >= high
+
+                def on(r, address=s.address):
+                    return address in (r[1], r[2])
+
+                own_broken = any(on(r) and broken(r) for r in rules)
+                result = await _real_apply(snap, words, s.key, s.to_display(raw))
+                message = result.get("message") or ""
+                what = (
+                    f"{snap['label']} {s.key} {s.to_display(raw)}{s.unit} "
+                    f"(holds {s.to_display(held)}): {message or 'ok'}"
+                )
+                named = (
+                    message.split("would break ", 1)[1].split(", ")
+                    if "would break " in message
+                    else []
+                )
+                for key in named:
+                    assert any(r[0] == key and on(r) and broken(r) for r in rules), what
+                if not own_broken:
+                    assert named == [], what
+                writable = (
+                    not s.read_only
+                    and s.key not in snap["unconfirmed"]
+                    and s.contains(raw)
+                    and s.accepts_manual_value(s.to_display(raw))
+                )
+                if writable and not own_broken:
+                    assert result["ok"] is True, what
+                    if step:
+                        proceeds += 1
+    assert proceeds > 40, "most of these writes go through"
+
+
+async def test_real_units_with_broken_pairs_still_take_their_soc_writes():
+    snaps = {s["label"]: s for s in _REAL}
+
+    async def send(label, key, value):
+        snap = snaps[label]
+        _, words = _real_registers(snap)
+        return await _real_apply(snap, words, key, value)
+
+    # real-2: bulk 55.2 V above equalization 54.0 V, and socBackToUtility 30 %
+    # above socBackToBattery 20 %. The add-on reads no protocol 4 voltages.
+    r2 = await send("real-2", "socBackToBattery", 35)
+    assert r2["ok"] is True, r2
+    refused = await send("real-2", "socBackToBattery", 21)
+    assert refused["message"] == "would break backToUtilityBelowBackToBattery"
+    # real-4: a 24 V protocol 11 unit, whose voltages the add-on writes.
+    r4 = await send("real-4", "floatChargeVoltage", 26.5)
+    assert r4["ok"] is True, r4
