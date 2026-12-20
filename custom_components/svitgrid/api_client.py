@@ -209,7 +209,10 @@ class SvitgridApiClient:
             return body
 
     async def poll_commands(
-        self, api_key: str, integration_version: str | None = None
+        self,
+        api_key: str,
+        integration_version: str | None = None,
+        lan_ip: str | None = None,
     ) -> dict[str, Any]:
         url = f"{self._base}/api/v3/executors/commands"
         # svitgrid D-1939: this build checks the signed envelope and refuses
@@ -219,6 +222,10 @@ class SvitgridApiClient:
         headers = {"x-api-key": api_key, "X-Envelope-Enforced": "1"}
         if integration_version:
             headers["x-integration-version"] = integration_version
+        # svitgrid D-3732: an OCPP charger's URL names this address; the API
+        # stores it as the host's `lanIp`, as it does for an edge board.
+        if lan_ip:
+            headers["X-Lan-Ip"] = lan_ip
         async with self._session.get(url, headers=headers) as resp:
             if resp.status == 410:
                 raise DeviceEvicted(await _err(resp))
@@ -314,6 +321,26 @@ class SvitgridApiClient:
                     f"island outage schedule failed: status={resp.status} body={await _err(resp)}"
                 )
             return await resp.json()
+
+    async def post_ocpp_relay(self, api_key: str, body: dict[str, Any]) -> int:
+        """POST a batch of OCPP relay events (svitgrid D-3732). Returns the
+        HTTP status: the host drops a batch on 400 and keeps it otherwise."""
+        url = f"{self._base}/api/v3/executors/ocpp-relay"
+        async with self._session.post(url, headers={"x-api-key": api_key}, json=body) as resp:
+            if resp.status >= 400:
+                _LOGGER.warning("ocpp relay: status=%s body=%s", resp.status, await _err(resp))
+            return resp.status
+
+    async def ack_charger_command(self, api_key: str, command_id: str, body: dict[str, Any]) -> int:
+        """POST a charger command's ack, `{status, error?, responseFrame?}`, to
+        the route the board uses. Returns the HTTP status."""
+        url = f"{self._base}/api/v3/executors/chargers/commands/{command_id}/ack"
+        async with self._session.post(url, headers={"x-api-key": api_key}, json=body) as resp:
+            if resp.status >= 400:
+                _LOGGER.warning(
+                    "charger ack %s: status=%s body=%s", command_id, resp.status, await _err(resp)
+                )
+            return resp.status
 
     async def ack_command(self, api_key: str, command_id: str, body: dict[str, Any]) -> None:
         url = f"{self._base}/api/v3/executors/commands/{command_id}/ack"

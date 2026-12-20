@@ -148,6 +148,15 @@ async def _setup(hass, entry):
                 hass.config_entries, "async_forward_entry_setups", AsyncMock(return_value=True)
             )
         )
+        # The real async_start_ocpp_host, with the listener class spied on, so
+        # a test proves whether setup builds an OCPP host at all (D-3732).
+        ocpp_host = MagicMock()
+        ocpp_host.start = AsyncMock()
+        ocpp_host.stop = AsyncMock()
+        mocks["ocpp_cls"] = stack.enter_context(
+            patch("custom_components.svitgrid.ocpp.setup.OcppHost", return_value=ocpp_host)
+        )
+        mocks["ocpp_host"] = ocpp_host
         mocks["api_client_cls"] = stack.enter_context(
             patch("custom_components.svitgrid.SvitgridApiClient", return_value=client)
         )
@@ -172,6 +181,43 @@ async def test_true_island_starts_no_cloud_loop(hass, enable_custom_integrations
     assert state["mqtt_wake_task"] is None
     assert state["sender_task"] is None
     assert state["true_island"] is True
+
+
+@pytest.mark.asyncio
+async def test_true_island_runs_no_ocpp_listener(hass, enable_custom_integrations):
+    """svitgrid D-3732: a true island runs no OCPP (owner, 2026-12-17). No
+    host is built, so nothing listens on port 8887."""
+    await _seed_keystore(hass)
+    entry = _cloud_entry(cloud_ingest=False)
+    ok, m = await _setup(hass, entry)
+
+    assert ok is True
+    m["ocpp_cls"].assert_not_called()
+    m["ocpp_host"].start.assert_not_called()
+    assert hass.data[DOMAIN][entry.entry_id]["ocpp_host"] is None
+
+
+@pytest.mark.asyncio
+async def test_cloud_station_starts_the_ocpp_listener(hass, enable_custom_integrations):
+    """A cloud station starts the host with the entry and hands it to the
+    command poller, which feeds it the poll's `ocppChargers` and commands."""
+    await _seed_keystore(hass)
+    entry = _cloud_entry(cloud_ingest=True)
+    ok, m = await _setup(hass, entry)
+
+    assert ok is True
+    m["ocpp_cls"].assert_called_once()
+    m["ocpp_host"].start.assert_awaited_once()
+    assert hass.data[DOMAIN][entry.entry_id]["ocpp_host"] is m["ocpp_host"]
+    kwargs = m["command"].call_args.kwargs
+    assert kwargs["ocpp_host"] is m["ocpp_host"]
+    assert kwargs["lan_ip"] is not None
+
+    from custom_components.svitgrid import async_unload_entry
+
+    with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=True)):
+        await async_unload_entry(hass, entry)
+    m["ocpp_host"].stop.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -73,6 +73,8 @@ from .key_policy import decide_key_add, key_command_auth
 from .keystore import KeystoreState, SvitgridKeystore
 from .log_upload import _UPLOAD_LOCK, run_upload, window_error
 from .mqtt_control import apply_cadence
+from .ocpp.command_check import ocpp_command_check
+from .ocpp.contract import COMMAND_TYPE as OCPP_COMMAND_TYPE
 from .signing import public_key_to_hex, sign_payload
 
 if TYPE_CHECKING:
@@ -176,6 +178,8 @@ async def process_command(
     entry: ConfigEntry | None = None,
     activity: Any | None = None,
     envelope_enforce: bool = False,
+    ocpp_host: Any | None = None,
+    device_id: str | None = None,
 ) -> None:
     """Process one polled command. Three dispatch arms:
       1. Internal trust commands (add_trusted_key, revoke_trusted_key) —
@@ -193,6 +197,25 @@ async def process_command(
         _LOGGER.warning("Skipping command with no commandId: %s", command)
         return
     cmd_type = command.get("command")
+
+    # === Arm 0: charger commands (svitgrid D-3732) ===
+    # The API sends a charger command in its own shape, `{commandId, type:
+    # "evse_*", chargerId}` with no `command`, and takes its ack on the
+    # charger route. It was skipped here as unsigned or acked on the wrong
+    # route, so it waited for its expiry. Every one is acked now.
+    charger_type = command.get("type")
+    if cmd_type is None and isinstance(charger_type, str) and charger_type.startswith("evse_"):
+        await _process_charger_command(
+            command=command,
+            charger_type=charger_type,
+            api_client=api_client,
+            api_key=api_key,
+            trusted_public_keys_hex=trusted_public_keys_hex,
+            executor_version=executor_version,
+            ocpp_host=ocpp_host,
+            device_id=device_id or "",
+        )
+        return
 
     # === Arm 1: Internal trust commands ===
     if cmd_type == ADD_TRUSTED_KEY_COMMAND:
@@ -1321,6 +1344,50 @@ async def process_command(
     )
 
 
+async def _process_charger_command(
+    *,
+    command: dict[str, Any],
+    charger_type: str,
+    api_client: SvitgridApiClient,
+    api_key: str,
+    trusted_public_keys_hex: dict[str, str],
+    executor_version: str,
+    ocpp_host: Any | None,
+    device_id: str,
+) -> None:
+    """An `evse_ocpp` command goes to the OCPP host after its signature
+    check (ocpp/command_check.py); the host acks it when the charger answers.
+    Any other charger command, and an OCPP one with no host running, is
+    acked as `unsupported`: this integration drives no other charger."""
+    cmd_id = str(command["commandId"])
+
+    async def _ack(body: dict[str, Any]) -> None:
+        try:
+            await api_client.ack_charger_command(
+                api_key, cmd_id, {**body, "executorVersion": executor_version}
+            )
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Charger command %s: ack failed", cmd_id)
+
+    if charger_type != OCPP_COMMAND_TYPE or ocpp_host is None:
+        _LOGGER.warning("Charger command %s (%s): unsupported here", cmd_id, charger_type)
+        await _ack({"status": "failed", "error": "unsupported"})
+        return
+    refusal, report, retry_later = ocpp_command_check(
+        command, trusted_public_keys_hex, device_id, int(time.time())
+    )
+    if retry_later:
+        # No clock yet: neither sent nor acked; the API delivers it again.
+        return
+    if refusal is not None:
+        _LOGGER.warning("Refusing OCPP command %s: %s (%s)", cmd_id, refusal, report)
+        await _ack(
+            {"status": "failed", "error": refusal, **({"envelopeCheck": report} if report else {})}
+        )
+        return
+    await ocpp_host.handle_command(command, report)
+
+
 async def _send_signed_ack(
     *,
     api_client: SvitgridApiClient,
@@ -1393,6 +1460,8 @@ async def run_loop(
     store: Any = None,  # store with async set_lifecycle; None acceptable
     entry: ConfigEntry | None = None,
     control: Any = None,  # MqttControlState; None acceptable
+    ocpp_host: Any = None,  # ocpp.host.OcppHost; None on a host without OCPP
+    lan_ip: Any = None,  # async () -> str | None, sent as X-Lan-Ip
 ) -> None:
     """Polling coroutine. Exits when hass.is_stopping becomes True.
 
@@ -1461,6 +1530,8 @@ async def run_loop(
             store=store,
             entry=entry,
             control=control,
+            ocpp_host=ocpp_host,
+            lan_ip=lan_ip,
         )
     finally:
         if _unsubscribe_trust is not None:
@@ -1484,6 +1555,8 @@ async def _run_loop_body(
     store: Any,
     entry: ConfigEntry | None,
     control: Any = None,
+    ocpp_host: Any = None,
+    lan_ip: Any = None,
 ) -> None:
     """`run_loop` after the trusted keys are seeded: resync, then poll."""
 
@@ -1631,10 +1704,26 @@ async def _run_loop_body(
                     trusted_key_ids=list(trusted_public_keys_hex.keys()),
                     trusted_public_keys_hex=dict(trusted_public_keys_hex),
                 )
-            resp = await api_client.poll_commands(
-                api_key=state.api_key, integration_version=integration_version
-            )
+            lan = None
+            if lan_ip is not None:
+                try:
+                    lan = await lan_ip()
+                except Exception:  # noqa: BLE001
+                    lan = None
+            if lan:
+                resp = await api_client.poll_commands(
+                    api_key=state.api_key, integration_version=integration_version, lan_ip=lan
+                )
+            else:
+                resp = await api_client.poll_commands(
+                    api_key=state.api_key, integration_version=integration_version
+                )
             next_interval_s = _next_poll_interval_s(resp, interval_s)
+            # svitgrid D-3732: a full poll carries the config, and with it the
+            # OCPP chargers this host serves; a missing key clears them.
+            config = resp.get("config") if isinstance(resp, dict) else None
+            if ocpp_host is not None and isinstance(config, dict):
+                await ocpp_host.apply_config(config.get("ocppChargers"))
             # The poll carries the server's cadence too: the fallback when a
             # config push was lost, and the only cadence channel an
             # MQTT-primary install hears from between HTTP acks.
@@ -1643,7 +1732,7 @@ async def _run_loop_body(
             for command in resp.get("commands", []):
                 if activity is not None:
                     activity.record_command(
-                        kind=str(command.get("command") or "unknown"),
+                        kind=str(command.get("command") or command.get("type") or "unknown"),
                         payload=command.get("payload") or {},
                         result=None,
                         success=True,
@@ -1680,6 +1769,8 @@ async def _run_loop_body(
                     entry=entry,
                     activity=activity,
                     envelope_enforce=resp.get("envelopeEnforce") is True,
+                    ocpp_host=ocpp_host,
+                    device_id=(entry_data or {}).get("edge_device_id"),
                 )
         except DeviceEvicted:
             # 410 Gone — owning household deleted. Authoritative eviction:
