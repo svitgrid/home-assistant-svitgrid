@@ -23,7 +23,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import suppress
+import sys
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -93,6 +94,69 @@ class RegisterLink(Protocol):
     ) -> list[int]: ...
 
     async def write_register(self, address: int, value: int, timeout_s: float = 5.0) -> None: ...
+
+
+RECONNECT_WAIT_S = 30.0
+
+
+class _WriteCount:
+    count = 0
+
+
+@contextmanager
+def _count_writes(session: Any):
+    """Counts the writes handed to `session` while the block runs.
+
+    Shadows the instance's write_register, so the session object stays the
+    same and every `session_for(...) is session` check still holds.
+    """
+    counter = _WriteCount()
+    original = session.write_register
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        counter.count += 1
+        return await original(*args, **kwargs)
+
+    session.write_register = counted
+    try:
+        yield counter
+    finally:
+        with suppress(AttributeError):
+            del session.write_register
+        if getattr(session, "write_register", None) is not original:
+            session.write_register = original
+
+
+def _same_unit(before: Any, after: Any) -> bool:
+    """The two sessions report the same protocol, device type and firmware."""
+    a = getattr(before, "identity", None)
+    b = getattr(after, "identity", None)
+    return (
+        a is not None
+        and b is not None
+        and (a.protocol_number, a.device_type, a.firmware)
+        == (b.protocol_number, b.device_type, b.firmware)
+    )
+
+
+def soc_back_order_refusal(
+    protocol: int, address: int, target: int, snapshot: dict[int, int]
+) -> str | None:
+    """svitgrid P-72: a Com A11 write of 647 or 648 the inverter refused
+    with exception 0x03, when the write would put back to grid (647) at or
+    above back to battery (648). Some units refuse that order and others
+    accept it, so nothing checks it before the write. None otherwise. The
+    S3 and the phone send the same text, with the token the app maps."""
+    if not 3 <= protocol <= 6 or address not in (647, 648):
+        return None
+    to_grid = target if address == 647 else snapshot.get(647)
+    to_battery = target if address == 648 else snapshot.get(648)
+    if to_grid is None or to_battery is None or to_grid < to_battery:
+        return None
+    return (
+        "writeRefusedOutOfRange:the inverter refused: back to grid must stay below back "
+        f"to battery on this unit (back to grid {to_grid} %, back to battery {to_battery} %)"
+    )
 
 
 @dataclass(frozen=True)
@@ -694,11 +758,26 @@ class SmgSettingsExecutor(BaseExecutor):
                 message=f"would break {', '.join(v.key for v in violations)}",
             )
 
-        return await write_register_verified(
+        write = await write_register_verified(
             self._link,
             address=setting.address,
             value=raw,
             timeout_s=self._timeout_s,
+        )
+        pair = (
+            soc_back_order_refusal(self.protocol_number, setting.address, raw, current)
+            if write.refusal == "out_of_range"
+            else None
+        )
+        if pair is None:
+            return write
+        return VerifiedWrite(
+            ok=False,
+            skipped=False,
+            written=write.written,
+            read_back=write.read_back,
+            message=pair,
+            refusal=write.refusal,
         )
 
     # ── BaseExecutor / dispatch contract ────────────────────────────────
@@ -898,9 +977,29 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         self._inverter_serial = inverter_serial
         self._nominal_pack_voltage = nominal_pack_voltage
         self._timeout_s = timeout_s
+        # svitgrid P-72: how long a command lost to a reconnect waits for the
+        # collector to dial in again. It drops a silent session after ~20 s.
+        self._reconnect_wait_s = RECONNECT_WAIT_S
 
     async def set_battery_charge(self, payload: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError("EybondSmgSettingsExecutor does not support set_battery_charge")
+
+    async def _session_after_loss(self, lost: RegisterLink) -> RegisterLink | None:
+        """The identified session that replaced `lost`, or None in time."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._reconnect_wait_s
+        while True:
+            session = self._hub.session_for(self._inverter_serial)
+            if session is not None and session is not lost and getattr(session, "identity", None):
+                return session
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return None
+            wait = getattr(self._hub, "wait_for_change", None)
+            if wait is not None:
+                await wait(min(remaining, 1.0))
+            else:
+                await asyncio.sleep(min(remaining, 0.05))
 
     def _add_session_identity(self, session: RegisterLink, body: dict) -> None:
         """Use the hub's handshake only when the fresh protocol still matches."""
@@ -1264,6 +1363,26 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             raise NoCollectorConnected(
                 f"no collector connected for serial {self._inverter_serial!r}"
             )
+        # svitgrid P-72: the collector can dial in again mid-command. Every
+        # transaction on the old session then fails. When nothing was
+        # written and the new session serves the same unit, run the command
+        # once more from the start, on the new session only. As on the S3.
+        with _count_writes(session) as writes:
+            try:
+                return await self._dispatch_on(session, command_name, payload)
+            except (TransactionFailed, TimeoutError):
+                if writes.count:
+                    raise
+                failure = sys.exc_info()
+        fresh = await self._session_after_loss(session)
+        if fresh is None or not _same_unit(session, fresh):
+            raise failure[1].with_traceback(failure[2])
+        _LOGGER.warning("SMG %s: the collector reconnected; repeating once", command_name)
+        return await self._dispatch_on(fresh, command_name, payload)
+
+    async def _dispatch_on(
+        self, session: RegisterLink, command_name: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
         if self._is_sumry_ges(session):
             return await self._dispatch_ges(session, command_name, payload)
         protocol_words = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)

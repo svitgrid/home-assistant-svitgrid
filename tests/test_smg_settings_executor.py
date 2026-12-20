@@ -590,6 +590,156 @@ def _collector_registers(**overrides: int) -> dict[int, int]:
     return {**bench_registers(), 184: smg_ii_protocol_number, **overrides}
 
 
+# ── svitgrid P-72: a collector reconnect, and the 647/648 refusal ─────────
+
+
+def _anj_session(**overrides: int) -> FakeLink:
+    session = FakeLink(
+        {184: 4, 637: 560, 652: 560, 638: 544, 631: 630, 647: 50, 648: 51, 650: 10, **overrides}
+    )
+    session.identity = DeviceIdentity(4, 0x8401, "unit", "test")
+    return session
+
+
+class _ClosingLink(FakeLink):
+    """A session the collector drops: every transaction fails once closed."""
+
+    closed = False
+
+    async def read_registers(self, address, count, timeout_s=5.0):
+        if self.closed:
+            raise TransactionFailed("collector disconnected")
+        return await super().read_registers(address, count, timeout_s)
+
+    async def write_register(self, address, value, timeout_s=5.0):
+        if self.closed:
+            raise TransactionFailed("collector disconnected")
+        return await super().write_register(address, value, timeout_s)
+
+
+class _ReconnectingHub(FakeHub):
+    """Hands out the next session after the first one closes."""
+
+    def __init__(self, first, after):
+        super().__init__({"unit": first})
+        self._after = after
+
+    def session_for(self, serial):
+        current = self.sessions.get(serial)
+        if getattr(current, "closed", False) and self._after is not None:
+            self.sessions[serial] = self._after
+        return super().session_for(serial)
+
+
+def _closing_anj(identity=None) -> _ClosingLink:
+    session = _ClosingLink(
+        {184: 4, 637: 560, 652: 560, 638: 544, 631: 630, 647: 50, 648: 51, 650: 10}
+    )
+    session.identity = identity or DeviceIdentity(4, 0x8401, "unit", "test")
+    return session
+
+
+async def _send_soc(ex, value=55):
+    return await ex.dispatch(
+        "set_inverter_setting",
+        {"inverterId": "inv", "setting": "socBackToUtility", "value": value},
+    )
+
+
+def _drop_on_read(session: _ClosingLink, nth: int = 2) -> None:
+    """The collector drops `session` at its nth read: after the identity."""
+    reads = 0
+    original = session.read_registers
+
+    async def read(address, count, timeout_s=5.0):
+        nonlocal reads
+        reads += 1
+        if reads == nth:
+            session.closed = True
+        return await original(address, count, timeout_s)
+
+    session.read_registers = read
+
+
+def _reconnecting(first, after) -> EybondSmgSettingsExecutor:
+    ex = EybondSmgSettingsExecutor(
+        hub=_ReconnectingHub(first, after), inverter_serial="unit", inverter_id="inv"
+    )
+    ex._reconnect_wait_s = 0.1
+    return ex
+
+
+async def test_a_command_lost_to_a_reconnect_runs_once_more_on_the_new_session():
+    # 2026-12-20, ANJ-11KW: the collector dialled in again mid-command and
+    # nothing was written. The command repeats once on the new session.
+    first, second = _closing_anj(), _closing_anj()
+    _drop_on_read(first)
+    result = await _send_soc(_reconnecting(first, second))
+    assert result["ok"] is True, result
+    assert first.writes == []
+    assert second.writes == [(647, 55)]
+
+
+async def test_a_second_loss_or_another_unit_is_refused():
+    first, second, third = _closing_anj(), _closing_anj(), _closing_anj()
+    _drop_on_read(first)
+    _drop_on_read(second)
+    hub_ex = _reconnecting(first, second)
+    hub_ex._hub._after = second
+    with pytest.raises(TransactionFailed):
+        await _send_soc(hub_ex)
+    assert second.writes == [] and third.writes == []
+
+    first = _closing_anj()
+    _drop_on_read(first)
+    other = _closing_anj(DeviceIdentity(4, 0x8402, "unit", "test"))
+    with pytest.raises(TransactionFailed):
+        await _send_soc(_reconnecting(first, other))
+    assert other.writes == []
+
+
+async def test_no_repeat_once_a_write_went_out():
+    first, second = _closing_anj(), _closing_anj()
+    original = first.write_register
+
+    async def write_then_drop(address, value, timeout_s=5.0):
+        await original(address, value, timeout_s)
+        first.closed = True
+        raise TransactionFailed("collector disconnected")
+
+    first.write_register = write_then_drop
+    with pytest.raises(TransactionFailed):
+        await _send_soc(_reconnecting(first, second))
+    assert second.writes == []
+
+
+async def test_a_refused_647_at_or_above_648_names_the_pair():
+    # 2026-12-20, ANJ-11KW: 647 = 50, 648 = 51, and 52 on 647 got exception
+    # 0x03. Another unit holds 30 / 20, so nothing checks the order before
+    # the write; the refusal names the pair when the write breaks it.
+    from tests.test_smg_write_refusals import RefusingLink
+
+    session = RefusingLink(
+        {184: 4, 637: 560, 652: 560, 638: 544, 631: 630, 647: 50, 648: 51, 650: 10},
+        code=3,
+        reason="out_of_range",
+    )
+    session.identity = DeviceIdentity(4, 0x8401, "unit", "test")
+    ex = EybondSmgSettingsExecutor(
+        hub=FakeHub({"unit": session}), inverter_serial="unit", inverter_id="inv"
+    )
+    result = await _send_soc(ex, 52)
+    assert result["ok"] is False
+    assert result["message"] == (
+        "writeRefusedOutOfRange:the inverter refused: back to grid must stay below back to "
+        "battery on this unit (back to grid 52 %, back to battery 51 %)"
+    )
+    assert result["refusal"] == "out_of_range"
+    # The order holds: the device's own text stays.
+    other = await _send_soc(ex, 45)
+    assert other["message"] == "refused"
+
+
 @pytest.mark.parametrize(
     ("identity", "expected"),
     [
