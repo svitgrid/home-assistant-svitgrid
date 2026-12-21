@@ -1,15 +1,15 @@
 {
   "domain": "svitgrid",
   "name": "Svitgrid",
+  "after_dependencies": [
+    "network"
+  ],
   "codeowners": [
     "@svitgrid"
   ],
   "config_flow": true,
   "dependencies": [
     "http"
-  ],
-  "after_dependencies": [
-    "network"
   ],
   "documentation": "https://github.com/svitgrid/home-assistant-svitgrid",
   "integration_type": "service",
