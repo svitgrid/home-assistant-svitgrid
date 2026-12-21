@@ -85,6 +85,7 @@ from .lifecycle import DEPROVISIONED, LifecycleState
 from .local_pairing import PAIRING_PHONE_KEY
 from .mqtt_control import MqttControlState
 from .mqtt_wake import run_loop as run_mqtt_wake_loop
+from .ocpp.setup import async_start_ocpp_host, lan_ip_source
 from .operations_journal import OperationsJournal
 from .outage_schedule import OutageSchedule, run_outage_schedule_loop
 from .panel import register_panel, remove_panel
@@ -1142,6 +1143,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     settings_snapshots: dict[str, dict] = {}
     command_task = None
     mqtt_wake_task = None
+    ocpp_host = None
     scheduler_task = None
     settings_sync_task = None
     charge_cap_task = None
@@ -1352,6 +1354,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     run_history_upload(uploader, should_stop=lambda: hass.is_stopping),
                     name="svitgrid_history_upload",
                 )
+        # The OCPP central system for chargers on the LAN (svitgrid D-3732).
+        # A cloud entry only: a true island runs no OCPP (owner, 2026-12-17).
+        if api_client is not None and api_key:
+            try:
+                ocpp_host = await async_start_ocpp_host(
+                    hass, entry.entry_id, api_client, api_key, integration_version
+                )
+            except Exception:  # noqa: BLE001 - OCPP never blocks setup
+                _LOGGER.exception("OCPP host did not start")
+                ocpp_host = None
         wake_event = asyncio.Event()
         command_task = hass.async_create_background_task(
             run_command_loop(
@@ -1376,6 +1388,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 integration_version=integration_version,
                 # The poll response carries the server's cadence and mode too.
                 control=control,
+                ocpp_host=ocpp_host,
+                lan_ip=lan_ip_source(hass) if ocpp_host is not None else None,
             ),
             name="svitgrid_command_poller",
         )
@@ -1630,6 +1644,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "eybond_hub": eybond_hub,
         "command_task": command_task,
         "mqtt_wake_task": mqtt_wake_task,
+        "ocpp_host": ocpp_host,
         "scheduler_task": scheduler_task,
         "settings_sync_task": settings_sync_task,
         "charge_cap_task": charge_cap_task,
@@ -1705,6 +1720,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         task = state.get(key)
         if task and not task.done():
             task.cancel()
+    ocpp_host = state.get("ocpp_host")
+    if ocpp_host is not None:
+        with contextlib.suppress(Exception):
+            await ocpp_host.stop()
     schedules = hass.data.get(DOMAIN, {}).get("outage_schedules")
     if isinstance(schedules, dict):
         schedules.pop(household_key(entry), None)

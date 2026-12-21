@@ -1,6 +1,9 @@
 {
   "domain": "svitgrid",
   "name": "Svitgrid",
+  "after_dependencies": [
+    "network"
+  ],
   "codeowners": [
     "@svitgrid"
   ],

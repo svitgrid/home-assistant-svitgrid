@@ -1,0 +1,982 @@
+{
+  "about": "D-3732 OCPP relay contract. Read by services/api/src/__tests__/ocpp-relay-contract.test.ts and devices/edge-connector-v2/test/test_ocpp_contract.c. Spec: docs/superpowers/specs/2026-12-20-ocpp-relay-contract-design.md",
+  "limits": {
+    "maxChargers": 4,
+    "idMax": 63,
+    "chargePointIdMax": 40,
+    "passwordMin": 16,
+    "passwordMax": 40,
+    "frameMax": 4096,
+    "eventsMax": 32,
+    "closeReasonMax": 123,
+    "uniqueIdMax": 36,
+    "commandTimeoutS": 30,
+    "port": 8887,
+    "pathPrefix": "/ocpp/"
+  },
+  "command": "evse_ocpp",
+  "allowedActions": [
+    "RemoteStartTransaction",
+    "RemoteStopTransaction",
+    "SetChargingProfile",
+    "ClearChargingProfile",
+    "ChangeConfiguration",
+    "GetConfiguration",
+    "TriggerMessage",
+    "ChangeAvailability"
+  ],
+  "refusedActions": [
+    "Reset",
+    "UpdateFirmware",
+    "UnlockConnector",
+    "SendLocalList",
+    "ClearCache",
+    "GetDiagnostics",
+    "DataTransfer",
+    "InstallCertificate",
+    "CancelReservation",
+    "ReserveNow",
+    "GetLocalListVersion",
+    "GetCompositeSchedule"
+  ],
+  "authNames": [
+    "ok",
+    "pending",
+    "unknown_id",
+    "missing_password",
+    "bad_password",
+    "wrong_address"
+  ],
+  "failedAckErrors": [
+    "bad_command",
+    "action_not_allowed",
+    "unknown_charger",
+    "not_confirmed",
+    "not_connected",
+    "send_failed",
+    "timeout"
+  ],
+  "configEntries": [
+    {
+      "name": "with a password",
+      "valid": true,
+      "entry": {
+        "id": "sd_9f2c41aa",
+        "chargePointId": "SG-7K3P",
+        "password": "h4Q9wZ2mLp7eK8sd",
+        "pinnedIp": null
+      }
+    },
+    {
+      "name": "pinned, no password",
+      "valid": true,
+      "entry": {
+        "id": "sd_2",
+        "chargePointId": "SG-PIN",
+        "password": null,
+        "pinnedIp": "192.168.1.248"
+      }
+    },
+    {
+      "name": "pending",
+      "valid": true,
+      "entry": {
+        "id": "sd_3",
+        "chargePointId": "SG-NEW1",
+        "password": null,
+        "pinnedIp": null
+      }
+    },
+    {
+      "name": "password of 40 printable characters",
+      "valid": true,
+      "entry": {
+        "id": "sd_4",
+        "chargePointId": "mac:aa:bb",
+        "password": "!#$%&()*+,-./0123456789:;<=>?@ABCDEFGHIJ",
+        "pinnedIp": null
+      }
+    },
+    {
+      "name": "a key from a newer API is ignored",
+      "valid": true,
+      "entry": {
+        "id": "sd_6",
+        "chargePointId": "SG-B",
+        "password": null,
+        "pinnedIp": null,
+        "model": "Pulsar Plus"
+      }
+    },
+    {
+      "name": "password of 15 characters",
+      "valid": false,
+      "entry": {
+        "id": "sd_5",
+        "chargePointId": "SG-A",
+        "password": "abcdefghijklmno",
+        "pinnedIp": null
+      }
+    },
+    {
+      "name": "password of 41 characters",
+      "valid": false,
+      "entry": {
+        "id": "sd_5",
+        "chargePointId": "SG-A",
+        "password": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pinnedIp": null
+      }
+    },
+    {
+      "name": "password with a space",
+      "valid": false,
+      "entry": {
+        "id": "sd_5",
+        "chargePointId": "SG-A",
+        "password": "abcdefgh ijklmnop",
+        "pinnedIp": null
+      }
+    },
+    {
+      "name": "charge point ID too long",
+      "valid": false,
+      "entry": {
+        "id": "sd_5",
+        "chargePointId": "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+        "password": null,
+        "pinnedIp": null
+      }
+    },
+    {
+      "name": "charge point ID with a slash",
+      "valid": false,
+      "entry": {
+        "id": "sd_5",
+        "chargePointId": "SG/A",
+        "password": null,
+        "pinnedIp": null
+      }
+    },
+    {
+      "name": "pinned address not IPv4",
+      "valid": false,
+      "entry": {
+        "id": "sd_5",
+        "chargePointId": "SG-A",
+        "password": null,
+        "pinnedIp": "192.168.1.256"
+      }
+    },
+    {
+      "name": "id empty",
+      "valid": false,
+      "entry": {
+        "id": "",
+        "chargePointId": "SG-A",
+        "password": null,
+        "pinnedIp": null
+      }
+    },
+    {
+      "name": "id of 64 characters",
+      "valid": false,
+      "entry": {
+        "id": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+        "chargePointId": "SG-A",
+        "password": null,
+        "pinnedIp": null
+      }
+    },
+    {
+      "name": "password missing",
+      "valid": false,
+      "entry": {
+        "id": "sd_5",
+        "chargePointId": "SG-A",
+        "pinnedIp": null
+      }
+    }
+  ],
+  "uploads": [
+    {
+      "name": "a session",
+      "valid": true,
+      "body": {
+        "events": [
+          {
+            "kind": "connect",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-7K3P",
+            "peerIp": "192.168.1.61",
+            "auth": "ok"
+          },
+          {
+            "kind": "frame",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-7K3P",
+            "dir": "in",
+            "frame": "[2,\"1\",\"BootNotification\",{\"chargePointVendor\":\"Wallbox\",\"chargePointModel\":\"Pulsar Plus\"}]"
+          },
+          {
+            "kind": "frame",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-7K3P",
+            "dir": "out",
+            "frame": "[3,\"1\",{\"status\":\"Accepted\",\"currentTime\":\"2026-12-20T10:00:00Z\",\"interval\":60}]"
+          },
+          {
+            "kind": "close",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-7K3P",
+            "code": 1006,
+            "by": "charger"
+          }
+        ]
+      }
+    },
+    {
+      "name": "refusals",
+      "valid": true,
+      "body": {
+        "events": [
+          {
+            "kind": "connect",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "CP-00142",
+            "peerIp": "192.168.1.70",
+            "auth": "unknown_id"
+          },
+          {
+            "kind": "close",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "CP-00142",
+            "code": 1008,
+            "reason": "unknown_id",
+            "by": "board"
+          },
+          {
+            "kind": "connect",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-7K3P",
+            "peerIp": "192.168.1.61",
+            "auth": "missing_password"
+          },
+          {
+            "kind": "connect",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-7K3P",
+            "peerIp": "192.168.1.61",
+            "auth": "bad_password"
+          },
+          {
+            "kind": "connect",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-PIN",
+            "peerIp": "192.168.1.99",
+            "auth": "wrong_address"
+          },
+          {
+            "kind": "connect",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-NEW1",
+            "peerIp": "192.168.1.62",
+            "auth": "pending"
+          },
+          {
+            "kind": "connect",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "mac:aa:bb",
+            "peerIp": "10.0.0.2",
+            "auth": "unknown_id"
+          }
+        ]
+      }
+    },
+    {
+      "name": "events lost",
+      "valid": true,
+      "body": {
+        "events": [
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 12
+          }
+        ]
+      }
+    },
+    {
+      "name": "a frame of 4096 characters",
+      "valid": true,
+      "body": {
+        "events": [
+          {
+            "kind": "frame",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-7K3P",
+            "dir": "in",
+            "frame": "[2,\"9\",\"DataTransfer\",{\"data\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}]"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a key from a newer board is kept out, not refused (R-2)",
+      "valid": true,
+      "fromNewerBoard": true,
+      "body": {
+        "events": [
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 3,
+            "reason": "queue_full"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no events",
+      "valid": false,
+      "body": {
+        "events": []
+      }
+    },
+    {
+      "name": "33 events",
+      "valid": false,
+      "body": {
+        "events": [
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          },
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "a frame of 4097 characters",
+      "valid": false,
+      "body": {
+        "events": [
+          {
+            "kind": "frame",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-7K3P",
+            "dir": "in",
+            "frame": "[2,\"9\",\"DataTransfer\",{\"data\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}]"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown auth name",
+      "valid": false,
+      "body": {
+        "events": [
+          {
+            "kind": "connect",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-7K3P",
+            "peerIp": "192.168.1.61",
+            "auth": "maybe"
+          }
+        ]
+      }
+    },
+    {
+      "name": "time without Z",
+      "valid": false,
+      "body": {
+        "events": [
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00+02:00",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "bad direction",
+      "valid": false,
+      "body": {
+        "events": [
+          {
+            "kind": "frame",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-7K3P",
+            "dir": "up",
+            "frame": "[]"
+          }
+        ]
+      }
+    },
+    {
+      "name": "close code out of range",
+      "valid": false,
+      "body": {
+        "events": [
+          {
+            "kind": "close",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-7K3P",
+            "code": 999,
+            "by": "board"
+          }
+        ]
+      }
+    },
+    {
+      "name": "close reason too long",
+      "valid": false,
+      "body": {
+        "events": [
+          {
+            "kind": "close",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-7K3P",
+            "code": 1008,
+            "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+            "by": "board"
+          }
+        ]
+      }
+    },
+    {
+      "name": "peer address not IPv4",
+      "valid": false,
+      "body": {
+        "events": [
+          {
+            "kind": "connect",
+            "at": "2026-12-20T10:00:00Z",
+            "chargePointId": "SG-7K3P",
+            "peerIp": "fe80::1",
+            "auth": "ok"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown kind",
+      "valid": false,
+      "body": {
+        "events": [
+          {
+            "kind": "reboot",
+            "at": "2026-12-20T10:00:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "dropped count zero",
+      "valid": false,
+      "body": {
+        "events": [
+          {
+            "kind": "dropped",
+            "at": "2026-12-20T10:00:00Z",
+            "count": 0
+          }
+        ]
+      }
+    }
+  ],
+  "commands": [
+    {
+      "name": "remote start",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "chargePointId": "SG-7K3P",
+          "action": "RemoteStartTransaction",
+          "payload": {
+            "connectorId": 1,
+            "idTag": "svitgrid"
+          }
+        }
+      },
+      "expect": "ok",
+      "signedPayloadCanonical": "{\"chargerId\":\"sd_9f2c41aa\",\"ocpp\":{\"action\":\"RemoteStartTransaction\",\"chargePointId\":\"SG-7K3P\",\"payload\":{\"connectorId\":1,\"idTag\":\"svitgrid\"}}}",
+      "signedPayloadSha256": "8ca556a1e860e9ec15fab54804eea737f2db75db9eacc6b8116274530542645d",
+      "uniqueId": "sg-1",
+      "frame": "[2,\"sg-1\",\"RemoteStartTransaction\",{\"connectorId\":1,\"idTag\":\"svitgrid\"}]"
+    },
+    {
+      "name": "remote stop",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "chargePointId": "SG-7K3P",
+          "action": "RemoteStopTransaction",
+          "payload": {
+            "transactionId": 1797700001
+          }
+        }
+      },
+      "expect": "ok",
+      "signedPayloadCanonical": "{\"chargerId\":\"sd_9f2c41aa\",\"ocpp\":{\"action\":\"RemoteStopTransaction\",\"chargePointId\":\"SG-7K3P\",\"payload\":{\"transactionId\":1797700001}}}",
+      "signedPayloadSha256": "5cbbac7a72908bcb20be9e0cac711f0739b70259f0e405a6dee08db85983d6b6",
+      "uniqueId": "sg-2",
+      "frame": "[2,\"sg-2\",\"RemoteStopTransaction\",{\"transactionId\":1797700001}]"
+    },
+    {
+      "name": "current limit with a decimal",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "chargePointId": "SG-7K3P",
+          "action": "SetChargingProfile",
+          "payload": {
+            "connectorId": 1,
+            "csChargingProfiles": {
+              "chargingProfileId": 1,
+              "stackLevel": 0,
+              "chargingProfilePurpose": "TxDefaultProfile",
+              "chargingProfileKind": "Absolute",
+              "chargingSchedule": {
+                "chargingRateUnit": "A",
+                "chargingSchedulePeriod": [
+                  {
+                    "startPeriod": 0,
+                    "limit": 6.5
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "expect": "ok",
+      "signedPayloadCanonical": "{\"chargerId\":\"sd_9f2c41aa\",\"ocpp\":{\"action\":\"SetChargingProfile\",\"chargePointId\":\"SG-7K3P\",\"payload\":{\"connectorId\":1,\"csChargingProfiles\":{\"chargingProfileId\":1,\"chargingProfileKind\":\"Absolute\",\"chargingProfilePurpose\":\"TxDefaultProfile\",\"chargingSchedule\":{\"chargingRateUnit\":\"A\",\"chargingSchedulePeriod\":[{\"limit\":6.5,\"startPeriod\":0}]},\"stackLevel\":0}}}}",
+      "signedPayloadSha256": "75e95b8d0460afa4ec577eacebddf8a7dfd250054e5da9e99463ea687262f664",
+      "uniqueId": "sg-3",
+      "frame": "[2,\"sg-3\",\"SetChargingProfile\",{\"connectorId\":1,\"csChargingProfiles\":{\"chargingProfileId\":1,\"stackLevel\":0,\"chargingProfilePurpose\":\"TxDefaultProfile\",\"chargingProfileKind\":\"Absolute\",\"chargingSchedule\":{\"chargingRateUnit\":\"A\",\"chargingSchedulePeriod\":[{\"startPeriod\":0,\"limit\":6.5}]}}}]"
+    },
+    {
+      "name": "set the password, keys arrive unsorted",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "payload": {
+            "value": "68345139577a6d4c",
+            "key": "AuthorizationKey"
+          },
+          "action": "ChangeConfiguration",
+          "chargePointId": "SG-PIN"
+        }
+      },
+      "expect": "ok",
+      "signedPayloadCanonical": "{\"chargerId\":\"sd_9f2c41aa\",\"ocpp\":{\"action\":\"ChangeConfiguration\",\"chargePointId\":\"SG-PIN\",\"payload\":{\"key\":\"AuthorizationKey\",\"value\":\"68345139577a6d4c\"}}}",
+      "signedPayloadSha256": "4ef449ccc6c4ea3000588762afe730c6bfbb1ac7f338833da6dce97da5665c29",
+      "uniqueId": "sg-4",
+      "frame": "[2,\"sg-4\",\"ChangeConfiguration\",{\"value\":\"68345139577a6d4c\",\"key\":\"AuthorizationKey\"}]"
+    },
+    {
+      "name": "trigger a status, with an intent and an envelope",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "chargePointId": "SG-7K3P",
+          "action": "TriggerMessage",
+          "payload": {
+            "requestedMessage": "StatusNotification"
+          }
+        },
+        "intent": "evse_start",
+        "signedEventData": {
+          "command": "evse_start"
+        },
+        "signature": "c2ln",
+        "signingKeyId": "k1"
+      },
+      "expect": "ok",
+      "signedPayloadCanonical": "{\"chargerId\":\"sd_9f2c41aa\",\"ocpp\":{\"action\":\"TriggerMessage\",\"chargePointId\":\"SG-7K3P\",\"payload\":{\"requestedMessage\":\"StatusNotification\"}}}",
+      "signedPayloadSha256": "99300e7461fa27fed48f5f6576560ac897b44689dee7588f640d47fa331c22ef",
+      "uniqueId": "sg-5",
+      "frame": "[2,\"sg-5\",\"TriggerMessage\",{\"requestedMessage\":\"StatusNotification\"}]"
+    },
+    {
+      "name": "a Ukrainian text in the payload",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "chargePointId": "SG-7K3P",
+          "action": "ChangeConfiguration",
+          "payload": {
+            "key": "Label",
+            "value": "Гараж"
+          }
+        }
+      },
+      "expect": "ok",
+      "signedPayloadCanonical": "{\"chargerId\":\"sd_9f2c41aa\",\"ocpp\":{\"action\":\"ChangeConfiguration\",\"chargePointId\":\"SG-7K3P\",\"payload\":{\"key\":\"Label\",\"value\":\"Гараж\"}}}",
+      "signedPayloadSha256": "3899381df06d578b3ff6ef8e42cf0f84a80cf9084d90bcaf9d476857e6862650",
+      "uniqueId": "sg-6",
+      "frame": "[2,\"sg-6\",\"ChangeConfiguration\",{\"key\":\"Label\",\"value\":\"Гараж\"}]"
+    },
+    {
+      "name": "a refused action",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "chargePointId": "SG-7K3P",
+          "action": "Reset",
+          "payload": {
+            "type": "Hard"
+          }
+        }
+      },
+      "expect": "action_not_allowed"
+    },
+    {
+      "name": "firmware update is refused",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "chargePointId": "SG-7K3P",
+          "action": "UpdateFirmware",
+          "payload": {
+            "location": "http://x",
+            "retrieveDate": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "expect": "action_not_allowed"
+    },
+    {
+      "name": "payload is not an object",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "chargePointId": "SG-7K3P",
+          "action": "TriggerMessage",
+          "payload": [
+            1
+          ]
+        }
+      },
+      "expect": "bad_command"
+    },
+    {
+      "name": "no ocpp object",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa"
+      },
+      "expect": "bad_command"
+    },
+    {
+      "name": "charge point ID too long",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "chargePointId": "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+          "action": "TriggerMessage",
+          "payload": {}
+        }
+      },
+      "expect": "bad_command"
+    },
+    {
+      "name": "charge point ID with a slash",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "chargePointId": "SG/7K3P",
+          "action": "TriggerMessage",
+          "payload": {}
+        }
+      },
+      "expect": "bad_command"
+    },
+    {
+      "name": "action missing",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "chargePointId": "SG-7K3P",
+          "payload": {}
+        }
+      },
+      "expect": "bad_command"
+    },
+    {
+      "name": "no chargerId",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "ocpp": {
+          "chargePointId": "SG-7K3P",
+          "action": "TriggerMessage",
+          "payload": {}
+        }
+      },
+      "expect": "bad_command"
+    },
+    {
+      "name": "call fits in characters but not in UTF-8 bytes",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "chargePointId": "SG-7K3P",
+          "action": "ChangeConfiguration",
+          "payload": {
+            "key": "Label",
+            "value": "ГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГГ"
+          }
+        }
+      },
+      "expect": "bad_command"
+    },
+    {
+      "name": "call too long for a frame",
+      "command": {
+        "commandId": "cmd_0001",
+        "type": "evse_ocpp",
+        "chargerId": "sd_9f2c41aa",
+        "ocpp": {
+          "chargePointId": "SG-7K3P",
+          "action": "ChangeConfiguration",
+          "payload": {
+            "key": "Label",
+            "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      },
+      "expect": "bad_command"
+    }
+  ],
+  "acks": [
+    {
+      "name": "charger accepted",
+      "valid": true,
+      "body": {
+        "status": "ok",
+        "responseFrame": "[3,\"sg-1\",{\"status\":\"Accepted\"}]"
+      }
+    },
+    {
+      "name": "charger answered an error",
+      "valid": true,
+      "body": {
+        "status": "ok",
+        "responseFrame": "[4,\"sg-1\",\"NotSupported\",\"\",{}]"
+      }
+    },
+    {
+      "name": "not connected",
+      "valid": true,
+      "body": {
+        "status": "failed",
+        "error": "not_connected"
+      }
+    },
+    {
+      "name": "response frame too long",
+      "valid": false,
+      "body": {
+        "status": "ok",
+        "responseFrame": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "name": "failed without error",
+      "valid": false,
+      "body": {
+        "status": "failed"
+      }
+    }
+  ]
+}
