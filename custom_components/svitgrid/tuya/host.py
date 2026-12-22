@@ -13,9 +13,12 @@ when the broadcast came from this socket's own device id, because the old
 address may now belong to another device. Then the key is fetched once more
 before the socket is reported.
 
-The socket list, the keys and the energy counters are kept in this
-integration's storage, so the sockets keep working on an island, with no
-cloud. A local key is never logged.
+The socket list with each socket's name, the keys and the energy counters
+are kept in this integration's storage, so the sockets keep working on an
+island, with no cloud. The host also keeps each socket's 5-minute readings
+(`history.py`) and today's energy, which the app reads over the LAN on an
+island (`tuya_lan.py`). A local key is never logged, and never leaves the
+host in a snapshot.
 """
 
 from __future__ import annotations
@@ -25,10 +28,12 @@ import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 from .errors import TuyaError, TuyaKeyRefusedError
+from .history import SocketHistory
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,6 +44,7 @@ KEY_REFUSED = "key_refused"
 SOCKET_TIMEOUT = "socket_timeout"
 
 _VERSIONS = ("3.3", "3.4", "3.5")
+_NAME_MAX = 100
 
 
 class TuyaCommandFailure(Exception):
@@ -163,6 +169,12 @@ class _Session:
     state: str = "connecting"
     key_refused_at: datetime | None = None
     metered: bool = False
+    name: str | None = None
+    entry_version: str | None = None
+    last_seen: datetime | None = None
+    power_at: datetime | None = None
+    # Whether the last read or switch reached the socket; None before any.
+    reached: bool | None = None
 
     def reading(self, at: datetime, *, reachable: bool) -> dict[str, Any]:
         self.metered = self.metered or self.dps.power_w is not None
@@ -198,6 +210,20 @@ class _Session:
                 await link.close()
 
 
+def _is_num(v: Any) -> bool:
+    return not isinstance(v, bool) and isinstance(v, int | float)
+
+
+def _zone(name: str | None) -> tzinfo:
+    """The station's time zone; UTC when it is unknown or invalid."""
+    if name:
+        try:
+            return ZoneInfo(name)
+        except Exception:  # noqa: BLE001
+            _LOGGER.warning("Unknown time zone %r; today's socket energy uses UTC", name)
+    return UTC
+
+
 def _version_label(link: TuyaLink | None) -> str | None:
     if link is None:
         return None
@@ -221,6 +247,8 @@ class TuyaHost:
         discover_wait: float = 8.0,
         key_retry_after: timedelta = timedelta(minutes=15),
         now: Callable[[], datetime] | None = None,
+        history_store: TuyaStore | None = None,
+        tz: str | None = None,
     ) -> None:
         self._store = store
         self._fetch_key = fetch_key
@@ -234,6 +262,11 @@ class TuyaHost:
         self._sessions: dict[str, _Session] = {}
         self._keys: dict[str, dict[str, Any]] = {}
         self._energy: dict[str, float] = {}
+        # The counter's value when the station's local day began, per socket.
+        self._day: dict[str, dict[str, Any]] = {}
+        self._history_store = history_store
+        self._history = SocketHistory()
+        self._tz: tzinfo = _zone(tz)
         self._loaded = False
         self._busy = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -254,6 +287,13 @@ class TuyaHost:
         data = await self._store.async_load() or {}
         self._keys = dict(data.get("keys") or {})
         self._energy = {k: float(v) for k, v in (data.get("energy") or {}).items()}
+        self._day = {
+            k: {"date": v["date"], "wh": float(v["wh"])}
+            for k, v in (data.get("day") or {}).items()
+            if isinstance(v, dict) and isinstance(v.get("date"), str) and _is_num(v.get("wh"))
+        }
+        if self._history_store is not None:
+            self._history.load(await self._history_store.async_load())
         await self._apply_entries(data.get("sockets") or [], save=False)
 
     async def apply_config(self, entries: Any) -> None:
@@ -276,20 +316,34 @@ class TuyaHost:
                 # socket, which accepts only a few connections.
                 await self._sessions.pop(sid).close_link()
                 self._keys.pop(sid, None)
+                self._day.pop(sid, None)
+        self._history.forget_except(set(wanted))
         for sid, e in wanted.items():
             ip = e.get("ip") if isinstance(e.get("ip"), str) else None
             s = self._sessions.get(sid)
             if s is None or s.tuya_device_id != e["tuyaDeviceId"]:
                 if s is not None:
                     await s.close_link()
-                self._sessions[sid] = _Session(
+                s = self._sessions[sid] = _Session(
                     smart_device_id=sid,
                     tuya_device_id=e["tuyaDeviceId"],
                     ip=ip,
                     energy=EnergyIntegrator(start_wh=self._energy.get(sid, 0.0)),
+                    name=None if s is None else s.name,
+                    # A socket that measured power before the restart.
+                    metered=sid in self._day,
                 )
             elif s.ip is None and ip:
                 s.ip = ip
+            # The display name, for the app on an island. An entry without
+            # one (an API that predates the field) keeps the name known.
+            name = e.get("name")
+            if isinstance(name, str) and name.strip():
+                s.name = name.strip()[:_NAME_MAX]
+            if s.name is not None:
+                wanted[sid] = {**e, "name": s.name}
+            version = e.get("protocolVersion")
+            s.entry_version = version if version in _VERSIONS else None
         self._entries = list(wanted.values())
         if save:
             await self._save()
@@ -300,8 +354,13 @@ class TuyaHost:
                 "sockets": getattr(self, "_entries", []),
                 "keys": self._keys,
                 "energy": {sid: s.energy.wh for sid, s in self._sessions.items()},
+                "day": dict(self._day),
             }
         )
+
+    async def _save_history(self) -> None:
+        if self._history_store is not None and self._history.take_dirty():
+            await self._history_store.async_save(self._history.to_json())
 
     def start(self) -> None:
         if self._task is None:
@@ -336,6 +395,7 @@ class TuyaHost:
                 await self._post(readings)
                 if readings:
                     await self._save()
+                await self._save_history()
             except Exception:  # noqa: BLE001
                 # A failed pass must not stop the loop. The next pass retries.
                 _LOGGER.debug("Tuya pass failed", exc_info=True)
@@ -360,6 +420,8 @@ class TuyaHost:
             await s.close_link()
             raise TuyaCommandFailure(SOCKET_TIMEOUT) from err
         s.dps = s.dps.merge(TuyaDps(on=on))
+        s.last_seen = self._now()
+        s.reached = True
         asyncio.get_running_loop().create_task(
             self._post_quietly([s.reading(self._now(), reachable=True)])
         )
@@ -370,9 +432,11 @@ class TuyaHost:
             link = await self._ensure_connected(s)
             if link is None:
                 s.energy.forget()
+                s.reached = False
                 return s.reading(self._now(), reachable=False)
             try:
                 self._apply(s, TuyaDps.parse(await link.status()))
+                s.reached = True
                 return s.reading(self._now(), reachable=True)
             except TuyaError:
                 # The connection broke: one more try at once, as step 1 of
@@ -380,13 +444,84 @@ class TuyaHost:
                 await s.close_link()
                 if attempt == 2:
                     s.energy.forget()
+                    s.reached = False
                     return s.reading(self._now(), reachable=False)
         return None
 
     def _apply(self, s: _Session, dps: TuyaDps) -> None:
+        now = self._now()
         s.dps = s.dps.merge(dps)
+        s.last_seen = now
         if dps.power_w is not None:
-            s.energy.add(dps.power_w, self._now())
+            s.metered = True
+            s.power_at = now
+            self._roll_day(s, now)
+            s.energy.add(dps.power_w, now)
+        self._history.add(
+            s.smart_device_id,
+            now,
+            power_w=dps.power_w,
+            voltage_v=dps.voltage_v,
+            current_a=dps.current_ma / 1000 if dps.current_ma is not None else None,
+        )
+
+    def _local_date(self, at: datetime) -> date:
+        return at.astimezone(self._tz).date()
+
+    def _roll_day(self, s: _Session, now: datetime) -> None:
+        """Starts today's energy from the counter's value at the first power
+        sample of each local day. The segment across midnight counts for the
+        new day."""
+        today = self._local_date(now).isoformat()
+        day = self._day.get(s.smart_device_id)
+        if day is None or day["date"] != today:
+            self._day[s.smart_device_id] = {"date": today, "wh": s.energy.wh}
+
+    def _today_kwh(self, s: _Session) -> float | None:
+        if not s.metered:
+            return None
+        day = self._day.get(s.smart_device_id)
+        if day is None or day["date"] != self._local_date(self._now()).isoformat():
+            return 0.0
+        return max(0.0, s.energy.wh - day["wh"]) / 1000
+
+    def snapshot(self, smart_device_id: str) -> dict[str, Any] | None:
+        """What the host knows of one socket, for the app on an island: never
+        its key. `reachable` is None until the host has tried it."""
+        s = self._sessions.get(smart_device_id)
+        if s is None:
+            return None
+        held = self._keys.get(smart_device_id) or {}
+        held_version = held.get("protocolVersion")
+        return {
+            "id": s.smart_device_id,
+            "name": s.name,
+            "tuyaDeviceId": s.tuya_device_id,
+            "ip": s.ip,
+            "protocolVersion": _version_label(s.link)
+            or (held_version if held_version in _VERSIONS else None)
+            or s.entry_version,
+            "reachable": s.reached,
+            "lastSeen": s.last_seen,
+            "on": s.dps.on,
+            "powerW": s.dps.power_w,
+            "voltageV": s.dps.voltage_v,
+            "currentA": s.dps.current_ma / 1000 if s.dps.current_ma is not None else None,
+            "powerAt": s.power_at,
+            "todayEnergyKwh": self._today_kwh(s),
+        }
+
+    def snapshots(self) -> list[dict[str, Any]]:
+        return [snap for sid in self._sessions if (snap := self.snapshot(sid)) is not None]
+
+    def readings(
+        self, smart_device_id: str, from_dt: datetime, to_dt: datetime
+    ) -> list[dict[str, Any]] | None:
+        """The socket's 5-minute averages that start in [from_dt, to_dt), or
+        None for a socket this host does not serve."""
+        if smart_device_id not in self._sessions:
+            return None
+        return self._history.points(smart_device_id, from_dt, to_dt)
 
     async def _ensure_connected(
         self, s: _Session, *, refuse_retry_wait: bool = False
