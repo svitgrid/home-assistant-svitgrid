@@ -180,6 +180,7 @@ async def process_command(
     envelope_enforce: bool = False,
     ocpp_host: Any | None = None,
     device_id: str | None = None,
+    tuya_host: Any | None = None,
 ) -> None:
     """Process one polled command. Three dispatch arms:
       1. Internal trust commands (add_trusted_key, revoke_trusted_key) —
@@ -1161,7 +1162,13 @@ async def process_command(
         return
 
     # === Arm 2: Dispatchable commands ===
-    if cmd_type in DISPATCHABLE_COMMANDS:
+    # svitgrid D-4127: a Tuya Wi-Fi socket's `set_state` names the socket by
+    # its Tuya id and takes the same envelope checks as the board runs before
+    # a Zigbee `set_state`; the Tuya host switches it on the LAN.
+    tuya_set_state = (
+        cmd_type == "set_state" and tuya_host is not None and bool(command.get("tuyaDeviceId"))
+    )
+    if cmd_type in DISPATCHABLE_COMMANDS or tuya_set_state:
         payload = command.get("payload") or {}
         inverter_id = payload.get("inverterId")
         # svitgrid D-1939: the signature covers `signedEventData` only, and
@@ -1247,6 +1254,18 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
                 envelope_check=envelope_report,
+            )
+            return
+        if tuya_set_state:
+            await _run_tuya_set_state(
+                command=command,
+                tuya_host=tuya_host,
+                api_client=api_client,
+                api_key=api_key,
+                our_private_key=our_private_key,
+                our_signing_key_id=our_signing_key_id,
+                executor_version=executor_version,
+                envelope_report=envelope_report,
             )
             return
         # None inverter_id (missing from payload) also falls through to the
@@ -1342,6 +1361,53 @@ async def process_command(
         our_signing_key_id=our_signing_key_id,
         executor_version=executor_version,
     )
+
+
+async def _run_tuya_set_state(
+    *,
+    command: dict[str, Any],
+    tuya_host: Any,
+    api_client: SvitgridApiClient,
+    api_key: str,
+    our_private_key: ec.EllipticCurvePrivateKey,
+    our_signing_key_id: str,
+    executor_version: str,
+    envelope_report: dict | None,
+) -> None:
+    """Switches a Tuya Wi-Fi socket (svitgrid D-4127) and acks the result,
+    with the reasons the phone acks: `unknown_socket`, `socket_not_found`,
+    `key_refused` or `socket_timeout`."""
+    from .tuya.host import TuyaCommandFailure
+
+    cmd_id = command["commandId"]
+    on = command.get("on")
+    if not isinstance(on, bool):
+        payload = command.get("payload")
+        on = isinstance(payload, dict) and payload.get("on") is True
+    ack = {
+        "api_client": api_client,
+        "api_key": api_key,
+        "command_id": cmd_id,
+        "our_private_key": our_private_key,
+        "our_signing_key_id": our_signing_key_id,
+        "executor_version": executor_version,
+        "envelope_check": envelope_report,
+    }
+    try:
+        result = await tuya_host.execute_set_state(
+            str(command.get("smartDeviceId") or ""), on, command.get("ip") or None
+        )
+    except TuyaCommandFailure as err:
+        _LOGGER.warning("Tuya set_state %s failed: %s", cmd_id, err.reason)
+        await _send_signed_ack(success=False, rejected=False, reason=err.reason, **ack)
+        return
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.exception("Tuya set_state %s failed", cmd_id)
+        await _send_signed_ack(
+            success=False, rejected=False, reason=f"executor_error: {err}", **ack
+        )
+        return
+    await _send_signed_ack(success=True, result=result, **ack)
 
 
 async def _process_charger_command(
@@ -1461,6 +1527,7 @@ async def run_loop(
     entry: ConfigEntry | None = None,
     control: Any = None,  # MqttControlState; None acceptable
     ocpp_host: Any = None,  # ocpp.host.OcppHost; None on a host without OCPP
+    tuya_host: Any = None,  # tuya.host.TuyaHost; None on a host without it
     lan_ip: Any = None,  # async () -> str | None, sent as X-Lan-Ip
 ) -> None:
     """Polling coroutine. Exits when hass.is_stopping becomes True.
@@ -1531,6 +1598,7 @@ async def run_loop(
             entry=entry,
             control=control,
             ocpp_host=ocpp_host,
+            tuya_host=tuya_host,
             lan_ip=lan_ip,
         )
     finally:
@@ -1556,6 +1624,7 @@ async def _run_loop_body(
     entry: ConfigEntry | None,
     control: Any = None,
     ocpp_host: Any = None,
+    tuya_host: Any = None,
     lan_ip: Any = None,
 ) -> None:
     """`run_loop` after the trusted keys are seeded: resync, then poll."""
@@ -1724,6 +1793,9 @@ async def _run_loop_body(
             config = resp.get("config") if isinstance(resp, dict) else None
             if ocpp_host is not None and isinstance(config, dict):
                 await ocpp_host.apply_config(config.get("ocppChargers"))
+            # svitgrid D-4127: and the Tuya Wi-Fi sockets this host controls.
+            if tuya_host is not None and isinstance(config, dict):
+                await tuya_host.apply_config(config.get("tuyaSockets"))
             # The poll carries the server's cadence too: the fallback when a
             # config push was lost, and the only cadence channel an
             # MQTT-primary install hears from between HTTP acks.
@@ -1770,6 +1842,7 @@ async def _run_loop_body(
                     activity=activity,
                     envelope_enforce=resp.get("envelopeEnforce") is True,
                     ocpp_host=ocpp_host,
+                    tuya_host=tuya_host,
                     device_id=(entry_data or {}).get("edge_device_id"),
                 )
         except DeviceEvicted:

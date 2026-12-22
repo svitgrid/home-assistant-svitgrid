@@ -107,6 +107,7 @@ from .telegram.liveness_source import (
 )
 from .telegram.runtime import TelegramRuntime, household_key
 from .telegram.views import async_ensure_telegram_views, telegram_state, unlink_device
+from .tuya.setup import async_start_tuya_host
 from .zigbee_devices import ZigbeeDeviceStore
 from .zigbee_lan import rule_socket_switcher
 
@@ -1144,6 +1145,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     command_task = None
     mqtt_wake_task = None
     ocpp_host = None
+    tuya_host = None
     scheduler_task = None
     settings_sync_task = None
     charge_cap_task = None
@@ -1364,6 +1366,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             except Exception:  # noqa: BLE001 - OCPP never blocks setup
                 _LOGGER.exception("OCPP host did not start")
                 ocpp_host = None
+            # The Tuya Wi-Fi sockets the API names this integration the
+            # controller of (svitgrid D-4127). It serves none until the poll
+            # config lists them.
+            try:
+                tuya_host = await async_start_tuya_host(hass, entry.entry_id, api_client, api_key)
+            except Exception:  # noqa: BLE001 - Tuya never blocks setup
+                _LOGGER.exception("Tuya host did not start")
+                tuya_host = None
         wake_event = asyncio.Event()
         command_task = hass.async_create_background_task(
             run_command_loop(
@@ -1389,6 +1399,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 # The poll response carries the server's cadence and mode too.
                 control=control,
                 ocpp_host=ocpp_host,
+                tuya_host=tuya_host,
                 lan_ip=lan_ip_source(hass) if ocpp_host is not None else None,
             ),
             name="svitgrid_command_poller",
@@ -1645,6 +1656,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "command_task": command_task,
         "mqtt_wake_task": mqtt_wake_task,
         "ocpp_host": ocpp_host,
+        "tuya_host": tuya_host,
         "scheduler_task": scheduler_task,
         "settings_sync_task": settings_sync_task,
         "charge_cap_task": charge_cap_task,
@@ -1724,6 +1736,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if ocpp_host is not None:
         with contextlib.suppress(Exception):
             await ocpp_host.stop()
+    tuya_host = state.get("tuya_host")
+    if tuya_host is not None:
+        with contextlib.suppress(Exception):
+            await tuya_host.stop()
     schedules = hass.data.get(DOMAIN, {}).get("outage_schedules")
     if isinstance(schedules, dict):
         schedules.pop(household_key(entry), None)
