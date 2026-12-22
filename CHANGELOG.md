@@ -12,6 +12,13 @@
   in Home Assistant's storage, so the sockets keep working without the cloud.
   A local key is never logged. The API turns this on only for this version and
   later.
+- **Tuya Wi-Fi sockets keep working on an island, and the app reads them over
+  the LAN.** Home Assistant keeps serving the sockets from its storage when the
+  cloud copy is off, and then sends the cloud nothing. It keeps each socket's
+  name, its 5-minute power, voltage and current for 8 days, and today's energy
+  from local midnight. The app reads them and switches a socket with its
+  signed command through four routes under `/api/svitgrid/tuya/` that need the
+  island key (svitgrid D-4127). No route returns a local key.
 
 ## 0.36.0 — 2026-12-10
 
