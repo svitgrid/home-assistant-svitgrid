@@ -83,6 +83,14 @@
     {
       "path": "/api/v3/executors/chargers/commands/{command_id}/ack",
       "method": "POST"
+    },
+    {
+      "path": "/api/v3/executors/smart-devices/readings",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v3/executors/smart-devices/{smart_device_id}/tuya-key",
+      "method": "GET"
     }
   ]
 }

@@ -342,6 +342,31 @@ class SvitgridApiClient:
                 )
             return resp.status
 
+    async def get_tuya_key(
+        self, api_key: str, smart_device_id: str
+    ) -> tuple[int, dict[str, Any] | None]:
+        """GET the local key of a Tuya Wi-Fi socket this integration controls
+        (svitgrid D-4127). Returns the HTTP status and, on 200, the body
+        `{tuyaDeviceId, localKey, protocolVersion}`. The caller keeps the key
+        and never logs it."""
+        url = f"{self._base}/api/v3/executors/smart-devices/{smart_device_id}/tuya-key"
+        async with self._session.get(url, headers={"x-api-key": api_key}) as resp:
+            if resp.status != 200:
+                _LOGGER.warning("tuya key %s: status=%s", smart_device_id, resp.status)
+                return resp.status, None
+            return resp.status, await resp.json()
+
+    async def post_tuya_readings(self, api_key: str, readings: list[dict[str, Any]]) -> int:
+        """POST readings of the Tuya Wi-Fi sockets this integration controls
+        (svitgrid D-4127). Returns the HTTP status."""
+        url = f"{self._base}/api/v3/executors/smart-devices/readings"
+        async with self._session.post(
+            url, headers={"x-api-key": api_key}, json={"readings": readings}
+        ) as resp:
+            if resp.status >= 400:
+                _LOGGER.warning("tuya readings: status=%s body=%s", resp.status, await _err(resp))
+            return resp.status
+
     async def ack_command(self, api_key: str, command_id: str, body: dict[str, Any]) -> None:
         url = f"{self._base}/api/v3/executors/commands/{command_id}/ack"
         async with self._session.post(url, headers={"x-api-key": api_key}, json=body) as resp:

@@ -842,3 +842,35 @@ async def test_import_history_returns_a_refusal_without_raising():
     client = SvitgridApiClient(session, api_base="https://api.example")
     status, body = await client.import_history("k", "hh-1", "inv-1", [])
     assert (status, body) == (402, {"code": "history_import_requires_plan"})
+
+
+async def test_get_tuya_key_reads_the_socket_key_with_the_device_key():
+    """svitgrid D-4127: the key of a Tuya Wi-Fi socket this integration controls."""
+    session, _ = _mock_session_with_response(
+        200, {"tuyaDeviceId": "bf1", "localKey": "k" * 16, "protocolVersion": "3.3"}
+    )
+    client = SvitgridApiClient(session, api_base="https://api.example")
+    status, body = await client.get_tuya_key("dev-key", "sock-1")
+    assert status == 200
+    assert body == {"tuyaDeviceId": "bf1", "localKey": "k" * 16, "protocolVersion": "3.3"}
+    url = session.get.call_args.args[0]
+    assert url == "https://api.example/api/v3/executors/smart-devices/sock-1/tuya-key"
+    assert session.get.call_args.kwargs["headers"] == {"x-api-key": "dev-key"}
+
+
+async def test_get_tuya_key_answers_a_refusal_without_a_body():
+    session, _ = _mock_session_with_response(403, {"code": "not_controller"})
+    client = SvitgridApiClient(session, api_base="https://api.example")
+    assert await client.get_tuya_key("dev-key", "sock-1") == (403, None)
+
+
+async def test_post_tuya_readings_posts_the_batch_and_returns_the_status():
+    session, _ = _mock_session_with_response(200, {"stored": 1, "ignored": 0})
+    client = SvitgridApiClient(session, api_base="https://api.example")
+    readings = [
+        {"smartDeviceId": "sock-1", "on": True, "at": "2026-12-22T12:00:00.000Z", "reachable": True}
+    ]
+    assert await client.post_tuya_readings("dev-key", readings) == 200
+    url = session.post.call_args.args[0]
+    assert url == "https://api.example/api/v3/executors/smart-devices/readings"
+    assert session.post.call_args.kwargs["json"] == {"readings": readings}

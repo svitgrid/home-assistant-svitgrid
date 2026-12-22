@@ -1579,6 +1579,35 @@ class EdgeChargerSinkView(_EdgeView):
         return self.json({})
 
 
+class EdgeTuyaReadingsSinkView(_EdgeView):
+    """A board that serves Tuya Wi-Fi sockets keeps doing so on an island, with
+    the keys it took from the cloud, and keeps posting their readings. The
+    island keeps no socket history: a 200 keeps the board off a 404 storm."""
+
+    url = "/api/v3/executors/smart-devices/readings"
+    name = "svitgrid:edge:tuya-readings"
+
+    async def post(self, request):
+        box = await self._box(request)
+        if isinstance(box, web.Response):
+            return box
+        return self.json({})
+
+
+class EdgeTuyaKeyView(_EdgeView):
+    """The island holds no Tuya local key. A board asks for one only after a
+    socket refused its stored key; a 404 leaves it on that stored key."""
+
+    url = "/api/v3/executors/smart-devices/{smart_device_id}/tuya-key"
+    name = "svitgrid:edge:tuya-key"
+
+    async def get(self, request, **_match):
+        box = await self._box(request)
+        if isinstance(box, web.Response):
+            return box
+        return self.json({"error": "key_unavailable"}, status_code=404)
+
+
 EDGE_VIEWS = (
     EdgeHealthView,
     EdgeMeView,
@@ -1599,4 +1628,6 @@ EDGE_VIEWS = (
     EdgeZigbeeStateUpdateView,
     EdgeZigbeeSinkView,
     EdgeChargerSinkView,
+    EdgeTuyaReadingsSinkView,
+    EdgeTuyaKeyView,
 )

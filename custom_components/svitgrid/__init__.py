@@ -107,6 +107,7 @@ from .telegram.liveness_source import (
 )
 from .telegram.runtime import TelegramRuntime, household_key
 from .telegram.views import async_ensure_telegram_views, telegram_state, unlink_device
+from .tuya.setup import async_start_tuya_host
 from .zigbee_devices import ZigbeeDeviceStore
 from .zigbee_lan import rule_socket_switcher
 
@@ -1144,6 +1145,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     command_task = None
     mqtt_wake_task = None
     ocpp_host = None
+    tuya_host = None
     scheduler_task = None
     settings_sync_task = None
     charge_cap_task = None
@@ -1310,6 +1312,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # (svitgrid D-2341) runs on that entry's own key, beside this one.
         await _start_removed_history_uploads(hass, store)
 
+    if loops_active and api_client is not None and api_key:
+        # The Tuya Wi-Fi sockets the API names this integration the
+        # controller of (svitgrid D-4127). It serves none until the poll
+        # config lists them, then keeps them in its store. A true island
+        # keeps serving the stored sockets for the app over the LAN
+        # (tuya_lan.py) and makes no cloud call: no readings, no key.
+        # A local-only entry has no account, so no socket names it.
+        try:
+            tuya_host = await async_start_tuya_host(
+                hass, entry.entry_id, api_client, api_key, cloud=not true_island
+            )
+        except Exception:  # noqa: BLE001 - Tuya never blocks setup
+            _LOGGER.exception("Tuya host did not start")
+            tuya_host = None
+
     if loops_active and not true_island:
         # The cloud loops. A true island starts none of them: a local-only
         # entry has no API key to poll with, and a cloud-paired island with the
@@ -1389,6 +1406,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 # The poll response carries the server's cadence and mode too.
                 control=control,
                 ocpp_host=ocpp_host,
+                tuya_host=tuya_host,
                 lan_ip=lan_ip_source(hass) if ocpp_host is not None else None,
             ),
             name="svitgrid_command_poller",
@@ -1645,6 +1663,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "command_task": command_task,
         "mqtt_wake_task": mqtt_wake_task,
         "ocpp_host": ocpp_host,
+        "tuya_host": tuya_host,
         "scheduler_task": scheduler_task,
         "settings_sync_task": settings_sync_task,
         "charge_cap_task": charge_cap_task,
@@ -1724,6 +1743,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if ocpp_host is not None:
         with contextlib.suppress(Exception):
             await ocpp_host.stop()
+    tuya_host = state.get("tuya_host")
+    if tuya_host is not None:
+        with contextlib.suppress(Exception):
+            await tuya_host.stop()
     schedules = hass.data.get(DOMAIN, {}).get("outage_schedules")
     if isinstance(schedules, dict):
         schedules.pop(household_key(entry), None)

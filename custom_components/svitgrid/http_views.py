@@ -84,6 +84,7 @@ from .settings_sync import (
 )
 from .signing import compute_key_id, public_key_from_hex, verify_payload
 from .telemetry_sensors import SvitgridTelemetryEntitiesView
+from .tuya_lan import TUYA_LAN_VIEWS
 from .zigbee_lan import ZIGBEE_LAN_VIEWS, rule_socket_switcher
 
 _LOGGER = logging.getLogger(__name__)
@@ -1724,6 +1725,8 @@ def register_views(hass: HomeAssistant, store) -> None:
         # The edge box's views answer 404 until a box is adopted.
         *(view_cls() for view_cls in EDGE_VIEWS),
         *(view_cls() for view_cls in ZIGBEE_LAN_VIEWS),
+        # The Tuya Wi-Fi sockets Home Assistant controls (svitgrid D-4127).
+        *(view_cls() for view_cls in TUYA_LAN_VIEWS),
         *(view_cls() for view_cls in BMS_LAN_VIEWS),
         *(view_cls() for view_cls in BOARD_LAN_VIEWS),
     ):
