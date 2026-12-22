@@ -1312,6 +1312,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # (svitgrid D-2341) runs on that entry's own key, beside this one.
         await _start_removed_history_uploads(hass, store)
 
+    if loops_active and api_client is not None and api_key:
+        # The Tuya Wi-Fi sockets the API names this integration the
+        # controller of (svitgrid D-4127). It serves none until the poll
+        # config lists them, then keeps them in its store. A true island
+        # keeps serving the stored sockets for the app over the LAN
+        # (tuya_lan.py) and makes no cloud call: no readings, no key.
+        # A local-only entry has no account, so no socket names it.
+        try:
+            tuya_host = await async_start_tuya_host(
+                hass, entry.entry_id, api_client, api_key, cloud=not true_island
+            )
+        except Exception:  # noqa: BLE001 - Tuya never blocks setup
+            _LOGGER.exception("Tuya host did not start")
+            tuya_host = None
+
     if loops_active and not true_island:
         # The cloud loops. A true island starts none of them: a local-only
         # entry has no API key to poll with, and a cloud-paired island with the
@@ -1366,14 +1381,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             except Exception:  # noqa: BLE001 - OCPP never blocks setup
                 _LOGGER.exception("OCPP host did not start")
                 ocpp_host = None
-            # The Tuya Wi-Fi sockets the API names this integration the
-            # controller of (svitgrid D-4127). It serves none until the poll
-            # config lists them.
-            try:
-                tuya_host = await async_start_tuya_host(hass, entry.entry_id, api_client, api_key)
-            except Exception:  # noqa: BLE001 - Tuya never blocks setup
-                _LOGGER.exception("Tuya host did not start")
-                tuya_host = None
         wake_event = asyncio.Event()
         command_task = hass.async_create_background_task(
             run_command_loop(

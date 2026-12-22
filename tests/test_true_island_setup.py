@@ -157,6 +157,15 @@ async def _setup(hass, entry):
             patch("custom_components.svitgrid.ocpp.setup.OcppHost", return_value=ocpp_host)
         )
         mocks["ocpp_host"] = ocpp_host
+        # The real async_start_tuya_host, with the host class spied on
+        # (svitgrid D-4127).
+        tuya_host = MagicMock()
+        tuya_host.load = AsyncMock()
+        tuya_host.stop = AsyncMock()
+        mocks["tuya_cls"] = stack.enter_context(
+            patch("custom_components.svitgrid.tuya.setup.TuyaHost", return_value=tuya_host)
+        )
+        mocks["tuya_host"] = tuya_host
         mocks["api_client_cls"] = stack.enter_context(
             patch("custom_components.svitgrid.SvitgridApiClient", return_value=client)
         )
@@ -218,6 +227,66 @@ async def test_cloud_station_starts_the_ocpp_listener(hass, enable_custom_integr
     with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=True)):
         await async_unload_entry(hass, entry)
     m["ocpp_host"].stop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_true_island_keeps_serving_tuya_sockets_with_no_cloud_call(
+    hass, enable_custom_integrations
+):
+    """svitgrid D-4127: on a true island the host serves the sockets from its
+    store, for the app over the LAN. Their readings stay local, and no key
+    is asked of the cloud (R-40, R-74)."""
+    await _seed_keystore(hass)
+    hass.config.time_zone = "Europe/Kyiv"
+    entry = _cloud_entry(cloud_ingest=False)
+    ok, m = await _setup(hass, entry)
+
+    assert ok is True
+    m["tuya_cls"].assert_called_once()
+    m["tuya_host"].start.assert_called_once()
+    assert hass.data[DOMAIN][entry.entry_id]["tuya_host"] is m["tuya_host"]
+    kwargs = m["tuya_cls"].call_args.kwargs
+    assert kwargs["tz"] == "Europe/Kyiv"
+    assert kwargs["history_store"] is not None
+    client = m["client"]
+    client.post_tuya_readings = AsyncMock()
+    client.get_tuya_key = AsyncMock(return_value=(200, {"localKey": "x"}))
+    await kwargs["post_readings"]([{"smartDeviceId": "sd1"}])
+    assert await kwargs["fetch_key"]("sd1") is None
+    client.post_tuya_readings.assert_not_called()
+    client.get_tuya_key.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cloud_station_tuya_host_posts_readings_and_fetches_keys(
+    hass, enable_custom_integrations
+):
+    await _seed_keystore(hass)
+    entry = _cloud_entry(cloud_ingest=True)
+    ok, m = await _setup(hass, entry)
+
+    assert ok is True
+    kwargs = m["tuya_cls"].call_args.kwargs
+    assert m["command"].call_args.kwargs["tuya_host"] is m["tuya_host"]
+    client = m["client"]
+    client.post_tuya_readings = AsyncMock(return_value=200)
+    client.get_tuya_key = AsyncMock(return_value=(200, {"localKey": "x"}))
+    await kwargs["post_readings"]([{"smartDeviceId": "sd1"}])
+    assert await kwargs["fetch_key"]("sd1") == {"localKey": "x"}
+    client.post_tuya_readings.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_local_only_entry_starts_no_tuya_host(hass, enable_custom_integrations):
+    """A guest's entry has no account, so the cloud never named it a
+    socket's controller."""
+    from tests.test_local_only_setup import _local_entry
+
+    entry, _, _ = _local_entry()
+    ok, m = await _setup(hass, entry)
+    assert ok is True
+    m["tuya_cls"].assert_not_called()
+    assert hass.data[DOMAIN][entry.entry_id]["tuya_host"] is None
 
 
 @pytest.mark.asyncio
