@@ -149,6 +149,8 @@ EDGE_VIEWS = [
     (edge_api.EdgeZigbeeSinkView, "post", {"device_id": "EC-1"}),
     (edge_api.EdgeChargerSinkView, "post", {}),
     (edge_api.EdgeChargerSinkView, "post", {"command_id": "cmd-1"}),
+    (edge_api.EdgeTuyaReadingsSinkView, "post", {}),
+    (edge_api.EdgeTuyaKeyView, "get", {"smart_device_id": "sd-1"}),
 ]
 
 
@@ -647,6 +649,36 @@ async def test_charger_sinks_answer_empty(view_cls, match_info):
     )
     assert resp.status == 200
     assert _json(resp) == {}
+
+
+@pytest.mark.asyncio
+async def test_tuya_readings_sink_answers_empty():
+    """A board that serves Tuya sockets keeps posting their readings on an
+    island. The island keeps no socket history, so a 200 keeps the board off a
+    404 storm and the readings are dropped."""
+    hass = _hass(_keystore(_box()))
+    resp = await _call(
+        edge_api.EdgeTuyaReadingsSinkView, "post", hass, api_key=BOX_KEY, body={"readings": []}
+    )
+    assert resp.status == 200
+    assert _json(resp) == {}
+
+
+@pytest.mark.asyncio
+async def test_tuya_key_is_not_served_on_an_island():
+    """The board keeps each socket's key from the cloud. The island holds no
+    key, so the board's refetch after a refusal answers 404 and the board
+    keeps trying its stored key."""
+    hass = _hass(_keystore(_box()))
+    resp = await _call(
+        edge_api.EdgeTuyaKeyView,
+        "get",
+        hass,
+        api_key=BOX_KEY,
+        match_info={"smart_device_id": "sd-1"},
+    )
+    assert resp.status == 404
+    assert _json(resp) == {"error": "key_unavailable"}
 
 
 def test_zigbee_sinks_cover_every_zigbee_path():
