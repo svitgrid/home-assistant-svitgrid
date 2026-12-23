@@ -36,7 +36,6 @@ from .island_lan import (
     _island_key_ok,
     _json_error,
     signed_write_freshness_error,
-    spend_error,
 )
 from .tuya.host import (
     KEY_REFUSED,
@@ -306,11 +305,7 @@ class TuyaDeviceCommandView(_TuyaView):
             return _json_error(400, "bad_request", detail="validUntil is too far ahead")
 
         if command_id is not None:
-            try:
-                kept = await signed_requests.async_answer(hass, f"tuya:{command_id}", now_ms=now_ms)
-            except signed_requests.StoreUnavailable:
-                _LOGGER.exception("A switch is refused: its command id cannot be looked up")
-                return _json_error(503, "replay_store_unavailable")
+            kept = await signed_requests.async_answer(hass, f"tuya:{command_id}", now_ms=now_ms)
             if kept is not None:
                 return web.json_response(kept)
 
@@ -322,18 +317,20 @@ class TuyaDeviceCommandView(_TuyaView):
             return _json_error(404, UNKNOWN_SOCKET)
         host = found[0]
         spent_id = f"signature:{signature}"
-        error = await spend_error(hass, spent_id, valid_until_ms)
-        if error is not None:
-            return error
+        taken = await signed_requests.async_spend(
+            hass, spent_id, until_ms=valid_until_ms, now_ms=now_ms
+        )
+        if taken != signed_requests.NEW:
+            return _json_error(403, "replayed")
         try:
             result = await host.execute_set_state(device_id, on)
         except TuyaCommandFailure as err:
             _LOGGER.warning("Tuya set_state over the LAN for %s failed: %s", device_id, err.reason)
-            await signed_requests.async_give_back(hass, spent_id, now_ms=now_ms)
+            await signed_requests.async_give_back(hass, spent_id)
             return _json_error(FAILURE_STATUS.get(err.reason, 502), err.reason)
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Tuya set_state over the LAN for %s failed", device_id)
-            await signed_requests.async_give_back(hass, spent_id, now_ms=now_ms)
+            await signed_requests.async_give_back(hass, spent_id)
             return _json_error(502, "executor_error")
 
         if command_id is not None:

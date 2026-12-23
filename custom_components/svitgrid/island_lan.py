@@ -292,22 +292,18 @@ async def _freshness_error(hass, signed: Mapping) -> web.Response | None:
     if isinstance(ts, bool) or not isinstance(ts, int | float):
         return _json_error(400, "bad_request", detail="ts must be epoch milliseconds")
     now_ms = _now_ms()
-    if abs(now_ms - ts) > MAX_CLOCK_SKEW_MS or signed_requests.stamped_before_loss(hass, ts):
+    if abs(now_ms - ts) > MAX_CLOCK_SKEW_MS:
         return _json_error(403, "stale_request")
-    return await spend_error(hass, f"nonce:{nonce}", int(ts) + MAX_CLOCK_SKEW_MS)
-
-
-async def spend_error(hass, request_id: str, until_ms: int) -> web.Response | None:
-    """Take a request that is good until `until_ms`. The error response when it
-    was taken before, or when that cannot be stored: then it must not run."""
-    try:
-        new = await signed_requests.async_spend(
-            hass, request_id, until_ms=until_ms, now_ms=_now_ms()
-        )
-    except signed_requests.StoreUnavailable:
-        _LOGGER.exception("A signed request is refused: it cannot be marked as used")
-        return _json_error(503, "replay_store_unavailable")
-    return None if new else _json_error(403, "replayed")
+    taken = await signed_requests.async_spend(
+        hass,
+        f"nonce:{nonce}",
+        until_ms=int(ts) + MAX_CLOCK_SKEW_MS,
+        now_ms=now_ms,
+        stamp_ms=ts,
+    )
+    if taken == signed_requests.LOST:
+        return _json_error(403, "stale_request")
+    return None if taken == signed_requests.NEW else _json_error(403, "replayed")
 
 
 async def signed_write_freshness_error(hass, signed: Mapping, route: str) -> web.Response | None:

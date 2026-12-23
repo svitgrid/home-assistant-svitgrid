@@ -1029,13 +1029,9 @@ class SvitgridCommandsView(HomeAssistantView):
                 if command_id in self._answers:
                     _, first, task = self._answers[command_id]
                 else:
-                    try:
-                        kept = await signed_requests.async_answer(
-                            hass, f"command:{command_id}", now_ms=island_lan._now_ms()
-                        )
-                    except signed_requests.StoreUnavailable:
-                        _LOGGER.exception("A command is refused: its id cannot be looked up")
-                        return self._json_error(503, "replay_store_unavailable")
+                    kept = await signed_requests.async_answer(
+                        hass, f"command:{command_id}", now_ms=island_lan._now_ms()
+                    )
                     if kept is not None:
                         # The id itself is not signed.
                         if kept["signed"] not in (None, list(signed)):

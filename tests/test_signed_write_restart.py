@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from custom_components.svitgrid import signed_requests
-from custom_components.svitgrid.const import DOMAIN
 from custom_components.svitgrid.http_views import SvitgridCommandsView, SvitgridEventsView
 from custom_components.svitgrid.island_lan import SvitgridIslandLeaveView
 from custom_components.svitgrid.tuya_lan import TuyaDeviceCommandView
@@ -25,9 +26,9 @@ NOW_MS = replay.NOW_MS
 MINUTE_MS = 60_000
 
 
-def forget(hass) -> None:
-    """What a restart forgets: the nonces were kept in `hass.data` once."""
-    hass.data[DOMAIN].pop("_island_lan_nonces", None)
+def forget() -> None:
+    """What a restart forgets."""
+    signed_requests._MEMORY.clear()
 
 
 @pytest.fixture
@@ -50,7 +51,7 @@ def commands(hass, clock):
             endpoint._install_executor(hass, endpoint.INVERTER_ID, executor)
 
         def restart(self):
-            forget(hass)
+            forget()
             self.view = SvitgridCommandsView()
 
         def body(self, **kwargs):
@@ -133,27 +134,106 @@ async def test_a_nonce_is_kept_for_as_long_as_its_time_stamp_is_good(commands, c
     assert await commands.post(ahead) == (403, {"error": "replayed"})
 
 
-async def test_nothing_is_written_when_the_nonce_cannot_be_stored(commands):
-    with patch.object(signed_requests, "_connect", side_effect=sqlite3.OperationalError("full")):
-        status, body = await commands.post(commands.body())
-    assert (status, body["error"]) == (503, "replay_store_unavailable")
-    commands.executor.dispatch.assert_not_awaited()
-    assert (await commands.post(commands.body()))[0] == 200
+@pytest.fixture
+def broken_file():
+    """The disk is full, or read-only. `mend()` ends that."""
+    error = sqlite3.OperationalError("database or disk is full")
+    patcher = patch.object(signed_requests, "_connect", side_effect=error)
+    with patch.object(signed_requests, "RETRY_S", 0):
+        yield SimpleNamespace(connect=patcher.start(), mend=patcher.stop)
+    patcher.stop()
 
 
-async def test_a_damaged_file_is_replaced_and_older_stamps_are_refused(hass, commands, clock):
+async def test_commands_run_from_memory_while_the_file_cannot_be_used(
+    commands, broken_file, caplog
+):
+    body = commands.body(command_id="c-1")
+    assert (await commands.post(body))[0] == 200
+    assert await commands.post(body) == (200, {"ok": True, "deduped": True})
+    assert await commands.post(body | {"commandId": "c-2"}) == (403, {"error": "replayed"})
+    assert (await commands.post(commands.body(nonce="n-2")))[0] == 200
+    assert (await commands.post(commands.body(fresh=False, command_id="old-app")))[0] == 200
+    assert commands.executor.dispatch.await_count == 3
+    told = [r for r in caplog.records if "signed_requests.db" in r.getMessage()]
+    assert [r.levelname for r in told] == ["WARNING"]
+
+
+async def test_what_ran_before_the_file_broke_stays_refused(commands, request):
+    body = commands.body()
+    assert (await commands.post(body))[0] == 200
+    request.getfixturevalue("broken_file")
+    assert await commands.post(body) == (403, {"error": "replayed"})
+
+
+async def test_the_memory_is_carried_into_the_file_when_it_works_again(commands, broken_file):
+    first = commands.body(command_id="c-1")
+    second = commands.body(nonce="n-2")
+    assert (await commands.post(first))[0] == 200
+    assert (await commands.post(second))[0] == 200
+    broken_file.mend()
+    assert (await commands.post(commands.body(nonce="n-3")))[0] == 200
+    commands.restart()
+    assert await commands.post(first) == (200, {"ok": True, "deduped": True})
+    assert await commands.post(second) == (403, {"error": "replayed"})
+    assert commands.executor.dispatch.await_count == 3
+
+
+async def test_a_file_that_fails_is_not_tried_for_every_request(commands, broken_file):
+    """A locked file holds each try for seconds."""
+    with patch.object(signed_requests, "RETRY_S", 60):
+        for i in range(3):
+            assert (await commands.post(commands.body(nonce=f"n-{i}", command_id=f"c-{i}")))[
+                0
+            ] == 200
+    assert broken_file.connect.call_count == 1
+
+
+async def _damage(hass):
+    path = Path(signed_requests.db_path(hass))
+    await hass.async_add_executor_job(path.write_bytes, b"not a database" * 100)
+
+
+async def test_a_damaged_file_is_replaced_and_loses_nothing_of_this_run(hass, commands):
+    body = commands.body()
+    assert (await commands.post(body))[0] == 200
+    await _damage(hass)
+    # The phone's clock is three minutes behind.
+    late = commands.body(nonce="n-2", ts=NOW_MS - 3 * MINUTE_MS)
+    assert (await commands.post(late))[0] == 200
+    commands.restart()
+    assert await commands.post(body) == (403, {"error": "replayed"})
+    assert commands.executor.dispatch.await_count == 2
+
+
+async def test_after_damage_a_stamp_from_before_this_run_is_refused(hass, commands, clock):
     body = commands.body()
     assert (await commands.post(body))[0] == 200
     commands.restart()
-    path = Path(signed_requests.db_path(hass))
-    await hass.async_add_executor_job(path.write_bytes, b"not a database" * 100)
-    clock.return_value = NOW_MS + 1000
-    # The request that finds the damage is refused, and so is every older one.
-    assert (await commands.post(body))[0] == 503
-    assert await commands.post(body) == (403, {"error": "stale_request"})
-    assert commands.executor.dispatch.await_count == 1
+    await _damage(hass)
     clock.return_value = NOW_MS + 2000
-    assert (await commands.post(commands.body(nonce="n-2", ts=NOW_MS + 2000)))[0] == 200
+    with patch.object(signed_requests, "_STARTED_MS", NOW_MS + 1000):
+        assert await commands.post(body) == (403, {"error": "stale_request"})
+        assert (await commands.post(commands.body(nonce="n-2", ts=NOW_MS + 2000)))[0] == 200
+
+
+async def test_a_start_that_is_later_than_now_refuses_nothing(hass, commands):
+    """This clock was a day ahead at the start, and was set right."""
+    await _damage(hass)
+    with patch.object(signed_requests, "_STARTED_MS", NOW_MS + 24 * 60 * MINUTE_MS):
+        assert (await commands.post(commands.body()))[0] == 200
+        assert (await commands.post(commands.body(nonce="n-2")))[0] == 200
+
+
+async def test_an_answer_is_deleted_when_it_is_no_longer_given(hass, commands, clock):
+    await commands.post(commands.body(command_id="c-1"))
+    clock.return_value = NOW_MS + 6 * MINUTE_MS
+    await commands.post(commands.body(nonce="n-2", ts=clock.return_value))
+
+    def rows():
+        with closing(sqlite3.connect(signed_requests.db_path(hass))) as conn:
+            return conn.execute("SELECT id FROM answers").fetchall()
+
+    assert await hass.async_add_executor_job(rows) == []
 
 
 async def test_an_event_write_is_refused_after_a_restart(hass, clock):
@@ -162,7 +242,7 @@ async def test_an_event_write_is_refused_after_a_restart(hass, clock):
     for status in (200, 403):
         resp = await SvitgridEventsView().post(replay._events_request(hass, body))
         assert resp.status == status
-        forget(hass)
+        forget()
     assert len(store.upsert_calls) == 1
 
 
@@ -175,7 +255,7 @@ async def test_a_management_request_is_refused_after_a_restart(hass, clock):
         for status in (200, 403):
             resp = await SvitgridIslandLeaveView().post(island._Req(hass, body))
             assert resp.status == status
-            forget(hass)
+            forget()
 
 
 async def test_a_socket_switch_is_refused_after_a_restart(hass, clock):
