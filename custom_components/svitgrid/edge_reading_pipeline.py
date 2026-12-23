@@ -166,6 +166,12 @@ def js_round(x: float) -> int:
     return math.floor(x + 0.5)
 
 
+def _js_max(*values: float) -> float:
+    """`Math.max`: NaN when any value is. Python's `max(0.0, nan)` is 0.0, which
+    turns a power nobody measured into a measured zero."""
+    return math.nan if any(math.isnan(v) for v in values) else max(values)
+
+
 def js_num(v: Any) -> str:
     """A number printed as a JavaScript template literal prints it."""
     if v is None:
@@ -184,7 +190,10 @@ def js_num(v: Any) -> str:
 
 
 def _f(m: dict, k: str) -> float:
-    """A field read as JavaScript reads `obj.field` in arithmetic."""
+    """A field read as JavaScript reads `obj.field` in arithmetic: absent is NaN,
+    null is 0."""
+    if k in m and m[k] is None:
+        return 0.0
     v = m.get(k)
     return float(v) if _is_num(v) else math.nan
 
@@ -882,8 +891,8 @@ def _sink_deficit_w(r: dict) -> float:
     bp = _f(r, "batteryPower")
     gp = _f(r, "gridPower")
     load = float(r["loadPower"]) if _is_num(r.get("loadPower")) else 0.0
-    sinks = load + max(0.0, bp) + max(0.0, -gp)
-    sources = _f(r, "pvPower") + max(0.0, -bp) + max(0.0, gp)
+    sinks = load + _js_max(0.0, bp) + _js_max(0.0, -gp)
+    sources = _f(r, "pvPower") + _js_max(0.0, -bp) + _js_max(0.0, gp)
     return sinks - sources
 
 
@@ -1105,10 +1114,14 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
     # when the sources supply it: a load nothing covers would fail the energy
     # balance below and cost the whole reading, a stripped one only the field.
     load_supplied = _is_num(data.get("loadPower")) and d("loadPower") <= 1.2 * (
-        max(0, sv("pvPower"))
-        + max(0, sv("gridPower"))
-        + (0 if abs(d("batteryPower")) > limits.max_battery_power_w else max(0, -d("batteryPower")))
-        + (max(0, d("generatorPower")) if _is_num(data.get("generatorPower")) else 0)
+        _js_max(0, sv("pvPower"))
+        + _js_max(0, sv("gridPower"))
+        + (
+            0
+            if abs(d("batteryPower")) > limits.max_battery_power_w
+            else _js_max(0, -d("batteryPower"))
+        )
+        + (_js_max(0, d("generatorPower")) if _is_num(data.get("generatorPower")) else 0)
     )
     load_proven = load_supplied and _phases_prove_power(
         model_id, d("loadPower"), data.get("phaseLoads"), limits.max_load_power_w
@@ -1356,9 +1369,9 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
             warnings.append(f"timestamp {data.get('timestamp')} is more than 24h old")
 
     # Energy balance.
-    battery_discharge = max(0.0, -sv("batteryPower"))
-    grid_export = max(0.0, -sv("gridPower"))
-    grid_import = max(0.0, sv("gridPower"))
+    battery_discharge = _js_max(0.0, -sv("batteryPower"))
+    grid_export = _js_max(0.0, -sv("gridPower"))
+    grid_import = _js_max(0.0, sv("gridPower"))
     # `sanitized.generatorPower || 0`.
     generator_power = sv("generatorPower") if _is_num(s.get("generatorPower")) else 0.0
     total_sources = sv("pvPower") + battery_discharge + grid_import + generator_power
@@ -1382,7 +1395,7 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
 
     if (impossible_export or impossible_load) and not sources_incomplete:
         if impossible_export:
-            battery_charge = max(0.0, sv("batteryPower"))
+            battery_charge = _js_max(0.0, sv("batteryPower"))
             inferred_pv = (
                 grid_export
                 + load_for_balance
@@ -1395,7 +1408,7 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
                 f"energyBalance: pvPower={js_num(s.get('pvPower'))}W but exporting "
                 f"{js_num(grid_export)}W with only {js_num(battery_discharge)}W battery "
                 f"discharge + {js_num(generator_power)}W generator — impossible physics "
-                f"(inferred pvPower ≈ {js_num(js_round(max(0, inferred_pv)))}W)"
+                f"(inferred pvPower ≈ {js_num(js_round(_js_max(0, inferred_pv)))}W)"
             )
         else:
             deficit = load_for_balance - total_sources
@@ -1408,9 +1421,9 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
             )
         zero_powers()
 
-    battery_charge = max(0.0, sv("batteryPower"))
+    battery_charge = _js_max(0.0, sv("batteryPower"))
     total_sources_for_charging = sv("pvPower") + grid_import + generator_power
-    charge_deficit_threshold = max(300.0, 0.6 * battery_charge)
+    charge_deficit_threshold = _js_max(300.0, 0.6 * battery_charge)
     impossible_charge = (
         battery_charge > 200
         and (battery_charge - total_sources_for_charging) > charge_deficit_threshold

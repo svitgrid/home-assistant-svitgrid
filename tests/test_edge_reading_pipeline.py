@@ -367,3 +367,82 @@ def test_a_closed_relay_after_the_carried_one_reads_the_grid_up():
     ).store_data
     assert up["gridPresent"] is True
     assert "gridRelayLastKnown" not in up
+
+
+# ── A power that was never sent (svitgrid D-3743) ────────────────────────
+#
+# `Math.max(0, undefined)` is NaN and every comparison with it is false, so the
+# cloud passes no verdict on a balance with an unknown side.
+
+_LINE_MODE = {
+    "timestamp": "2026-10-07T12:00:00.000Z",
+    "pvPower": 0,
+    "batteryPower": 0,
+    "batteryVoltage": 52.4,
+    "loadPower": 2000,
+    "gridVoltage": 231,
+    "gridFrequency": 50,
+}
+
+
+def _validated(data: dict, model_id="anern_evo_6200"):
+    ctx = pipeline.InverterContext(model_id=model_id, has_battery=True)
+    now_ms = int(_RECEIVED_AT.timestamp() * 1000)
+    return pipeline._validate_reading({**_LINE_MODE, **data}, ctx, None, now_ms)[:3]
+
+
+@pytest.mark.parametrize("model_id", ["anern_evo_6200", "edecoa_em_624a"])
+def test_a_load_on_an_unmeasured_grid_is_kept(model_id):
+    result = pipeline.process(
+        {"inverterId": "inv-1", **_LINE_MODE},
+        {"modelId": model_id, "hasBattery": True},
+        None,
+        now=_RECEIVED_AT,
+        default_source="edge-device",
+    )
+    assert result.rejected is None
+    assert result.warnings == []
+    assert result.store_data["loadPower"] == 2000
+    assert "gridPower" not in result.store_data
+
+
+@pytest.mark.parametrize(
+    ("data", "kept"),
+    [
+        ({"batteryPower": 3000, "loadPower": 0}, "batteryPower"),  # charge, grid unknown
+        ({"gridPower": -4500, "batteryPower": None}, None),  # null is 0: impossible
+    ],
+)
+def test_an_absent_power_gives_no_verdict_and_a_null_is_zero(data, kept):
+    _warnings, corrected, sanitized = _validated(data)
+    if kept:
+        assert corrected == []
+        assert sanitized[kept] == data[kept]
+    else:
+        assert corrected == ["energyBalance"]
+
+
+def test_an_export_with_an_absent_battery_power_is_kept():
+    data = {k: v for k, v in _LINE_MODE.items() if k != "batteryPower"} | {"gridPower": -4500}
+    ctx = pipeline.InverterContext(model_id="anern_evo_6200", has_battery=True)
+    now_ms = int(_RECEIVED_AT.timestamp() * 1000)
+    _warnings, corrected, sanitized = pipeline._validate_reading(data, ctx, None, now_ms)[:3]
+    assert corrected == []
+    assert sanitized["gridPower"] == -4500
+
+
+def test_an_absent_grid_power_supplies_no_load_over_the_limit():
+    """The load over the limit is stripped: nothing shows that the grid feeds it."""
+    data = {
+        "loadPower": 30000,
+        "phaseLoads": [10000, 10000, 10000],
+        "pvPower": 26000,
+    }
+    _warnings, corrected, sanitized = _validated(data, "deye_sg04lp3")
+    assert "loadPower" in corrected
+    assert "loadPower" not in sanitized
+
+
+def test_a_measured_grid_still_has_to_cover_the_load():
+    _warnings, corrected, _s = _validated({"gridPower": 0})
+    assert corrected == ["energyBalance"]
