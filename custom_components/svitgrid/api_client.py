@@ -567,6 +567,16 @@ class SvitgridApiClient:
             api_key, {**body, "inverterId": inverter_id, "modelId": model_id}
         )
 
+    async def sync_pi30_settings(
+        self, *, api_key: str, inverter_id: str, model_id: str, body: dict
+    ) -> bool:
+        """Send the settings of an Anern EVO behind its Wi-Fi stick (svitgrid
+        D-3743): ``{protocol: "pi30", qpiri, qflag?, qmod?, qmchgcr?, qmuchgcr?,
+        framing}``, each reply as its text alone."""
+        return await self._post_settings(
+            api_key, {**body, "inverterId": inverter_id, "modelId": model_id}
+        )
+
     async def _post_settings(self, api_key: str, body: dict) -> bool:
         url = f"{self._base}/api/v1/edge-devices/sync-settings"
         inverter_id = body["inverterId"]

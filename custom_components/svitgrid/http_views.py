@@ -740,7 +740,8 @@ class SvitgridCommandsView(HomeAssistantView):
     Auth: island key ONLY (no HA session bypass).
     Body: {command, payload, signingKeyId, signedEventData, signature, commandId?}.
     Replay protection: in-memory TTL dict keyed on commandId (5-min window),
-    then the signed `nonce` and `ts` (`signed_write_freshness_error`).
+    then the signed `nonce` and `ts` (`signed_write_freshness_error`). An
+    executor that `repeats_answer` has its first answer given again.
     Dispatch: executors aggregated from all config entries in hass.data[DOMAIN].
     """
 
@@ -751,6 +752,9 @@ class SvitgridCommandsView(HomeAssistantView):
     def __init__(self) -> None:
         # commandId → monotonic timestamp of first dispatch
         self._seen_commands: dict[str, float] = {}
+        # commandId → when it began, and its answer once there is one. Only for
+        # an executor that `repeats_answer`.
+        self._answers: dict[str, tuple[float, asyncio.Task]] = {}
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -776,11 +780,32 @@ class SvitgridCommandsView(HomeAssistantView):
         expired = [k for k, ts in self._seen_commands.items() if now - ts > _DEDUPE_TTL_S]
         for k in expired:
             del self._seen_commands[k]
+        for k in [k for k, (ts, _) in self._answers.items() if now - ts > _DEDUPE_TTL_S]:
+            del self._answers[k]
 
     @staticmethod
     def _json_error(status: int, error: str, **extra) -> web.Response:
         body = json.dumps({"error": error, **extra})
         return web.Response(status=status, text=body, content_type="application/json")
+
+    @staticmethod
+    async def _answer_of(executor, command: str, payload: dict, journal) -> tuple[int, dict]:
+        """Run a command and return the answer to give, as a status and a body."""
+        try:
+            result = await executor.dispatch(command, payload)
+        except NotImplementedError:
+            await journal("rejected", {"error": "unsupported"})
+            return 422, {"error": "unsupported"}
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.exception("The command %s failed", command)
+            await journal("failed", {"error": "executor_error", "detail": str(exc)})
+            return 502, {"error": "executor_error", "detail": str(exc)}
+        await journal("executed" if result.get("ok") else "failed", result)
+        return 200, {"ok": True, "result": result}
+
+    @staticmethod
+    def _answered(status: int, body: dict) -> web.Response:
+        return web.Response(status=status, text=json.dumps(body), content_type="application/json")
 
     def _bind_relayed_event(self, hass, event: dict, payload) -> dict | web.Response:
         """Bind the top-level payload to a board event the app signed.
@@ -967,6 +992,9 @@ class SvitgridCommandsView(HomeAssistantView):
         now = time.monotonic()
         if command_id is not None:
             self._prune_seen(now)
+            if command_id in self._answers:
+                status, answer = await asyncio.shield(self._answers[command_id][1])
+                return self._answered(status, answer | {"deduped": True})
             if command_id in self._seen_commands:
                 return self.json({"ok": True, "deduped": True})
         stale = signed_write_freshness_error(hass, signed_event_data, "POST /commands")
@@ -1012,6 +1040,18 @@ class SvitgridCommandsView(HomeAssistantView):
                 created_by=signing_key_id,
                 executed_at=now_iso(),
             )
+
+        if getattr(executor, "repeats_answer", None) is True:
+            # In a task of its own, and stored before it ends: the app can hang
+            # up on a slow write and ask again, and the setter must not leave
+            # twice.
+            task = hass.async_create_background_task(
+                self._answer_of(executor, signed_command, signed_payload, _journal),
+                name="svitgrid_command",
+            )
+            if command_id is not None:
+                self._answers[command_id] = (now, task)
+            return self._answered(*await asyncio.shield(task))
 
         try:
             if type(relays) is bool and relays:

@@ -99,7 +99,7 @@ from .island_auth import island_key_present_and_valid
 from .island_send import run_island_send
 from .keystore import EdgeBoxEntry, LastAdminKey
 from .log_upload import UPLOAD_LOCK
-from .settings_read_plan import ANENJI_MODELS
+from .settings_read_plan import ANENJI_MODELS, ANERN_MODELS
 from .settings_sync import edge_control_settings, find_edge_settings_snapshot
 from .signing import compute_key_id, public_key_from_hex
 from .solar_strings import solar_strings_store, valid_name, valid_strings
@@ -759,6 +759,7 @@ def _inverter_adverts(hass, boxes: list[EdgeBoxEntry]) -> dict[str, dict]:
                         (state.get("settings_snapshots") or {}).get(inverter_id),
                     ),
                     **_native_srne_writes(inverter),
+                    **_native_anern_writes(inverter),
                 }
     for box in boxes:
         for inverter_id in box.inverter_ids:
@@ -784,6 +785,12 @@ def _native_srne_writes(inverter: dict) -> dict:
     ):
         return {}
     return {"writableActions": [SRNE_SCHEDULE_ACTION], "modes": []}
+
+
+def _native_anern_writes(inverter: dict) -> dict:
+    """No rule and no calendar mode. Without this the app would offer its own."""
+    model_id = (inverter.get("harvest_config") or {}).get("model_id")
+    return {"writableActions": [], "modes": []} if model_id in ANERN_MODELS else {}
 
 
 async def _advertise_edge_srne_schedule(hass, box: EdgeBoxEntry, adverts: dict[str, dict]) -> None:

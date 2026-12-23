@@ -732,14 +732,25 @@ async def read_settings_snapshot(
     snapshot keeps its older shape and is read by ``sync_inverter_once``.
 
     An SMG II inverter is read through the EyBond collector that reports its
-    serial on ``eybond_hub``; every other kind over the harvest transport.
+    serial on ``eybond_hub``, an Anern through the executor that also writes to
+    it, and every other kind over the harvest transport.
     """
 
     def fail(reason: str) -> None:
         if errors_out is not None:
             errors_out.append(reason)
 
-    if plan.kind == "smg":
+    if plan.kind == "pi30":
+        read = getattr(_executor_of(hass, inverter_id), "read_snapshot", None)
+        if read is None:
+            fail("the EyBond hub is not running")
+            return None
+        try:
+            body = await read()
+        except Exception as exc:  # noqa: BLE001 — nothing partial is kept
+            fail(str(exc) or type(exc).__name__)
+            return None
+    elif plan.kind == "smg":
         if eybond_hub is None:
             fail("the EyBond hub is not running")
             return None
@@ -815,7 +826,29 @@ def _note_read_success(inverter_id: str, failing: set[str] | None) -> None:
         _LOGGER.info("settings_sync: settings of inverter %s read again", inverter_id)
 
 
-def _smg_still_bound(entry, api_key, inverter_id, model_id, serial) -> bool:
+def _executor_of(hass, inverter_id: str):
+    """What writes to the inverter: its reads take turns with the writes."""
+    for state in (getattr(hass, "data", {}).get(DOMAIN) or {}).values():
+        if isinstance(state, dict):
+            executor = (state.get("executors_by_inverter") or {}).get(inverter_id)
+            if executor is not None:
+                return executor
+    return None
+
+
+def note_pi30_read_back(
+    snapshots: dict[str, dict], inverter_id: str, command: str, reply: str
+) -> None:
+    """Put what a write read back into the settings that the app is served."""
+    snapshot = snapshots.get(inverter_id)
+    if snapshot is not None and snapshot.get("kind") == "pi30":
+        body = snapshot["body"] | {command.lower(): reply}
+        snapshots[inverter_id] = snapshot | {"body": body, "read_at": _utc_now_iso()}
+
+
+def _still_bound(
+    entry, api_key, inverter_id, model_id, route_id, key: str = "inverter_serial"
+) -> bool:
     """A collector sweep can span a cloud opt-out or an inverter replacement."""
     if not _cloud_ingest_enabled(entry) or entry.data.get("api_key") != api_key:
         return False
@@ -830,7 +863,7 @@ def _smg_still_bound(entry, api_key, inverter_id, model_id, serial) -> bool:
         _is_eybond(cfg)
         and cfg.get("model_id") == model_id
         and inv.get("model_id", model_id) == model_id
-        and cfg.get("inverter_serial") == serial
+        and cfg.get(key) == route_id
     )
 
 
@@ -856,8 +889,8 @@ async def sync_inverter_once(
 
     Read -> cache -> hash -> ``should_upload`` -> POST.
 
-    Deye, SRNE and native EyBond snapshots can upload with cloud ingest
-    enabled. An EyBond upload needs a live session matching the inverter
+    Deye, SRNE, Anern and native EyBond snapshots can upload with cloud ingest
+    enabled. An SMG II upload needs a live session matching the inverter
     serial and protocol. All other kinds stay local.
 
     ``snapshots`` maps ``inverter_id`` to the last successful read (for a
@@ -926,6 +959,25 @@ async def sync_inverter_once(
                 backoff_until,
                 cloud_ingest_enabled=cloud_ingest_enabled,
             )
+        if plan.kind == "pi30":
+            if not cloud_ingest_enabled or not api_key:
+                return False
+            pn = cfg["collector_pn"]
+            if entry is not None and not _still_bound(
+                entry, api_key, inverter_id, model_id, pn, "collector_pn"
+            ):
+                return False
+            return await _upload_body(
+                api_client.sync_pi30_settings,
+                api_key,
+                inverter_id,
+                model_id,
+                snapshot["body"],
+                cache,
+                now,
+                heartbeat_s,
+                backoff_until,
+            )
         if (
             session is None
             or not api_key
@@ -937,7 +989,7 @@ async def sync_inverter_once(
                 entry is not None
                 and (
                     _eybond_hub_of(hass, entry) is not eybond_hub
-                    or not _smg_still_bound(entry, api_key, inverter_id, model_id, serial)
+                    or not _still_bound(entry, api_key, inverter_id, model_id, serial)
                 )
             )
             or (backoff_until is not None and now < backoff_until.get(inverter_id, 0))
@@ -1055,11 +1107,28 @@ async def _upload_srne(
     """
     if not cloud_ingest_enabled or not api_key or not inverter_id:
         return False
+    return await _upload_body(
+        api_client.sync_srne_settings,
+        api_key,
+        inverter_id,
+        model_id,
+        body,
+        cache,
+        now,
+        heartbeat_s,
+        backoff_until,
+    )
+
+
+async def _upload_body(
+    post, api_key, inverter_id, model_id, body, cache, now, heartbeat_s, backoff_until
+) -> bool:
+    """POST a brand body when it changed or its heartbeat is due."""
     if backoff_until is not None and now < backoff_until.get(inverter_id, 0):
         return False
     digest = registers_hash(list(json.dumps([model_id, body], sort_keys=True).encode()))
     return await _upload_if_due(
-        api_client.sync_srne_settings,
+        post,
         api_key,
         inverter_id,
         model_id,

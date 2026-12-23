@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import os
 from datetime import UTC, datetime
@@ -55,6 +56,7 @@ from .edge_entities import EdgeEntitiesCoordinator
 from .entry_reload import consume_listener_reload_skip
 from .executors import create_executor
 from .executors.edge_box import EdgeBoxExecutor
+from .executors.pi30_stick_executor import Pi30StickExecutor
 from .executors.smg_settings_executor import EybondSmgSettingsExecutor
 from .executors.yaml_dispatcher import YamlDispatcher
 from .eybond_at.setup import is_eybond_harvest, start_eybond_hub
@@ -98,6 +100,7 @@ from .settings_sync import (
     edge_control_settings,
     edge_executor_settings,
     find_settings_snapshot,
+    note_pi30_read_back,
 )
 from .settings_sync import settings_sync_loop as run_settings_sync_loop
 from .telegram.liveness_source import (
@@ -1605,8 +1608,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # wrong, not merely unconfirmed, so writes to those six would be
             # refused as out-of-range rather than flagged unconfirmed).
             for inv in eybond_inverters:
-                if inv["harvest_config"].get("collector_pn"):
-                    continue  # a PI30 inverter has none of the SMG registers
+                if pn := inv["harvest_config"].get("collector_pn"):
+                    # A PI30 inverter has none of the SMG registers. Its
+                    # settings-sync reads go through this executor too.
+                    executors_by_inverter[inv["inverter_id"]] = Pi30StickExecutor(
+                        hub=eybond_hub,
+                        pn=pn,
+                        model_id=inv["harvest_config"].get("model_id") or "",
+                        on_read_back=functools.partial(
+                            note_pi30_read_back, settings_snapshots, inv["inverter_id"]
+                        ),
+                    )
+                    continue
                 executors_by_inverter[inv["inverter_id"]] = EybondSmgSettingsExecutor(
                     hub=eybond_hub,
                     inverter_id=inv["inverter_id"],

@@ -299,7 +299,11 @@ async def test_only_an_smg_inverter_gets_the_smg_settings(hass, enable_custom_in
     entry = _make_entry(None)
     base = {**entry.data["inverters"][0], "entity_map": {}}
     anenji = {"protocol": "eybond_at", "inverter_serial": "99432604107106"}
-    anern = {"protocol": "eybond_at", "collector_pn": "E50000200000000001"}
+    anern = {
+        "protocol": "eybond_at",
+        "collector_pn": "E50000200000000001",
+        "model_id": "anern_evo_6200",
+    }
     inverters = [
         {**base, "inverter_id": "ha-anenji", "harvest_config": anenji},
         {**base, "inverter_id": "ha-anern", "harvest_config": anern},
@@ -328,7 +332,24 @@ async def test_only_an_smg_inverter_gets_the_smg_settings(hass, enable_custom_in
         assert await async_setup_entry(hass, entry) is True
         await hass.async_block_till_done()
 
-    assert set(hass.data[DOMAIN][entry.entry_id]["executors_by_inverter"]) == {"ha-anenji"}
+    state = hass.data[DOMAIN][entry.entry_id]
+    executors = state["executors_by_inverter"]
+    assert {k: type(e).__name__ for k, e in executors.items()} == {
+        "ha-anenji": "EybondSmgSettingsExecutor",
+        "ha-anern": "Pi30StickExecutor",
+    }
+    # What a write read back is what the app is served next.
+    state["settings_snapshots"]["ha-anern"] = {
+        "inverter_id": "ha-anern",
+        "model_id": "anern_evo_6200",
+        "kind": "pi30",
+        "body": {"protocol": "pi30", "qpiri": "old", "qflag": "EaDb"},
+        "read_at": "2026-12-23T00:00:00Z",
+    }
+    executors["ha-anern"]._on_read_back("QFLAG", "EDab")
+    snapshot = state["settings_snapshots"]["ha-anern"]
+    assert snapshot["body"] == {"protocol": "pi30", "qpiri": "old", "qflag": "EDab"}
+    assert snapshot["read_at"] > "2026-12-23T00:00:00Z"
     keys = [(c.kwargs["inverter_serial"], c.kwargs["collector_pn"]) for c in harvest.call_args_list]
     assert keys == [("99432604107106", None), (None, "E50000200000000001")]
     # The one that was finished without its stick is asked about.

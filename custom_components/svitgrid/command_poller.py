@@ -1293,6 +1293,8 @@ async def process_command(
             return
 
         try:
+            if getattr(executor, "manual_only", None) is True:
+                raise NotImplementedError("written only from the home network")
             # P2A A5: generic dispatch instead of hardcoded
             # set_battery_charge. BaseExecutor.dispatch routes unknown
             # command names to NotImplementedError so SmgIiExecutor (which

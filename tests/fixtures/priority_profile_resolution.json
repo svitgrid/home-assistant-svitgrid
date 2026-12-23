@@ -23,5 +23,9 @@
   {"modelId": "must_pv18_3224", "transport": "modbus_tcp", "protocolId": "modbus_tcp", "expected": null},
   {"modelId": "anenji_ges_12kw", "transport": null, "protocolId": "eybond_at", "expected": null},
   {"modelId": "anenji_ges_12kw", "transport": null, "protocolId": null, "expected": null},
-  {"modelId": "anenji_ges_12kw", "transport": "eybond_at", "protocolId": "eybond_at", "expected": null}
+  {"modelId": "anenji_ges_12kw", "transport": "eybond_at", "protocolId": "eybond_at", "expected": null},
+  {"modelId": "anern_evo_4200", "transport": null, "protocolId": "eybond_at", "expected": null},
+  {"modelId": "anern_evo_6200", "transport": null, "protocolId": "eybond_at", "expected": null},
+  {"modelId": "anern_evo_6200", "transport": "eybond_at", "protocolId": "eybond_at", "expected": null},
+  {"modelId": "anern_evo_6200", "transport": null, "protocolId": null, "expected": null}
 ]
