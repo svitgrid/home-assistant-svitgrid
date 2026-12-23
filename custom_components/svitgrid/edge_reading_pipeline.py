@@ -12,7 +12,8 @@ stored value or refuses a reading, following the phone island's port
 1. `normalizeInboundReading`: alias keys onto canonical names.
 2. `InverterReadingSchema.safeParse`: refuse a malformed payload, coerce
    the fields the schema coerces, and drop unknown keys.
-3. Raw-stage derive hooks: the HA-Solarman battery-sign flip.
+3. Raw-stage derive hooks: the HA-Solarman battery-sign flip and the grid
+   sign of a P17 inverter.
 4. `applyBatterySignOverride`: the per-inverter `batterySignInverted`.
 5. `applyPowerScaleOverrides`: `powerScaleOverrides` merged over
    `MODEL_POWER_SCALE_DEFAULTS`.
@@ -444,6 +445,9 @@ LV_PACK_NOMINAL_V: dict[str, float] = {
     "anern_evo_4200": 24,
 }
 
+# Inclusive. A Deye battery with no sensor reports raw 0, which decodes to -100.
+TEMPERATURE_BOUNDS_C = {"inverterTemperature": (-40, 120), "batteryTemperature": (-40, 100)}
+
 _PV_STRING_NOISE_FLOOR_W = 50
 _GENERATOR_ENERGIZED_MIN_V = 80
 _GENERATOR_ENERGIZED_MAX_V = 300
@@ -646,6 +650,8 @@ _OPTIONAL_RULES = {
     "pi30AcCharging": _keep_if(_is_bool),
     "pi30FloatCharging": _keep_if(_is_bool),
     "pvChargePower": _keep_if(lambda v: _finite(v) and 0 <= v <= 100000),
+    "p17Mode": _keep_if(lambda v: _finite(v) and v == math.trunc(v) and 0 <= v <= 99),
+    "p17LineDirection": _keep_if(lambda v: _finite(v) and v in (0, 1, 2)),
     "sampleCount": lambda v: _int(v, 1, 60),
     "periodSec": lambda v: _int(v, 60, 600),
     "faultBits": _fault_bits,
@@ -700,6 +706,8 @@ def _hooks_for(ctx: InverterContext, stage: str) -> list[str]:
     wanted = set(ctx.derive_hooks or ())
     if protocol_id == _HA_SOLARMAN_PROTOCOL:
         wanted.add("ha-solarman-battery-sign")
+    if protocol_id == "p17":
+        wanted.add("p17-grid-sign")
     out = []
     if (
         stage == "raw"
@@ -707,6 +715,8 @@ def _hooks_for(ctx: InverterContext, stage: str) -> list[str]:
         and protocol_id == _HA_SOLARMAN_PROTOCOL
     ):
         out.append("ha-solarman-battery-sign")
+    if stage == "raw" and "p17-grid-sign" in wanted and protocol_id == "p17":
+        out.append("p17-grid-sign")
     if stage == "derived" and "pi30-grid-power" in wanted and protocol_id == "pi30":
         out.append("pi30-grid-power")
     return out
@@ -718,6 +728,50 @@ def _apply_hooks(r: dict, ctx: InverterContext, stage: str) -> None:
             _negate_battery(r)
         if hook == "pi30-grid-power":
             _pi30_grid_power(r)
+        if hook == "p17-grid-sign":
+            _p17_grid_sign(r)
+
+
+# How far the reported total may sit from a sum of the phases.
+_P17_TOTAL_TOLERANCE_W = 3
+
+
+def _p17_grid_sign(r: dict) -> None:
+    """`p17GridSign` in derive-hooks/p17-grid-sign.ts. A P17 inverter sends
+    phase R unsigned: its sign comes from the total, else from the line
+    direction, and then the total is the sum of the phases."""
+    phases = r.get("phaseGridPowers")
+    if not isinstance(phases, list) or len(phases) != 3 or not all(map(_finite, phases)):
+        return
+    raw_r, s, t = phases
+    mag = abs(raw_r)
+    total = r.get("gridPower")
+    signed = raw_r
+    recompute = False
+    if _finite(total) and abs(total - (-mag + s + t)) <= _P17_TOTAL_TOLERANCE_W:
+        signed = -mag
+    elif _finite(total) and abs(total - (mag + s + t)) <= _P17_TOTAL_TOLERANCE_W:
+        signed = mag
+    else:
+        recompute = True
+        if r.get("p17LineDirection") == 2:
+            signed = -mag
+        elif r.get("p17LineDirection") == 1:
+            signed = mag
+    fixed = [0 if signed == 0 else signed, s, t]
+    r["phaseGridPowers"] = fixed
+    if recompute:
+        r["gridPower"] = fixed[0] + s + t
+
+    # The inverter's own current fields are always 0.
+    volts = r.get("phaseVoltages")
+    volts = volts if isinstance(volts, list) else []
+    r["phaseGridCurrents"] = [
+        js_round(abs(p) / volts[i] * 100) / 100
+        if i < len(volts) and _finite(volts[i]) and volts[i] > 0
+        else 0
+        for i, p in enumerate(fixed)
+    ]
 
 
 def _pi30_grid_power(r: dict) -> None:
@@ -1216,6 +1270,19 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
         )
         s["gridVoltage"] = 0
         corrected.append("gridVoltage")
+
+    # Temperatures: stripped, never zeroed. 0 °C is a real reading, so a zeroed
+    # fault would look like a cold unit to a temperature rule.
+    for k, (lo, hi) in TEMPERATURE_BOUNDS_C.items():
+        value = data.get(k)
+        if value is None:
+            continue
+        if not _finite(value) or value < lo or value > hi:
+            warnings.append(
+                f"{k} {js_num(value)}°C outside {lo}..{hi}°C — decode fault, field stripped"
+            )
+            s.pop(k, None)
+            corrected.append(k)
 
     # `sanitized.gridPower !== 0` is true for an absent gridPower.
     if isinstance(s.get("phaseVoltages"), list) and s.get("gridPower", _ABSENT) != 0:

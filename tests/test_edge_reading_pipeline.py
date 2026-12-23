@@ -27,29 +27,11 @@ _CASES = [
     for line in (_FIXTURES / "island_pipeline_cases.jsonl").read_text().splitlines()
     if line.strip()
 ]
-# What the cloud's pipeline does and this one does not yet. Strict: a case
-# leaves this list with its port.
-_NOT_PORTED = {
-    "Deye raw-0 battery temperature sentinel and an over-range inverter temperature are stripped",
-    "p17 ISS-219 export frame with R unsigned is repaired",
-    "p17 import frame with a garbage total takes R from the line direction",
-    "p17 correct-sign export frame is unchanged",
-}
 
 
 def _replayed() -> list:
     """Every case but those of `keepSuspect`, an option of a phone station."""
-    return [
-        pytest.param(
-            case,
-            id=case["name"],
-            marks=[pytest.mark.xfail(strict=True, reason="not ported")]
-            if case["name"] in _NOT_PORTED
-            else [],
-        )
-        for case in _CASES
-        if not case.get("keepSuspect")
-    ]
+    return [pytest.param(case, id=case["name"]) for case in _CASES if not case.get("keepSuspect")]
 
 
 _READING_VALIDATOR_TS = (_FIXTURES / "reading-validator.ts").read_text()
@@ -159,6 +141,9 @@ def test_model_tables_match_reading_core():
     lv = {k: int(v) for k, v in re.findall(r"(\w+):\s*(\d+)", _ts_body("LV_PACK_NOMINAL_V"))}
     assert lv
     assert lv == pipeline.LV_PACK_NOMINAL_V
+
+    bounds = re.findall(r"(\w+): \{ min: (-?\d+), max: (\d+) \}", _ts_body("TEMPERATURE_BOUNDS_C"))
+    assert {k: (int(lo), int(hi)) for k, lo, hi in bounds} == pipeline.TEMPERATURE_BOUNDS_C
 
 
 def test_an_anern_keeps_the_datasheets_limits():

@@ -32,6 +32,11 @@
 - **A reading without a grid power is stored.** On an island, a PI30 inverter
   (Edecoa, Daxtromn, Anern) that ran its load from the grid was refused with
   "impossible deficit", because an unknown grid power counted as zero.
+- **A P17 inverter (Axioma) on an ED board shows the right grid direction on an
+  island.** It sends the power of phase R without a sign. The integration now
+  repairs it, as the Svitgrid cloud does (svitgrid D-4236).
+- **An impossible temperature is left out on an island**, as in the cloud: a
+  Deye battery without a sensor read -100 °C (svitgrid D-4236).
 - **An address typed for a Wi-Fi stick is one more place to look, not the only
   one.** A second stick, or the same one after the router gave it a new
   address, was never found again. The next pairing on a station stores the wide
