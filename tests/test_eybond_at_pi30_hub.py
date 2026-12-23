@@ -7,6 +7,7 @@ import asyncio
 
 import pytest
 
+from custom_components.svitgrid.eybond_at.modbus_rtu import crc16
 from custom_components.svitgrid.eybond_at.pi30_line import CollectorFraming
 from custom_components.svitgrid.eybond_at.session import (
     Pi30Garbled,
@@ -17,7 +18,7 @@ from custom_components.svitgrid.eybond_at.session import (
 )
 from custom_components.svitgrid.eybond_at.setup import EYBOND_PROTOCOL, hub_config_from
 
-from .eybond_bench import SERIAL, AnenjiStick, run_bench
+from .eybond_bench import SERIAL, AnenjiStick, Stick, run_bench
 from .eybond_pi30_stick import PN, Pi30Stick, pi30_reply
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")
@@ -212,6 +213,18 @@ class TestWhenPi30IsTried:
 
         assert tape(**BOTH) == tape(**ANENJI_ONLY)
 
+    @pytest.mark.parametrize("config", [BOTH, ANENJI_ONLY], ids=["both", "anenji only"])
+    @pytest.mark.parametrize("cut_to", [1, 2, 4])
+    def test_an_anenji_whose_first_answer_is_cut_stays_connected(self, cut_to, config):
+        anenji = AnenjiStick()
+        anenji.redials, anenji.cut_to = False, cut_to
+
+        async def run(bench):
+            await asyncio.sleep(15)
+            assert bench.closings == []
+
+        run_bench([anenji], run, **config)
+
     def test_the_start_of_a_greeting_and_no_more_is_closed(self):
         class Cut(Pi30Stick):
             def greet(self, connection):
@@ -219,7 +232,7 @@ class TestWhenPi30IsTried:
 
         async def run(bench):
             assert await bench.until(lambda: bench.closings) < 6
-            assert "neither Modbus nor PI30" in bench.closings[0]
+            assert "began a binary greeting" in bench.closings[0]
 
         run_bench([Cut()], run, **OURS)
 
@@ -278,6 +291,168 @@ class TestBesideAnAnenji:
         sticks = [Pi30Stick(pn, pn=pn, **kind) for pn in pns]
         run_bench(sticks, run, expected_collectors=count, expected_pns=pns)
         assert [s.dials for s in sticks] == [1] * count
+
+
+def announces(bench, since=0.0):
+    return [at for at, _ in bench.of("announce") if at >= since]
+
+
+def longest_gap(bench, since, until):
+    times = [since, *announces(bench, since), until]
+    return max(b - a for a, b in zip(times, times[1:], strict=False))
+
+
+class Fragment(Stick):
+    """Answers every read with `piece`, and AT text as an Anenji does."""
+
+    def __init__(self, name, address, piece):
+        super().__init__(name, address)
+        self.redials, self.piece = False, piece
+
+    def received(self, connection, data):
+        at = data.startswith(b"AT+")
+        connection.send(data[:-3] + b":\r\n" if at else self.piece)
+
+
+class TestAStrangerDoesNotSilenceTheAnnounce:
+    @pytest.mark.parametrize("piece", [b"\x01\x03", b"\x00"], ids=["0103", "00"])
+    def test_one_that_answers_in_fragments_and_stays(self, piece):
+        anern = Pi30Stick()
+
+        async def run(bench):
+            await bench.until(found(bench))
+            bench.sticks[1].dial()
+            await asyncio.sleep(60)
+            anern.powerless = True
+            anern.connection.hang_up()
+            await asyncio.sleep(1800)
+            # The usual gap for a stick that is long gone is 60 s.
+            assert longest_gap(bench, 61, bench.now) <= 66
+
+        run_bench([anern, Fragment("stranger", "10.0.0.7", piece)], run, **OURS)
+
+    @pytest.mark.parametrize("mute_redials", [False, True])
+    def test_one_that_refuses_and_one_that_is_mute(self, mute_redials):
+        class Refuses(AnenjiStick):
+            def received(self, connection, data):
+                if data.hex() == MODBUS_171 or data.startswith(b"AT+"):
+                    super().received(connection, data)
+                else:
+                    body = b"\x01\x83\x02"
+                    connection.send(body + crc16(body).to_bytes(2, "little"))
+
+        refuses = Refuses("refuses", "10.0.0.7")
+        refuses.redials = False
+        mute = AnenjiStick("mute", "10.0.0.6", silent=True)
+
+        async def run(bench):
+            for _ in range(90):
+                await asyncio.sleep(20)
+                if mute_redials:
+                    mute.dial()
+            assert longest_gap(bench, 0, bench.now) <= 40
+
+        run_bench([refuses, mute], run, **OURS)
+
+    def test_one_that_is_identified_again_and_again(self):
+        """Each identification renews the hold, and a mute one keeps it."""
+        flapping = AnenjiStick("flapping", "10.0.0.7", serial="99000000000001")
+        mute = AnenjiStick("mute", "10.0.0.6", silent=True)
+
+        async def run(bench):
+            async def flap():
+                while True:
+                    await asyncio.sleep(10)
+                    flapping.dial()
+
+            async def redial():
+                while True:
+                    await asyncio.sleep(25)
+                    mute.dial()
+
+            tasks = [asyncio.create_task(flap()), asyncio.create_task(redial())]
+            await asyncio.sleep(1800)
+            assert longest_gap(bench, 0, bench.now) <= 105
+            for task in tasks:
+                task.cancel()
+
+        run_bench([flapping, mute], run, **OURS)
+
+
+class TestTheHealthyOneIsSpared:
+    """Every announce makes each stick that hears it redial."""
+
+    async def _five_minutes(self, bench):
+        await asyncio.sleep(300)
+
+    def test_an_anenji_while_the_anern_was_never_seen(self):
+        anenji, anern = AnenjiStick(address="10.0.0.8"), Pi30Stick()
+        anern.powerless = True
+        run_bench([anenji, anern], self._five_minutes, **BOTH)
+        # Every 3 s for the first 30 s, then once a minute. It was 100.
+        assert anenji.dials <= 18
+
+    def test_the_anern_still_comes_within_a_minute(self):
+        anenji, anern = AnenjiStick(address="10.0.0.8"), Pi30Stick()
+        anern.powerless = True
+
+        async def run(bench):
+            await asyncio.sleep(200)
+            anern.powerless = False
+            assert await bench.until(found(bench)) < 265
+
+        run_bench([anenji, anern], run, **BOTH)
+
+    def test_hosts_named_one_by_one_are_called_without_the_healthy_one(self):
+        anenji, anern = AnenjiStick(address="10.0.0.8"), Pi30Stick()
+        anern.powerless = True
+
+        async def run(bench):
+            await asyncio.sleep(100)
+            before = anenji.dials
+            await bench.until(lambda: anenji.dials > before)
+            await asyncio.sleep(2)
+            anern.powerless = False
+            at = bench.now
+            assert await bench.until(found(bench)) - at < 20
+            assert anenji.dials == before + 1
+
+        run_bench([anenji, anern], run, **BOTH, announce_target="10.0.0.8,10.0.0.9")
+
+    def test_behind_a_router_nobody_can_be_left_out(self):
+        """The healthy one dials from the gateway, so its host is not known."""
+        anenji, anern = AnenjiStick(address="172.17.0.1"), Pi30Stick()
+        anenji.lan, anern.powerless = "10.0.0.8", True
+        nat = {"announce_target": "10.0.0.8,10.0.0.9", "advertised_ip": "10.0.0.2"}
+        run_bench([anenji, anern], self._five_minutes, **BOTH, **nat)
+        assert anenji.dials <= 18
+
+    def test_a_silent_anern_while_the_anenji_was_never_seen(self):
+        anenji, anern = AnenjiStick(address="10.0.0.8"), Pi30Stick(greets=False)
+        anenji.powerless = True
+        run_bench([anenji, anern], self._five_minutes, **BOTH)
+        assert anern.dials <= 7
+
+    def test_a_pairing_flow_is_not_slowed(self):
+        anenji, anern = AnenjiStick(address="10.0.0.8"), Pi30Stick()
+        anern.powerless = True
+
+        async def run(bench):
+            await asyncio.sleep(120)
+            with bench.hub.pairing_pi30():
+                since = bench.now
+                await asyncio.sleep(30)
+                assert len(announces(bench, since)) >= 7
+
+        run_bench([anenji, anern], run, **BOTH)
+
+    def test_anenji_only_keeps_its_pace(self):
+        """Filed on its own. This station is not touched here."""
+        here, away = AnenjiStick(), AnenjiStick("away", "10.0.0.8", serial="99000000000001")
+        away.powerless = True
+        config = {"expected_collectors": 2, "expected_serials": (SERIAL, away.serial)}
+        run_bench([here, away], self._five_minutes, **config)
+        assert here.dials > 60
 
 
 class TestCommands:

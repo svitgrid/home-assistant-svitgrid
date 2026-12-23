@@ -186,6 +186,8 @@ class CollectorSession:
         # It answered nothing, and stayed open for the hub to try PI30.
         self.kept_after_silence = False
         self.spoke_modbus = False
+        # It began a binary greeting, and the rest never came.
+        self.cut_greeting = False
         self.spoke_at = False
         self._may_be_pi30 = may_be_pi30
         self._waiter: _Waiter | None = None
@@ -518,6 +520,10 @@ class CollectorSession:
             # Half an answer and then nothing. The bytes go; if the rest comes
             # after all it does not frame, and that closes the connection.
             self._diag(f"gave up on an answer cut after {len(self._buf)} bytes")
+            # A cut Modbus answer begins with the slave id, and is no greeting.
+            self.cut_greeting = (
+                self._buf[0] != self.slave_id and self._heartbeat_verdict() is Heartbeat.NEED_MORE
+            )
             self._buf = b""
             self._quiet_until_ms = now + QUIET_MS
             await self._apply(self._scheduler.abandon_ours("the answer was cut short", now))

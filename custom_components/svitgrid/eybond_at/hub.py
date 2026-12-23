@@ -121,6 +121,11 @@ class HubConfig:
     # heartbeat and 3 s for `QMN`; another one behind its address takes up to
     # 6 s of the line. Called sooner, it redials before it is ever asked.
     pi30_hold_s: float = 33.0
+    # On a station with a PI30 stick, some of ours are here and one that is
+    # missing can only be found by a call that all of them hear, and redial
+    # on. That call keeps the usual pace this long, then goes out this rarely.
+    partial_fast_for_s: float = 30.0
+    partial_interval_s: float = 60.0
     # The longest gap between announces to collectors that were here before.
     announce_backoff_max_s: float = 60.0
     # A collector that was here this recently is called at twice the interval
@@ -195,6 +200,14 @@ class EybondAtHub:
         self._next_announce = float("-inf")
         self._way = 0
         self._pi30_pairings = 1 if config.probe_pi30 else 0
+        # When the announce was first held since it last went out.
+        self._held_from: float | None = None
+        # Since when some of ours are here and others are not, and since when
+        # none is. When a call to all of them last went out.
+        self._partial_since: float | None = None
+        self._none_since: float | None = None
+        self._last_partial = float("-inf")
+        self._next_sparing = float("-inf")
 
     # ── properties ────────────────────────────────────────────────────────
     @property
@@ -257,6 +270,11 @@ class EybondAtHub:
     def _wanted(self) -> tuple[str, ...]:
         return (*self._config.expected_serials, *self._config.expected_pns)
 
+    @property
+    def _knows_pi30(self) -> bool:
+        """False for a station with Anenji alone: it keeps every old pace."""
+        return bool(self._pi30_pairings or self._config.expected_pns)
+
     def _may_try_pi30(self, session: CollectorSession) -> bool:
         """Whether `session` is asked for PI30 when Modbus gets it nowhere.
 
@@ -264,7 +282,7 @@ class EybondAtHub:
         configured one that dials again counts: it lost its power, and the
         connection it left behind still looks alive.
         """
-        if not self._pi30_pairings and not self._config.expected_pns:
+        if not self._knows_pi30:
             return False
         if session.spoke_modbus:
             return False
@@ -388,6 +406,7 @@ class EybondAtHub:
             here = sum(1 for s in self._sessions.values() if s.route_id in wanted)
         else:
             here = len(self._sessions)
+        self._note_partial(here, expected)
         if expected and here >= expected:
             return  # everyone is here; announcing would only cause redials
         if not expected and self._pi30_pairings and self.pi30_sessions:
@@ -397,7 +416,6 @@ class EybondAtHub:
         now = self._clock()
         if now < self._next_announce:
             return
-        self._back_off(now)
 
         our_ip = self._config.advertised_ip or self._ip_provider()
         command = f"set>server={our_ip}:{self._actual_port};".encode()
@@ -420,6 +438,13 @@ class EybondAtHub:
         configured_targets = [
             a.strip() for a in self._config.announce_target.split(",") if a.strip()
         ]
+        if broadcast_needed and self._must_spare(now):
+            if now < self._next_sparing:
+                return
+            self._next_sparing = now + 5 * self._config.announce_interval_s
+            broadcast_needed = False
+            targets.extend(self._sparing(configured_targets, connected, missing_known))
+        self._back_off(now)
         recalling = {
             serial: address
             for serial, address in self._last_address_by_serial.items()
@@ -498,25 +523,83 @@ class EybondAtHub:
         Bounded, so one that never identifies cannot silence the announce.
         """
         now = self._clock()
-        holds = [
-            hold
-            for s in self._sessions.values()
-            if s.identifying and s.connected and now - self._progress(s) < (hold := self._hold_s(s))
-        ]
-        if not holds:
-            self._hold_since = None
+        asked = [s for s in self._sessions.values() if s.identifying and s.connected]
+        if self._knows_pi30:
+            # One that failed can stay connected, and its heartbeats are no
+            # progress.
+            asked = [s for s in asked if self._in_identification(s)]
+        holds = [hold for s in asked if now - self._progress(s) < (hold := self._hold_s(s))]
+        if not holds or self._held_too_long(now):
+            self._hold_since = self._held_from = None
             return False
         if self._hold_since is None:
             self._hold_since = now
         answered = [
             s.last_answer_ms / 1000
-            for s in self._sessions.values()
+            for s in (asked if self._knows_pi30 else self._sessions.values())
             if s.identifying and s.last_answer_ms is not None
         ]
         if now - max([self._hold_since, *answered]) < max(holds):
             return True
-        self._hold_since = None
+        self._hold_since = self._held_from = None
         return False
+
+    def _in_identification(self, session: CollectorSession) -> bool:
+        return session in self._identify_tasks or session in self._to_identify.get(
+            session.address, ()
+        )
+
+    def _held_too_long(self, now: float) -> bool:
+        """A stranger that comes back again and again renews a hold for good.
+
+        Four slow silent sticks behind one router need 68 s in all.
+        """
+        if not self._knows_pi30:
+            return False
+        if self._held_from is None:
+            self._held_from = now
+        return now - self._held_from >= 3 * self._config.pi30_hold_s
+
+    def _note_partial(self, here: int, expected: int) -> None:
+        now = self._clock()
+        if expected and here >= expected:
+            self._partial_since = self._none_since = None
+            self._last_partial = float("-inf")
+        elif here:
+            self._none_since = None
+            if self._partial_since is None:
+                self._partial_since = now
+        elif self._none_since is None:
+            self._none_since = now
+        elif now - self._none_since >= 2 * self._config.pi30_hold_s:
+            # Not a healthy one that redials: a silent stick needs one hold.
+            self._partial_since = None
+            self._last_partial = float("-inf")
+
+    def _must_spare(self, now: float) -> bool:
+        """Whether a call that every collector hears has to wait (`hub.dart`)."""
+        since = self._partial_since
+        if not self._config.expected_pns or self._pi30_pairings or since is None:
+            return False
+        if now - since < self._config.partial_fast_for_s:
+            return False
+        if now - self._last_partial < self._config.partial_interval_s:
+            return True
+        self._last_partial = now
+        return False
+
+    def _sparing(self, targets: list[str], connected: set[str], known: set[str]) -> list[str]:
+        """The hosts of `targets` that call nobody who is here.
+
+        None when a connected one hides behind a router: any may be it.
+        """
+        if not all(
+            is_dialable_peer(a, advertised_ip=self._config.advertised_ip) for a in connected
+        ):
+            return []
+        return [
+            a for a in targets if not a.endswith(".255") and a not in connected and a not in known
+        ]
 
     def _hold_s(self, session: CollectorSession) -> float:
         if self._may_try_pi30(session):
@@ -693,7 +776,7 @@ class EybondAtHub:
             self._last_address_by_serial[route_id] = session.address
             self._seen_serials.add(route_id)
             self._came_or_went(route_id)
-        if self._pi30_pairings or self._config.expected_pns:
+        if self._knows_pi30:
             # One is done. The next one behind its address gets a whole hold.
             self._hold_since = None
         self._signal_change()
@@ -712,8 +795,8 @@ class EybondAtHub:
             qmn = None
             if session.framing is CollectorFraming.AT:
                 if not session.kept_after_silence:
-                    if self._may_try_pi30(session):
-                        await session.close("sent bytes that are neither Modbus nor PI30")
+                    if session.cut_greeting:
+                        await session.close("it began a binary greeting and stopped")
                     return False
                 if not session.spoke_at:
                     await session.probe_binary_heartbeat()

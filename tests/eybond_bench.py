@@ -104,6 +104,8 @@ class Stick:
 
     def __init__(self, name: str, address: str = "10.0.0.9", *, delay: float = 0.2) -> None:
         self.name, self.address, self.delay = name, address, delay
+        # Where it hears an announce. Behind a router not where it dials from.
+        self.lan = address
         self.powerless = False
         # Whether an announce reaches it while it is connected.
         self.redials = True
@@ -139,7 +141,7 @@ class Stick:
         """The hub's end of the old connection stays open."""
         self.powerless = False
         self.connection = None
-        self.address = address or self.address
+        self.address = self.lan = address or self.address
         self.dial()
 
     def greet(self, connection: Connection) -> None:
@@ -154,7 +156,7 @@ class AnenjiStick(Stick):
 
     def __init__(self, name="anenji", address="10.0.0.9", *, serial=SERIAL, silent=False, **kw):
         super().__init__(name, address, **kw)
-        self.silent = silent
+        self.silent, self.serial = silent, serial
         self.cut_to: int | None = None
         self.table = {171: 0x7803, 184: 11}
         for start, text, words in ((186, serial, 12), (626, "7803_A6260126v1", 8)):
@@ -194,7 +196,7 @@ class _Udp:
     def sendto(self, _data, target) -> None:
         self.bench.note("announce", target[0])
         for stick in self.bench.sticks:
-            if target[0] in (BROADCAST, stick.address):
+            if target[0] in (BROADCAST, stick.lan):
                 stick.announced()
 
     def close(self) -> None:
