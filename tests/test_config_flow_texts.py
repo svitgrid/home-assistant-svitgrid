@@ -1,4 +1,6 @@
-"""Every text between "Configure" and the chosen Wi-Fi stick (svitgrid D-3743).
+"""Every text of the first pairing, and from "Configure" to the chosen Wi-Fi stick.
+
+(svitgrid D-3743.)
 
 Home Assistant shows the English text for one that a language lacks, and the
 bare key for one that English lacks. Neither is an error anywhere.
@@ -12,7 +14,11 @@ from pathlib import Path
 import pytest
 
 from custom_components.svitgrid import config_flow
-from custom_components.svitgrid.config_flow import EybondCollectorSteps, SvitgridOptionsFlow
+from custom_components.svitgrid.config_flow import (
+    EybondCollectorSteps,
+    SvitgridConfigFlow,
+    SvitgridOptionsFlow,
+)
 from custom_components.svitgrid.eybond_at.setup import network_screen
 
 BASE = Path(config_flow.__file__).parent
@@ -21,6 +27,13 @@ FILES = ["strings.json", "translations/en.json", "translations/uk.json"]
 OTHER_STEPS = {"add_inverter_entities", "remove_inverter"}
 OTHER_REASONS = {"cannot_remove_last_inverter"}
 CODE = "".join(map(inspect.getsource, (EybondCollectorSteps, SvitgridOptionsFlow)))
+# The manual setup, which no screen leads to since 2026-09-14.
+MANUAL = ("/config/step/manual_", "/config/error/no_entities_selected")
+PAIRING = "".join(
+    inspect.getsource(step)
+    for name, step in vars(SvitgridConfigFlow).items()
+    if inspect.isfunction(step) and not name.startswith(("async_step_manual", "async_step_harvest"))
+)
 
 
 def flat(node, path="") -> dict[str, str]:
@@ -40,7 +53,11 @@ def shown_steps() -> set[str]:
 
 
 def on_the_path(key: str) -> bool:
-    """Whether a text of the options flow is one of this path."""
+    """Whether a text is one of the pairing, or of the way to the stick."""
+    if key.startswith("/config/"):
+        return not key.startswith(MANUAL)
+    if not key.startswith("/options/"):
+        return False
     _, _, section, name, *rest = key.split("/")
     if section == "step":
         sensor = name in ("init", "edit_inverter") and rest[0] == "data"
@@ -85,6 +102,33 @@ def needed() -> set[str]:
     return keys
 
 
+def pairing() -> set[str]:
+    """What the code of the first pairing asks for."""
+    keys = set()
+    for step in set(re.findall(r'step_id="(pair\w*)"', PAIRING)) - {
+        "pair_finalize",
+        "pair_aborted",
+    }:
+        keys.add(f"/config/step/{step}/title")
+    for step, menu in re.findall(r'step_id="(\w+)",\s+menu_options=\[(.*?)\]', PAIRING):
+        keys.add(f"/config/step/{step}/description")
+        keys |= {f"/config/step/{step}/menu_options/{o}" for o in re.findall(r'"(\w+)"', menu)}
+    keys |= {f"/config/progress/{p}" for p in re.findall(r'"(waiting_for_\w+)"', PAIRING)}
+    reasons = re.findall(r'reason(?: = |=|=self\._pair_abort_reason or )"(\w+)"', PAIRING)
+    keys |= {f"/config/abort/{r}" for r in reasons}
+    keys |= {
+        f"/config/step/{step}/{text}"
+        for step in shown_steps()
+        if step.startswith("eybond_")
+        for text in ("title", "description")
+    }
+    return keys
+
+
+def path_texts() -> set[str]:
+    return needed() | pairing() | set(filter(on_the_path, texts(FILES[1])))
+
+
 def test_the_code_is_still_read_right():
     """The patterns above find nothing in code that was written another way."""
     assert {
@@ -107,26 +151,40 @@ def test_the_code_is_still_read_right():
         "/options/abort/addon_too_old",
         "/options/abort/inverter_not_found",
     } <= needed()
+    assert {
+        "/config/step/pair/title",
+        "/config/step/pair_approval/menu_options/pair_approve",
+        "/config/step/pair_approval_add/menu_options/pair_approve_view",
+        "/config/step/pair_cloud_approval/menu_options/pair_cloud_reject",
+        "/config/progress/waiting_for_mobile",
+        "/config/progress/waiting_for_mobile_after_refusal",
+        "/config/progress/waiting_for_phone",
+        "/config/abort/pairing_expired",
+        "/config/abort/pairing_failed",
+        "/config/abort/claim_not_buildable",
+        "/config/abort/phone_added",
+        "/config/abort/already_in_progress",
+        "/config/step/eybond_collector/title",
+    } <= pairing()
 
 
 @pytest.mark.parametrize("file", FILES)
 def test_every_text_of_the_path_exists(file):
     have = texts(file)
-    english = {k for k in texts(FILES[1]) if k.startswith("/options/") and on_the_path(k)}
-    lacking = {k for k in needed() | english if not have.get(k, "").strip()}
+    lacking = {k for k in path_texts() if not have.get(k, "").strip()}
     assert not lacking
 
 
 @pytest.mark.parametrize("file", [FILES[0], FILES[2]])
 def test_each_text_has_the_values_of_the_english_one(file):
     english, have = texts(FILES[1]), texts(file)
-    for key in filter(have.get, needed()):
+    for key in filter(have.get, path_texts()):
         assert set(re.findall(r"{(\w+)}", have[key])) == set(re.findall(r"{(\w+)}", english[key]))
 
 
 def test_the_ukrainian_ones_are_ukrainian():
     have = texts(FILES[2])
-    for key in needed():
+    for key in path_texts():
         assert re.search("[а-яіїєґ]", have[key]), key
         assert not re.search("[ыэъё]|модул", have[key], re.IGNORECASE), key
 

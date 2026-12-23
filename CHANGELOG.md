@@ -59,6 +59,8 @@
   The texts about the network are translated.
 - "Edit an inverter" says that it changes a Wi-Fi stick as well as sensors, and
   it is in Ukrainian too.
+- The first pairing is in Ukrainian to the end: the code, the waiting and the
+  errors.
 - "Add an inverter from Home Assistant sensors" is now called "Add an inverter
   (sensors or Wi-Fi stick)".
 - A Wi-Fi stick that is not one of yours is named in the log once, not each
