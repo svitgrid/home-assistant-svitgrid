@@ -229,6 +229,7 @@ class ModelLimits:
 def limits_from_rated(
     rated: float,
     *,
+    max_pv_power_w: float | None = None,
     max_grid_power_w: float | None = None,
     max_battery_power_w: float | None = None,
     pv_total_is_dc_input_register: bool = False,
@@ -237,7 +238,7 @@ def limits_from_rated(
     return ModelLimits(
         rated_power_w=rated,
         nominal_ac_power_w=rated,
-        max_pv_power_w=rated * 2,
+        max_pv_power_w=max_pv_power_w if max_pv_power_w is not None else rated * 2,
         max_grid_power_w=(
             max_grid_power_w if max_grid_power_w is not None else js_round(rated * 1.5)
         ),
@@ -263,6 +264,9 @@ def _huawei(w):
 # `tests/test_edge_reading_pipeline.py::test_model_tables_match_reading_core`
 # holds it to the vendored reading-validator.ts.
 MODEL_LIMITS: dict[str, ModelLimits] = {
+    "axioma_isgrid_15000": _r(
+        15000, max_pv_power_w=22500, max_grid_power_w=27600, max_battery_power_w=24000
+    ),
     "deye_sg04lp3": _r(12000),
     "deye_sg03lp1": _r(8000),
     "deye_sg01hp3": _r(25000),
@@ -287,6 +291,8 @@ MODEL_LIMITS: dict[str, ModelLimits] = {
     "deye_string": _r(15000),
     "deye_micro": _r(2000),
     "deye_sun_60k_g03": _r(60000),
+    "deye_sun_50k_g04": _r(50000),
+    "goodwe_es_g2": _r(6000, max_grid_power_w=10000),
     "solplanet_asw100k_lt": _r(100000),
     "solplanet_asw110k_lt": _r(110000),
     "solis_30k_5g": _r(30000),
@@ -355,6 +361,11 @@ MODEL_LIMITS: dict[str, ModelLimits] = {
     "luxpower_lxp_lb_eu_7k": _r(7000),
     "solax_x3_hybrid_g4_15k": _r(15000),
     "edecoa_em_624a": _r(6200, max_grid_power_w=11500),
+    "edecoa_em_302a": _r(3000, max_grid_power_w=4928),
+    "edecoa_em_402a": _r(4000, max_grid_power_w=6570),
+    "daxtromn_agh_6_2kw_pro": _r(6200, max_pv_power_w=6500, max_grid_power_w=9200),
+    "anern_evo_4200": _r(4200, max_pv_power_w=6200),
+    "anern_evo_6200": _r(6200, max_pv_power_w=6500),
     "luxpower_sna_5000_wpv": _r(5000, max_grid_power_w=9200, max_battery_power_w=6700),
     "must_pv18_1012": _r(1000, max_grid_power_w=1500),
     "must_pv18_1512": _r(1500, max_grid_power_w=2250),
@@ -419,6 +430,9 @@ LV_PACK_NOMINAL_V: dict[str, float] = {
     "must_pv18_3624": 24,
     "must_pv18_4024": 24,
     "must_pv19_4024": 24,
+    "edecoa_em_302a": 24,
+    "edecoa_em_402a": 24,
+    "anern_evo_4200": 24,
 }
 
 _PV_STRING_NOISE_FLOOR_W = 50

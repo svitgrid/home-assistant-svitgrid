@@ -107,9 +107,15 @@ def test_model_tables_match_reading_core():
     for m in entry.finditer(_ts_body("MODEL_LIMITS")):
         rated = int(m.group(2) or m.group(3))
         overrides = dict(re.findall(r"(\w+):\s*([\w.]+)", m.group(4) or ""))
-        assert set(overrides) <= {"maxGridPowerW", "maxBatteryPowerW", "pvTotalIsDcInputRegister"}
+        assert set(overrides) <= {
+            "maxPvPowerW",
+            "maxGridPowerW",
+            "maxBatteryPowerW",
+            "pvTotalIsDcInputRegister",
+        }
         limits[m.group(1)] = pipeline.limits_from_rated(
             rated,
+            max_pv_power_w=float(overrides["maxPvPowerW"]) if "maxPvPowerW" in overrides else None,
             max_grid_power_w=float(overrides["maxGridPowerW"])
             if "maxGridPowerW" in overrides
             else None,
@@ -128,6 +134,16 @@ def test_model_tables_match_reading_core():
     lv = {k: int(v) for k, v in re.findall(r"(\w+):\s*(\d+)", _ts_body("LV_PACK_NOMINAL_V"))}
     assert lv
     assert lv == pipeline.LV_PACK_NOMINAL_V
+
+
+def test_an_anern_keeps_the_datasheets_limits():
+    """D-3743: the largest PV input, and a 24 V pack on the EVO-4200 alone."""
+    small = pipeline.limits_for_model("anern_evo_4200")
+    large = pipeline.limits_for_model("anern_evo_6200")
+    assert (small.rated_power_w, small.max_pv_power_w) == (4200, 6200)
+    assert (large.rated_power_w, large.max_pv_power_w) == (6200, 6500)
+    assert pipeline.LV_PACK_NOMINAL_V["anern_evo_4200"] == 24
+    assert "anern_evo_6200" not in pipeline.LV_PACK_NOMINAL_V
 
 
 # ── Task 7: grid events and the edge-confirmed precedence (svitgrid#1208) ──
