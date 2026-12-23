@@ -679,8 +679,8 @@ class TestFinalizeDoesNotClobberThePicker:
 
         base = EybondCollectorSteps._eybond_known_model_id
         assert SvitgridConfigFlow._eybond_known_model_id is not base
-        # The options flow has no earlier step, so it still asks.
-        assert SvitgridOptionsFlow._eybond_known_model_id is base
+        # The options flow asks for the model first, too.
+        assert SvitgridOptionsFlow._eybond_known_model_id is not base
 
 
 class TestAddressLabel:

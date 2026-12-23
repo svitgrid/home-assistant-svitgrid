@@ -103,6 +103,8 @@ Set `harvest_config` on the inverter:
 | `advertised_ip` | auto-detected | The address we tell the collector to dial. **Required for HA in a bridge-mode container** |
 | `announce_port` | 58899 | The collector's fixed command port |
 | `slave_id` | 1 | Modbus slave of the inverter behind the collector |
+| `inverter_serial` | none | Which inverter this is, for an SMG II. See "Several inverters" |
+| `collector_pn` | none | The same for a PI30 inverter: the PN of its stick. See "Anern (PI30)" |
 | `cloud_proxy_host` | none | Vendor cloud to relay to. See below |
 | `cloud_proxy_port` | none | Required whenever the host is set |
 
@@ -321,6 +323,19 @@ on the port, and its broadcast would yank already-working collectors onto a
 listener about to be torn down. A temporary listener is opened only when no hub
 runs at all — the first EyBond inverter on the installation.
 
+**A search on a running station calls out.** With every collector connected the
+hub is silent, so a new one would never dial in. While a pairing form looks,
+the hub announces at once and then every 6 seconds, three times at most, and
+stops when a new collector is found. A connected one hears the call too and
+redials each time, except where `announce_target` names hosts one by one.
+
+A search takes 12 seconds. It goes on, to 45 seconds at most, only while a
+collector is still being identified. For an SMG II it ends at 12 seconds when
+one is found.
+
+Every inverter on the hub shares the listener keys, so a new one takes them
+from the first: one that differs stops the whole hub.
+
 ### What the topology means downstream
 
 The hub is unchanged in every case; topology decides how Svitgrid models the
@@ -331,3 +346,23 @@ inverters, not how we talk to them.
 | `Phase P1/P2/P3` | Three inverter documents, one phase each, summed by the household |
 | `Parallel` | Three documents, master and slaves, `sharedBattery` |
 | `Single` ×3 | Three unrelated inverters |
+
+## Anern (PI30)
+
+An Anern EVO-4200 or EVO-6200 has the same stick and speaks PI30 through it, not
+Modbus. It shares the hub with the SMG II inverters.
+
+- **Identity.** PI30 gives no serial that can be relied on, so
+  `harvest_config.collector_pn` is the routing key. A stick that does not tell
+  its PN is closed, with the reason in the log.
+- **When PI30 is tried.** Only when a configured inverter has a `collector_pn`,
+  or while a pairing form looks for one of `PI30_MODELS`. Otherwise the hub
+  sends the bytes it always sent.
+- **Which model.** `QPIRI` gives the rated battery voltage, 24 V for the
+  EVO-4200 and 48 V for the EVO-6200, and the picker lists only what fits. A
+  stick on AT text is not asked, because there an inverter that does not answer
+  costs the connection. It is listed without a voltage.
+- **Readings.** `QPIGS` every 5 minutes (`pi30_reader.py`), decoded as the phone
+  does. A failed `QPIGS` posts nothing.
+- **The vendor relay** is not available for these sticks.
+- **Unproven.** No real Anern has been read through this integration yet.

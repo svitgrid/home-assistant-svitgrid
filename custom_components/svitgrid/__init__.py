@@ -1603,6 +1603,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # wrong, not merely unconfirmed, so writes to those six would be
             # refused as out-of-range rather than flagged unconfirmed).
             for inv in eybond_inverters:
+                if inv["harvest_config"].get("collector_pn"):
+                    continue  # a PI30 inverter has none of the SMG registers
                 executors_by_inverter[inv["inverter_id"]] = EybondSmgSettingsExecutor(
                     hub=eybond_hub,
                     inverter_id=inv["inverter_id"],

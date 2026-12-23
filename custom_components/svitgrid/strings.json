@@ -69,9 +69,10 @@
       },
       "eybond_collector": {
         "title": "Choose the inverter",
-        "description": "These SmartESS collectors are on your network. Each reports its own serial number and how it is wired, so pick the inverter you are adding. Ones you have already configured are not listed.",
+        "description": "These Wi-Fi sticks are on your network and fit {inverter}. An Anern is listed by the PN of its stick and its battery voltage, any other inverter by its serial number and how it is wired. Ones you have already configured are not listed.",
         "data": {
           "inverter_serial": "Inverter",
+          "collector_pn": "Wi-Fi stick",
           "model_id": "Model id"
         }
       },
@@ -99,12 +100,54 @@
           "pair_approve_view": "Approve view only",
           "pair_reject": "Reject"
         }
+      },
+      "eybond_wrong_battery": {
+        "title": "This Wi-Fi stick is on another model",
+        "description": "Wi-Fi stick **{stick}** answered, so your network works. Its inverter is made for a {battery} V battery, and {inverter} is not.\n\nIf this is the inverter you have, start again and choose the model with a {battery} V battery.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_later": "Finish now and add the Wi-Fi stick later"
+        }
+      },
+      "eybond_wrong_stick": {
+        "title": "This Wi-Fi stick is on another inverter",
+        "description": "Wi-Fi stick **{stick}** answered, so your network works. It is plugged into another kind of inverter, not {inverter}.\n\nCheck that you chose the right model, and that the Wi-Fi stick of {inverter} is on this network.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_later": "Finish now and add the Wi-Fi stick later"
+        }
+      },
+      "eybond_no_pn": {
+        "title": "The Wi-Fi stick did not tell its PN",
+        "description": "The Wi-Fi stick at **{stick}** answered, so your network works, but it did not tell its PN. Svitgrid needs the PN to know this inverter from another one, so it cannot be added.\n\nUnplug the stick, plug it in again, wait a minute, and search again.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_later": "Finish now and add the Wi-Fi stick later"
+        }
+      },
+      "eybond_unknown": {
+        "title": "The Wi-Fi stick was not recognized",
+        "description": "The Wi-Fi stick at **{stick}** connected, so your network works, but it did not answer as {inverter} does.\n\nCheck that you chose the right model and that the inverter is on, then search again.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_later": "Finish now and add the Wi-Fi stick later"
+        }
+      },
+      "eybond_nothing": {
+        "title": "No new Wi-Fi stick found",
+        "description": "No Wi-Fi stick answered, other than the ones already added.\n\nCheck that the Wi-Fi stick of {inverter} is plugged in and connected to the same network as Home Assistant, then search again.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_later": "Finish now and add the Wi-Fi stick later",
+          "eybond_network": "Enter the addresses"
+        }
       }
     },
     "progress": {
       "waiting_for_mobile": "Open Svitgrid on your phone and enter this code:\n\n# {code}\n\nThis code expires in 5 minutes.",
       "waiting_for_mobile_after_refusal": "Open Svitgrid on your phone and enter this NEW code:\n\n# {code}\n\nThe previous code was refused: the Svitgrid app claimed this Home Assistant without an inverter profile, so the cloud would not create the station. Nothing was created, and that code can no longer be used. Update the Svitgrid app on your phone, then enter the code above. It expires in 5 minutes.",
-      "waiting_for_phone": "Open Svitgrid on the phone you want to add, and choose this Home Assistant. If the app asks for a code, enter:\n\n# {code}\n\nThe phone connects over your home network, without the Svitgrid cloud, and you approve it here. This code expires in 5 minutes."
+      "waiting_for_phone": "Open Svitgrid on the phone you want to add, and choose this Home Assistant. If the app asks for a code, enter:\n\n# {code}\n\nThe phone connects over your home network, without the Svitgrid cloud, and you approve it here. This code expires in 5 minutes.",
+      "eybond_search": "Looking for the Wi-Fi stick of {inverter} on your network.\n\nThis takes about 12 seconds, and up to 45 seconds while a Wi-Fi stick is still being recognized."
     },
     "abort": {
       "not_implemented_yet": "Not yet implemented.",
@@ -115,7 +158,8 @@
       "pairing_refused": "The Svitgrid cloud refused the pairing: {reason}. Start the pairing again for a new code.",
       "pairing_cancelled": "Pairing over your home network stopped after five wrong codes. Start the pairing again for a new code.",
       "already_in_progress": "This pairing has already been completed.",
-      "phone_added": "{device} is connected to this station."
+      "phone_added": "{device} is connected to this station.",
+      "addon_too_old": "The Svitgrid add-on is too old for this inverter: it needs version {minimum} or later, and version {installed} is installed. Update the Svitgrid integration, restart Home Assistant, and start again. Nothing was created, and the code you entered can no longer be used: a new code will be shown."
     },
     "error": {
       "cannot_connect": "Cannot reach the Svitgrid cloud. Check your internet.",
@@ -174,6 +218,12 @@
           "dailyGridExportEnergy": "Daily grid export (kWh)",
           "dailyLoadEnergy": "Daily load energy (kWh)",
           "inverterTemperature": "Inverter temperature (°C)"
+        },
+        "menu_options": {
+          "add_inverter": "Add an inverter from Home Assistant sensors",
+          "add_collector_inverter": "Add an inverter with a SmartESS Wi-Fi stick",
+          "edit_inverter": "Edit an inverter",
+          "remove_inverter": "Remove an inverter"
         }
       },
       "add_inverter": {
@@ -198,10 +248,54 @@
       },
       "eybond_collector": {
         "title": "Choose the inverter",
-        "description": "These SmartESS collectors are on your network. Each reports its own serial number and how it is wired, so pick the inverter you are adding. Ones you have already configured are not listed.",
+        "description": "These Wi-Fi sticks are on your network and fit {inverter}. An Anern is listed by the PN of its stick and its battery voltage, any other inverter by its serial number and how it is wired. Ones you have already configured are not listed.",
         "data": {
           "inverter_serial": "Inverter",
+          "collector_pn": "Wi-Fi stick",
           "model_id": "Model id"
+        }
+      },
+      "eybond_wrong_battery": {
+        "title": "This Wi-Fi stick is on another model",
+        "description": "Wi-Fi stick **{stick}** answered, so your network works. Its inverter is made for a {battery} V battery, and {inverter} is not.\n\nIf this is the inverter you have, start again and choose the model with a {battery} V battery.",
+        "menu_options": {
+          "eybond_search_again": "Search again"
+        }
+      },
+      "eybond_wrong_stick": {
+        "title": "This Wi-Fi stick is on another inverter",
+        "description": "Wi-Fi stick **{stick}** answered, so your network works. It is plugged into another kind of inverter, not {inverter}.\n\nCheck that you chose the right model, and that the Wi-Fi stick of {inverter} is on this network.",
+        "menu_options": {
+          "eybond_search_again": "Search again"
+        }
+      },
+      "eybond_no_pn": {
+        "title": "The Wi-Fi stick did not tell its PN",
+        "description": "The Wi-Fi stick at **{stick}** answered, so your network works, but it did not tell its PN. Svitgrid needs the PN to know this inverter from another one, so it cannot be added.\n\nUnplug the stick, plug it in again, wait a minute, and search again.",
+        "menu_options": {
+          "eybond_search_again": "Search again"
+        }
+      },
+      "eybond_unknown": {
+        "title": "The Wi-Fi stick was not recognized",
+        "description": "The Wi-Fi stick at **{stick}** connected, so your network works, but it did not answer as {inverter} does.\n\nCheck that you chose the right model and that the inverter is on, then search again.",
+        "menu_options": {
+          "eybond_search_again": "Search again"
+        }
+      },
+      "eybond_nothing": {
+        "title": "No new Wi-Fi stick found",
+        "description": "No Wi-Fi stick answered, other than the ones already added.\n\nCheck that the Wi-Fi stick of {inverter} is plugged in and connected to the same network as Home Assistant, then search again.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_network": "Enter the addresses"
+        }
+      },
+      "add_collector_inverter": {
+        "title": "Add an inverter with a Wi-Fi stick",
+        "description": "Choose the model. Svitgrid then looks for its Wi-Fi stick on your network.",
+        "data": {
+          "preset_id": "Model"
         }
       }
     },
@@ -209,6 +303,15 @@
       "no_entities_selected": "Pick at least one sensor — otherwise the dashboard has nothing to show.",
       "no_collector_selected": "Choose which inverter this is.",
       "required": "This is required."
+    },
+    "progress": {
+      "eybond_search": "Looking for the Wi-Fi stick of {inverter} on your network.\n\nThis takes about 12 seconds, and up to 45 seconds while a Wi-Fi stick is still being recognized."
+    },
+    "abort": {
+      "addon_too_old": "The Svitgrid add-on is too old for this inverter: it needs version {minimum} or later, and version {installed} is installed. Update the Svitgrid integration, restart Home Assistant, and start again.",
+      "add_refused": "The Svitgrid cloud did not add this inverter: {reason}",
+      "inverter_not_found": "The inverter was not found.",
+      "cannot_connect": "Could not reach the Svitgrid cloud. Check your internet."
     }
   }
 }

@@ -287,3 +287,46 @@ async def test_config_entry_command_poller_receives_keystore(hass, enable_custom
     # island X-Island-Key validation path — not None.
     assert ks is not None
     assert ks is hass.data[DOMAIN]["keystore"]
+
+
+@pytest.mark.asyncio
+async def test_only_an_smg_inverter_gets_the_smg_settings(hass, enable_custom_integrations):
+    """An Anern shares the hub with an Anenji and has none of its registers.
+    Each harvest loop gets its own routing key (svitgrid D-3743)."""
+    from custom_components.svitgrid import async_setup_entry
+    from custom_components.svitgrid.eybond_at.hub import EybondAtHub
+
+    entry = _make_entry(None)
+    base = {**entry.data["inverters"][0], "entity_map": {}}
+    anenji = {"protocol": "eybond_at", "inverter_serial": "99432604107106"}
+    anern = {"protocol": "eybond_at", "collector_pn": "E50000200000000001"}
+    inverters = [
+        {**base, "inverter_id": "ha-anenji", "harvest_config": anenji},
+        {**base, "inverter_id": "ha-anern", "harvest_config": anern},
+    ]
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "inverters": inverters})
+
+    loop = "custom_components.svitgrid.eybond_at.setup.run_eybond_harvest_loop"
+    with (
+        patch.object(EybondAtHub, "start", AsyncMock()),
+        patch.object(EybondAtHub, "stop", AsyncMock()),
+        patch(loop, new_callable=AsyncMock) as harvest,
+        patch("custom_components.svitgrid.run_command_loop", new_callable=AsyncMock),
+        patch("custom_components.svitgrid.run_mqtt_wake_loop", new_callable=AsyncMock),
+        patch("custom_components.svitgrid.run_sender_loop", new_callable=AsyncMock),
+        patch("custom_components.svitgrid.register_views"),
+        patch("custom_components.svitgrid.register_panel", new_callable=AsyncMock),
+        patch("custom_components.svitgrid.remove_panel"),
+        patch.object(
+            hass.config_entries, "async_forward_entry_setups", AsyncMock(return_value=True)
+        ),
+        patch("custom_components.svitgrid.SvitgridApiClient") as mock_cls,
+    ):
+        mock_cls.return_value.get_preset = AsyncMock(return_value=None)
+        assert await async_setup_entry(hass, entry) is True
+        await hass.async_block_till_done()
+
+    assert set(hass.data[DOMAIN][entry.entry_id]["executors_by_inverter"]) == {"ha-anenji"}
+    keys = [(c.kwargs["inverter_serial"], c.kwargs["collector_pn"]) for c in harvest.call_args_list]
+    assert keys == [("99432604107106", None), (None, "E50000200000000001")]

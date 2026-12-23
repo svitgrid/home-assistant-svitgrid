@@ -39,7 +39,8 @@ from homeassistant.helpers.selector import (
 )
 
 from . import local_pairing
-from .api_client import SvitgridApiClient
+from .api_client import AddInverterRefused, SvitgridApiClient, async_integration_version
+from .bundled_presets import list_bundled_presets, load_bundled_preset
 from .const import (
     CONF_LOCAL_ONLY,
     DEFAULT_API_BASE,
@@ -50,17 +51,23 @@ from .const import (
     PAIRING_POLL_INTERVAL_S,
 )
 from .eybond_at.hub import default_local_ip
+from .eybond_at.pi30_reader import PI30_MODELS
 from .eybond_at.setup import (
     EYBOND_PRESET_PROTOCOL,
     EYBOND_PROTOCOL,
+    DiscoveredCollector,
+    DiscoveredStick,
+    Misfit,
     build_manual_config,
     discover_collectors,
+    is_eybond_harvest,
     lan_ip_from_host_header,
     localhost_advice,
     needs_inverter_ip,
     network_advice,
     no_collectors_advice,
     subnet_announce_targets,
+    with_shared_listener,
 )
 from .http_views import ensure_hello_view
 from .inverter_entry import harvest_config_from_api, inverters_from_finalize
@@ -84,6 +91,33 @@ _LOGGER = logging.getLogger(__name__)
 # form submit in async_step_manual_entities).
 _MANUAL_FIELDS = tuple(MAPPABLE_FIELDS)
 
+# What the owner is told when the network works and nothing fits, by the
+# `Misfit.reason`.
+_MISFIT_STEPS = {
+    "battery": "eybond_wrong_battery",
+    "family": "eybond_wrong_stick",
+    "no_pn": "eybond_no_pn",
+    "unknown": "eybond_unknown",
+}
+
+
+def _preset_name(preset: dict) -> str | None:
+    return " ".join(str(preset[k]) for k in ("brand", "model") if preset.get(k)) or None
+
+
+async def _versions(hass, refusal: dict) -> dict[str, str]:
+    """The placeholders of `addon_too_old`."""
+    return {
+        "minimum": str(refusal.get("minAddonVersion") or "?"),
+        "installed": await async_integration_version(hass) or "?",
+    }
+
+
+def _collector_presets() -> list[dict]:
+    """The bundled presets read through a collector. Reads the disk."""
+    presets = (load_bundled_preset(item["id"]) for item in list_bundled_presets())
+    return [p for p in presets if p and p.get("protocolId") == EYBOND_PRESET_PROTOCOL]
+
 
 class EybondCollectorSteps:
     """The two EyBond onboarding steps, shared by BOTH flows.
@@ -95,8 +129,8 @@ class EybondCollectorSteps:
     meets, so a gap there is the expensive one.
 
     Subclasses supply three things:
-      `_eybond_exclude_serials()` -- serials already configured, hidden from
-          the picker so adding the second inverter is unambiguous.
+      `_eybond_exclude_serials()` -- serials and stick PNs already configured,
+          hidden from the picker so adding the second inverter is unambiguous.
       `_eybond_running_hub()` -- the hub already serving, if any. Discovery
           MUST reuse it: a second listener collides on the port, and its
           broadcast would yank working collectors onto a listener about to be
@@ -106,9 +140,24 @@ class EybondCollectorSteps:
 
     _eybond_network: dict[str, str] | None = None
     _eybond_discovery_failed: bool = False
+    # The Host header the derivation refused, kept so the form can explain
+    # WHICH dead end this is rather than showing one message for all of them.
+    _eybond_refused_host: str | None = None
+    # What the inverter being added is called, for the texts.
+    _eybond_name: str | None = None
+    # Picked earlier in this flow, for another inverter of the same claim.
+    _eybond_taken: tuple[str, ...] = ()
+    _eybond_search_task: asyncio.Task | None = None
+    _eybond_search_shown: bool = False
+    _eybond_found: list[DiscoveredCollector] | list[DiscoveredStick] | None = None
+    _eybond_misfit: Misfit | None = None
 
     def _eybond_exclude_serials(self) -> set[str]:
-        return set()
+        return set(self._eybond_taken)
+
+    def _eybond_may_finish_later(self) -> bool:
+        """Whether the flow has something to finish without this collector."""
+        return False
 
     def _eybond_known_model_id(self) -> str | None:
         """A model id already collected earlier in this flow, if any.
@@ -123,7 +172,7 @@ class EybondCollectorSteps:
     def _eybond_running_hub(self):
         return None
 
-    async def _eybond_finish(self, harvest_config: dict) -> FlowResult:
+    async def _eybond_finish(self, harvest_config: dict | None) -> FlowResult:
         raise NotImplementedError
 
     def _derive_network(self) -> dict | None:
@@ -193,6 +242,10 @@ class EybondCollectorSteps:
             if not collector:
                 errors["collector_ip"] = "required"
             if not errors:
+                if self._eybond_taken and (known := (self._eybond_network or {})):
+                    # Another inverter of the claim was found through these.
+                    targets = [*known.get("announce_target", "").split(","), collector]
+                    collector = ",".join(dict.fromkeys(t for t in targets if t))
                 self._eybond_network = {
                     "advertised_ip": advertised,
                     "announce_target": collector,
@@ -246,7 +299,13 @@ class EybondCollectorSteps:
         # fix it by hand, try to answer both questions ourselves -- they are
         # sitting IN Home Assistant, in a browser, having already typed the
         # address the form is about to ask for.
-        if self._eybond_network is None and network_advice(default_local_ip()):
+        #
+        # A running hub announces from an address that is settled already.
+        if (
+            self._eybond_network is None
+            and self._eybond_running_hub() is None
+            and network_advice(default_local_ip())
+        ):
             self._eybond_network = self._derive_network()
             if self._eybond_network is None:
                 return await self.async_step_eybond_network()
@@ -257,44 +316,35 @@ class EybondCollectorSteps:
         network = self._eybond_network
 
         known_model = self._eybond_known_model_id()
+        # A PI30 inverter tells no serial, so its stick is picked instead.
+        field = "collector_pn" if known_model in PI30_MODELS else "inverter_serial"
         if user_input is not None:
-            serial = user_input.get("inverter_serial")
-            if not serial:
+            picked = user_input.get(field)
+            if not picked:
                 errors["base"] = "no_collector_selected"
             else:
+                self._eybond_found = None
+                self._eybond_taken = (*self._eybond_taken, picked)
                 return await self._eybond_finish(
                     build_manual_config(
                         {
                             "model_id": known_model or user_input.get("model_id", ""),
-                            "inverter_serial": serial,
+                            field: picked,
                             **(network or {}),
                         }
                     )
                 )
 
-        try:
-            found = await discover_collectors(
-                self.hass,
-                running_hub=self._eybond_running_hub(),
-                harvest_config={"protocol": EYBOND_PROTOCOL, **(network or {})},
-                exclude=self._eybond_exclude_serials(),
-            )
-        except Exception:  # noqa: BLE001 -- discovery must not abort the flow
-            _LOGGER.exception("EyBond discovery failed")
-            found = []
-
-        if not found:
-            # A dead end helps nobody. Every cause -- a NAT'd virtual machine,
-            # a host-only adapter, a VLAN without broadcast, a port already in
-            # use, an inverter switched off -- looks the same from here, so
-            # react to the outcome and say what to check.
-            self._eybond_discovery_failed = True
-            return await self.async_step_eybond_network()
+        if not self._eybond_found:
+            return await self.async_step_eybond_search()
 
         schema: dict = {
-            vol.Required("inverter_serial"): SelectSelector(
+            vol.Required(field): SelectSelector(
                 SelectSelectorConfig(
-                    options=[{"value": c.serial, "label": c.label} for c in found],
+                    options=[
+                        {"value": getattr(c, "pn", None) or c.serial, "label": c.label}
+                        for c in self._eybond_found
+                    ],
                 ),
             ),
         }
@@ -308,7 +358,105 @@ class EybondCollectorSteps:
             step_id="eybond_collector",
             data_schema=vol.Schema(schema),
             errors=errors,
+            description_placeholders=self._eybond_placeholders(),
         )
+
+    def _eybond_placeholders(self) -> dict[str, str]:
+        misfit = self._eybond_misfit
+        volts = misfit.battery_volts if misfit else None
+        return {
+            "inverter": self._eybond_name or self._eybond_known_model_id() or "SmartESS",
+            "stick": misfit.stick if misfit else "",
+            "battery": f"{volts:g}" if volts else "",
+        }
+
+    async def _eybond_search(self) -> None:
+        misfits: list[Misfit] = []
+        try:
+            self._eybond_found = await discover_collectors(
+                self.hass,
+                running_hub=self._eybond_running_hub(),
+                harvest_config={"protocol": EYBOND_PROTOCOL, **(self._eybond_network or {})},
+                exclude=self._eybond_exclude_serials(),
+                model_id=self._eybond_known_model_id(),
+                misfits_out=misfits,
+            )
+        except Exception:  # noqa: BLE001 -- discovery must not abort the flow
+            _LOGGER.exception("EyBond discovery failed")
+            self._eybond_found = []
+        self._eybond_misfit = misfits[0] if misfits else None
+
+    async def async_step_eybond_search(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Look for the collector, and show that it takes a while."""
+        if self._eybond_search_task is None:
+            self._eybond_search_shown = False
+            # Home Assistant cancels it when the owner closes the dialog.
+            self._eybond_search_task = self.hass.async_create_task(self._eybond_search())
+        if not self._eybond_search_task.done():
+            self._eybond_search_shown = True
+            return self.async_show_progress(
+                step_id="eybond_search",
+                progress_action="eybond_search",
+                progress_task=self._eybond_search_task,
+                description_placeholders=self._eybond_placeholders(),
+            )
+        self._eybond_search_task = None
+        step = self._eybond_step_after_search()
+        if self._eybond_search_shown:
+            return self.async_show_progress_done(next_step_id=step)
+        return await getattr(self, f"async_step_{step}")()
+
+    def _eybond_step_after_search(self) -> str:
+        if self._eybond_found:
+            return "eybond_collector"
+        if self._eybond_misfit is not None:
+            # A stick came to us, so the network is not what to look at.
+            return _MISFIT_STEPS[self._eybond_misfit.reason]
+        if self._eybond_running_hub() is not None or self._eybond_taken:
+            # The addresses serve another inverter already.
+            return "eybond_nothing"
+        # A dead end helps nobody. Every cause -- a NAT'd virtual machine,
+        # a host-only adapter, a VLAN without broadcast, a port already in
+        # use, an inverter switched off -- looks the same from here, so
+        # react to the outcome and say what to check.
+        self._eybond_discovery_failed = True
+        return "eybond_network"
+
+    def _eybond_nothing_fits(self, step_id: str) -> FlowResult:
+        options = ["eybond_search_again"]
+        if step_id == "eybond_nothing" and self._eybond_running_hub() is None:
+            options.append("eybond_network")
+        if self._eybond_may_finish_later():
+            options.append("eybond_later")
+        return self.async_show_menu(
+            step_id=step_id,
+            menu_options=options,
+            description_placeholders=self._eybond_placeholders(),
+        )
+
+    async def async_step_eybond_wrong_battery(self, user_input=None) -> FlowResult:
+        return self._eybond_nothing_fits("eybond_wrong_battery")
+
+    async def async_step_eybond_wrong_stick(self, user_input=None) -> FlowResult:
+        return self._eybond_nothing_fits("eybond_wrong_stick")
+
+    async def async_step_eybond_no_pn(self, user_input=None) -> FlowResult:
+        return self._eybond_nothing_fits("eybond_no_pn")
+
+    async def async_step_eybond_unknown(self, user_input=None) -> FlowResult:
+        return self._eybond_nothing_fits("eybond_unknown")
+
+    async def async_step_eybond_nothing(self, user_input=None) -> FlowResult:
+        return self._eybond_nothing_fits("eybond_nothing")
+
+    async def async_step_eybond_search_again(self, user_input=None) -> FlowResult:
+        return await self.async_step_eybond_collector()
+
+    async def async_step_eybond_later(self, user_input=None) -> FlowResult:
+        """Finish now. The options flow's "Edit an inverter" finds it later."""
+        return await self._eybond_finish(None)
 
 
 class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain=DOMAIN):
@@ -381,12 +529,17 @@ class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain
         # adds a phone to that entry instead of creating one (owner,
         # 2026-10-14), and never calls the cloud.
         self._add_to_entry_id: str | None = None
+        self._eybond_picks = {}
 
     # ── EyBond hooks (see EybondCollectorSteps) ──────────────────────────
     _eybond_model_id: str | None = None
-    # The Host header the derivation refused, kept so the form can explain
-    # WHICH dead end this is rather than showing one message for all of them.
-    _eybond_refused_host: str | None = None
+    # Which inverter of the claim the collector steps are about, and what they
+    # gave for each: a harvest config, or None for "later".
+    _eybond_index: int = 0
+    _eybond_picks: dict[int, dict | None]
+
+    def _eybond_may_finish_later(self) -> bool:
+        return self._final_payload is not None
 
     def _eybond_known_model_id(self) -> str | None:
         return self._eybond_model_id
@@ -403,15 +556,41 @@ class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain
                 return state["eybond_hub"]
         return None
 
-    async def _eybond_finish(self, harvest_config: dict) -> FlowResult:
-        self._harvest_config = harvest_config
+    async def _eybond_finish(self, harvest_config: dict | None) -> FlowResult:
+        self._eybond_picks[self._eybond_index] = harvest_config
+        if self._eybond_index == 0:
+            self._harvest_config = harvest_config
         if self._final_payload is not None:
             # Recommended path: pairing already finished, and the collector
             # questions came after it. Re-entering finalize skips the finalize
-            # call (it is guarded on _final_payload) and creates the entry with
-            # the config just collected.
+            # call (it is guarded on _final_payload), asks about the next
+            # inverter of the claim, and then creates the entry.
             return await self.async_step_pair_finalize()
         return await self.async_step_pair()
+
+    async def _next_collector(self, inverters: list[dict[str, Any]]) -> bool:
+        """Turn the collector steps to the next inverter that needs one."""
+        for index, inverter in enumerate(inverters):
+            if index in self._eybond_picks:
+                continue
+            if self._harvest_config is not None if index == 0 else inverter.get("harvest_config"):
+                continue
+            # A manual pairing carries no preset, and asking the API for None
+            # would 404 -- so the short-circuit here is load-bearing.
+            preset_id = inverter.get("preset_id")
+            preset = await self._collector_preset(preset_id) if preset_id else None
+            if preset is None:
+                continue
+            self._eybond_index = index
+            # The preset's OWN modelId -- a reading-core catalogue key.
+            # Slugging the preset document id instead produced
+            # `anenji_anj_6200_smartess_v1`, which matches nothing. None
+            # when the preset names no model (the "model not listed"
+            # fallback), and then the picker asks, which is honest.
+            self._eybond_model_id = preset.get("modelId")
+            self._eybond_name = _preset_name(preset)
+            return True
+        return False
 
     async def _collector_preset(self, preset_id: str) -> dict | None:
         """The preset, when it describes an inverter read via its own collector.
@@ -639,7 +818,11 @@ class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain
         if self._code is None:
             # First entry — generate keys, call /start, start the cloud poll.
             session = aiohttp_client.async_get_clientsession(self.hass)
-            client: PairingClient | None = PairingClient(session, api_base=DEFAULT_API_BASE)
+            client: PairingClient | None = PairingClient(
+                session,
+                api_base=DEFAULT_API_BASE,
+                integration_version=await async_integration_version(self.hass),
+            )
             self._pairing_client = client
 
             self._private_key, self._public_key_hex = generate_keypair()
@@ -1009,6 +1192,11 @@ class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain
                     self._claimed_status = None
                     self._final_payload = None
                     return await self.async_step_pair()
+                if err.code == "ADDON_TOO_OLD":
+                    return self.async_abort(
+                        reason="addon_too_old",
+                        description_placeholders=await _versions(self.hass, err.detail),
+                    )
                 return self.async_abort(
                     reason="pairing_refused",
                     description_placeholders={"reason": err.message or err.code},
@@ -1068,19 +1256,15 @@ class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain
         #
         # Re-entry from _eybond_finish falls straight through, because that
         # is where the config gets set -- so this cannot ask twice.
-        if self._harvest_config is None:
-            preset_id = self._final_payload.get("presetId")
-            # A manual pairing carries no preset, and asking the API for None
-            # would 404 -- so the short-circuit here is load-bearing.
-            collector_preset = await self._collector_preset(preset_id) if preset_id else None
-            if collector_preset is not None:
-                # The preset's OWN modelId -- a reading-core catalogue key.
-                # Slugging the preset document id instead produced
-                # `anenji_anj_6200_smartess_v1`, which matches nothing. None
-                # when the preset names no model (the "model not listed"
-                # fallback), and then the picker asks, which is honest.
-                self._eybond_model_id = collector_preset.get("modelId")
-                return await self.async_step_eybond_collector()
+        # A claim can name several, each with a stick of its own, so they are
+        # asked about one after another.
+        inverters = inverters_from_finalize(
+            self._final_payload, fallback_id=self._final_payload["hardwareId"]
+        )
+        if inverters and not inverters[0].get("preset_id"):
+            inverters[0]["preset_id"] = self._final_payload.get("presetId")
+        if await self._next_collector(inverters):
+            return await self.async_step_eybond_collector()
 
         # Phase 2: persist preset metadata returned by /finalize so
         # async_setup_entry can boot the readings publisher with a working
@@ -1094,12 +1278,18 @@ class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain
         # starts ("no inverters configured; nothing to publish"). The flat
         # fields below are kept for back-compat; the inverters list is
         # authoritative.
-        # Every inverter the response describes — the `inverters` array when
-        # the API itemised the station, else the flat fields, which is what an
-        # API deployed before the array returns.
-        inverters = inverters_from_finalize(
-            self._final_payload, fallback_id=self._final_payload["hardwareId"]
-        )
+        # `inverters` holds every inverter the response describes — the array
+        # when the API itemised the station, else the flat fields, which is
+        # what an API deployed before the array returns.
+        #
+        # The last one picked has the addresses that reach every stick.
+        picks = {i: picked for i, picked in self._eybond_picks.items() if picked}
+        for index, picked in picks.items():
+            picked = with_shared_listener(picked, list(picks.values())[-1:])
+            if index:
+                inverters[index]["harvest_config"] = picked
+            else:
+                self._harvest_config = picked
         # SP-B: thread the direct-Modbus harvest spec collected in this flow
         # (async_step_harvest_config) onto the FIRST inverter. It describes one
         # address, asked once, so it can only ever be the first one's — a
@@ -1342,16 +1532,18 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
     def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
         self._entry = config_entry
         self._add_meta: dict[str, Any] | None = None
+        self._add_preset: dict[str, Any] | None = None
         self._edit_inverter_id: str | None = None
 
     # ── menu ────────────────────────────────────────────────────────────
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
-        options = ["add_inverter", "edit_inverter", "remove_inverter"]
+        options = ["add_inverter", "add_collector_inverter", "edit_inverter", "remove_inverter"]
         if self._entry.data.get(CONF_LOCAL_ONLY):
             # Adding an inverter registers it with the cloud
             # (POST /api/v1/ha/inverters), and a local-only entry has no
             # account to register it under.
             options.remove("add_inverter")
+            options.remove("add_collector_inverter")
         return self.async_show_menu(step_id="init", menu_options=options)
 
     def _inverters(self) -> list[dict[str, Any]]:
@@ -1414,8 +1606,11 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
                 try:
                     resp = await client.add_inverter(
                         api_key=self._entry.data["api_key"],
+                        integration_version=await async_integration_version(self.hass),
                         inverter={**self._add_meta, "entityMap": entity_map, "commands": []},
                     )
+                except AddInverterRefused as err:
+                    return await self._add_refused(err)
                 except Exception:  # noqa: BLE001
                     _LOGGER.exception("add_inverter API call failed")
                     return self.async_abort(reason="cannot_connect")
@@ -1460,19 +1655,81 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
         )
 
     # ── add: EyBond/SmartESS collector (the collector dials US) ──────────
+    async def async_step_add_collector_inverter(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Choose the model. The cloud builds the inverter from its preset."""
+        presets = await self.hass.async_add_executor_job(_collector_presets)
+        if user_input is not None:
+            chosen = next((p for p in presets if p["id"] == user_input["preset_id"]), None)
+            if chosen is None:
+                return self.async_abort(reason="inverter_not_found")
+            self._add_preset = chosen
+            self._eybond_name = _preset_name(chosen)
+            return await self.async_step_eybond_collector()
+        options = [{"value": p["id"], "label": _preset_name(p) or p["id"]} for p in presets]
+        return self.async_show_form(
+            step_id="add_collector_inverter",
+            data_schema=vol.Schema(
+                {vol.Required("preset_id"): SelectSelector(SelectSelectorConfig(options=options))}
+            ),
+        )
+
     # ── EyBond hooks (see EybondCollectorSteps) ──────────────────────────
+    def _eybond_configs(self) -> list[dict]:
+        configs = (inv.get("harvest_config") for inv in self._inverters())
+        return [c for c in configs if is_eybond_harvest(c)]
+
     def _eybond_exclude_serials(self) -> set[str]:
         """Hide inverters already configured, so the pick is unambiguous."""
-        return {
-            (inv.get("harvest_config") or {}).get("inverter_serial") for inv in self._inverters()
-        } - {None}
+        keys = ("inverter_serial", "collector_pn")
+        return {c[k] for c in self._eybond_configs() for k in keys if c.get(k)}
+
+    def _eybond_known_model_id(self) -> str | None:
+        return (self._add_preset or {}).get("modelId")
 
     def _eybond_running_hub(self):
         state = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id) or {}
         return state.get("eybond_hub")
 
-    async def _eybond_finish(self, harvest_config: dict) -> FlowResult:
-        return await self._append_direct_inverter(harvest_config)
+    async def _eybond_finish(self, harvest_config: dict | None) -> FlowResult:
+        assert harvest_config is not None  # "later" is not offered here
+        harvest_config = with_shared_listener(harvest_config, self._eybond_configs())
+        if self._edit_inverter_id is None:
+            return await self._append_direct_inverter(harvest_config)
+        inverters = self._inverters()
+        for inverter in inverters:
+            if inverter["inverter_id"] == self._edit_inverter_id:
+                inverter["harvest_config"] = harvest_config
+        self._persist_inverters(inverters)
+        return self.async_create_entry(title="", data=dict(self._entry.options))
+
+    async def _collector_preset_of(self, inverter: dict) -> dict | None:
+        """The preset of an inverter read through a collector, or None.
+
+        One that was finished without its collector has the preset alone.
+        """
+        presets = await self.hass.async_add_executor_job(_collector_presets)
+        preset = next((p for p in presets if p["id"] == inverter.get("preset_id")), None)
+        config = inverter.get("harvest_config")
+        if preset is None and is_eybond_harvest(config):
+            preset = {"brand": inverter.get("brand"), "model": inverter.get("model")}
+        if preset is None or (config and not is_eybond_harvest(config)):
+            return None
+        model_id = (config or {}).get("model_id") or preset.get("modelId")
+        return {**preset, "modelId": model_id}
+
+    async def _add_refused(self, err: AddInverterRefused) -> FlowResult:
+        _LOGGER.error("%s", err)
+        if err.code == "ADDON_TOO_OLD":
+            return self.async_abort(
+                reason="addon_too_old",
+                description_placeholders=await _versions(self.hass, err.detail),
+            )
+        return self.async_abort(
+            reason="add_refused",
+            description_placeholders={"reason": err.message or err.code or "?"},
+        )
 
     async def _append_direct_inverter(self, harvest_config: dict) -> FlowResult:
         """Create the inverter server-side, then append it with its config.
@@ -1480,15 +1737,22 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
         Shares `add_inverter` with the entity path -- only what is attached to
         the stored inverter differs, `harvest_config` instead of `entity_map`.
         """
-        if self._add_meta is None:
+        if self._add_preset is not None:
+            added = {"preset_id": self._add_preset["id"]}
+        elif self._add_meta is not None:
+            added = {"inverter": {**self._add_meta, "entityMap": {}, "commands": []}}
+        else:
             return self.async_abort(reason="inverter_not_found")
         session = aiohttp_client.async_get_clientsession(self.hass)
         client = SvitgridApiClient(session, api_base=self._entry.data["api_base"])
         try:
             resp = await client.add_inverter(
                 api_key=self._entry.data["api_key"],
-                inverter={**self._add_meta, "entityMap": {}, "commands": []},
+                integration_version=await async_integration_version(self.hass),
+                **added,
             )
+        except AddInverterRefused as err:
+            return await self._add_refused(err)
         except Exception:  # noqa: BLE001
             _LOGGER.exception("add_inverter API call failed")
             return self.async_abort(reason="cannot_connect")
@@ -1542,6 +1806,12 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
         target = next((i for i in inverters if i["inverter_id"] == self._edit_inverter_id), None)
         if target is None:
             return self.async_abort(reason="inverter_not_found")
+        preset = await self._collector_preset_of(target)
+        if preset is not None:
+            # It has no sensors to map. What can change is its collector.
+            self._add_preset = preset
+            self._eybond_name = _preset_name(preset)
+            return await self.async_step_eybond_collector()
         errors: dict[str, str] = {}
         if user_input is not None:
             cleaned = {f: eid for f, eid in user_input.items() if eid}

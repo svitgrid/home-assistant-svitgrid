@@ -1,0 +1,384 @@
+"""Pairing a SmartESS Wi-Fi stick, through Home Assistant's own flow manager
+(svitgrid D-3743)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import pathlib
+import re
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from homeassistant import config_entries
+from homeassistant.data_entry_flow import FlowResultType
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.svitgrid import config_flow
+from custom_components.svitgrid.api_client import AddInverterRefused
+from custom_components.svitgrid.bundled_presets import load_bundled_preset
+from custom_components.svitgrid.const import DOMAIN
+from custom_components.svitgrid.eybond_at.register_map import OutputMode
+from custom_components.svitgrid.eybond_at.setup import (
+    DiscoveredCollector,
+    DiscoveredStick,
+    Misfit,
+    hub_config_from,
+)
+from custom_components.svitgrid.pairing_client import PairingClaimed, PairingRefused
+from tests.cloud_approval import approve_cloud_claims
+from tests.flow_sleep import patch_flow_sleep
+
+CF = "custom_components.svitgrid.config_flow."
+EVO_6200, EVO_4200 = "anern-evo-6200-smartess-v1", "anern-evo-4200-smartess-v1"
+ANENJI = "anenji-anj-6200-smartess-v1"
+PN, OTHER_PN, SERIAL = "E50000200000000001", "E50000200000000002", "99432604107106"
+STICK = DiscoveredStick(PN, "10.0.0.9", 48)
+OTHER_STICK = DiscoveredStick(OTHER_PN, "10.0.0.8", 24)
+COLLECTOR = DiscoveredCollector(SERIAL, "10.0.0.7", 11, OutputMode(0), "fw")
+TOO_OLD = {"code": "ADDON_TOO_OLD", "error": "too old", "minAddonVersion": "0.40.0"}
+
+
+@pytest.fixture(autouse=True)
+def quiet(enable_custom_integrations):
+    async def no_wait(_):
+        pass
+
+    with (
+        patch("custom_components.svitgrid.async_setup_entry", AsyncMock(return_value=True)),
+        patch(CF + "network_advice", return_value=None),
+        patch(CF + "default_local_ip", return_value="10.0.0.2"),
+        patch_flow_sleep(no_wait),
+    ):
+        yield
+
+
+@pytest.fixture
+def search():
+    """The searches: each takes the next of `.answers`, after `.gate` opens."""
+
+    class Search:
+        answers: list = []
+        calls: list = []
+        gate = None
+
+        async def __call__(self, hass, *, misfits_out, **kw):
+            self.calls.append(kw)
+            if self.gate:
+                await self.gate.wait()
+            answer = self.answers.pop(0)
+            if isinstance(answer, Misfit):
+                misfits_out.append(answer)
+                return []
+            return answer
+
+    s = Search()
+    s.answers, s.calls = [], []
+    with patch(CF + "discover_collectors", s):
+        yield s
+
+
+def inverter(inverter_id, preset_id):
+    preset = load_bundled_preset(preset_id)
+    return {
+        "inverterId": inverter_id,
+        "presetId": preset_id,
+        **{k: preset[k] for k in ("brand", "model", "phases", "hasBattery", "pvStrings")},
+        "entityMap": {},
+        "commands": [],
+    }
+
+
+def preset_of(*args, **kwargs):
+    return load_bundled_preset(next(v for v in (*args, *kwargs.values()) if v.endswith("-v1")))
+
+
+async def pair(hass, *preset_ids, finalize=None):
+    """Pair a claim that names `preset_ids`, up to the first stick question."""
+    inverters = [inverter(f"ha-{i}", p) for i, p in enumerate(preset_ids)]
+    payload = {
+        "edgeDeviceId": "ed",
+        "hardwareId": "ha-0",
+        "apiKey": "k",
+        "householdId": "h",
+        "trustedKeys": [],
+        **inverters[0],
+        "inverters": inverters,
+    }
+    with (
+        patch(CF + "PairingClient") as client_cls,
+        patch(CF + "SvitgridApiClient") as api_cls,
+    ):
+        api_cls.return_value.get_preset = AsyncMock(side_effect=preset_of)
+        client = client_cls.return_value
+        client.start = AsyncMock(return_value={"secret": "s", "code": "C", "expiresIn": 300})
+        client.get_status = AsyncMock(
+            return_value=PairingClaimed(household_id="h", preset_id=preset_ids[0])
+        )
+        client.finalize = AsyncMock(return_value=payload, side_effect=finalize)
+        await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        await hass.async_block_till_done()
+        await approve_cloud_claims(hass)
+        pair.version = client_cls.call_args.kwargs["integration_version"]
+        # An aborted claim has none.
+        return next(iter(hass.config_entries.flow.async_progress()), None)
+
+
+async def answer(hass, flow, data=None):
+    """Answer the step the flow is at."""
+    manager = hass.config_entries.flow
+    with patch(CF + "SvitgridApiClient") as api_cls:
+        api_cls.return_value.get_preset = AsyncMock(side_effect=preset_of)
+        result = await manager.async_configure(flow["flow_id"], data)
+        await hass.async_block_till_done()
+    return result
+
+
+def stored(hass):
+    entries = hass.config_entries.async_entries(DOMAIN)
+    assert len(entries) == 1
+    return entries[0].data["inverters"]
+
+
+class TestPairing:
+    async def test_the_pn_is_stored(self, hass, search):
+        search.answers = [[STICK]]
+        flow = await pair(hass, EVO_6200)
+        assert flow["step_id"] == "eybond_collector"
+        assert search.calls[0]["model_id"] == "anern_evo_6200"
+        result = await answer(hass, flow, {"collector_pn": PN})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        config = stored(hass)[0]["harvest_config"]
+        assert config["collector_pn"] == PN and config["model_id"] == "anern_evo_6200"
+        assert hub_config_from([config]).expected_pns == (PN,)
+
+    async def test_the_cloud_is_told_the_version(self, hass, search):
+        search.answers = [[STICK]]
+        await pair(hass, EVO_6200)
+        manifest = pathlib.Path(config_flow.__file__).parent / "manifest.json"
+        assert pair.version == json.loads(manifest.read_text())["version"]
+
+    async def test_a_long_search_is_shown(self, hass, search):
+        search.answers, search.gate = [[STICK]], asyncio.Event()
+
+        async def look():
+            while not (flows := hass.config_entries.flow.async_progress()) or (  # noqa: ASYNC110
+                flows[0]["step_id"] != "eybond_search"
+            ):
+                await asyncio.sleep(0.01)
+            flow = await hass.config_entries.flow.async_configure(flows[0]["flow_id"])
+            search.gate.set()
+            return flow
+
+        looking = asyncio.create_task(look())
+        flow = await pair(hass, EVO_6200)
+        shown = await looking
+        assert shown["type"] is FlowResultType.SHOW_PROGRESS
+        assert shown["progress_action"] == "eybond_search"
+        assert shown["description_placeholders"]["inverter"] == "Anern EVO-6200"
+        assert flow["step_id"] == "eybond_collector"
+        assert len(search.calls) == 1
+
+    async def test_two_stick_inverters_get_one_question_each(self, hass, search):
+        search.answers = [[STICK], [OTHER_STICK], [COLLECTOR]]
+        flow = await pair(hass, EVO_6200, EVO_4200, ANENJI)
+        second = await answer(hass, flow, {"collector_pn": PN})
+        assert second["description_placeholders"]["inverter"] == "Anern EVO-4200"
+        third = await answer(hass, flow, {"collector_pn": OTHER_PN})
+        assert third["step_id"] == "eybond_collector"
+        await answer(hass, flow, {"inverter_serial": SERIAL})
+        assert [c["exclude"] for c in search.calls] == [set(), {PN}, {PN, OTHER_PN}]
+        configs = [i["harvest_config"] for i in stored(hass)]
+        assert [c.get("collector_pn") for c in configs] == [PN, OTHER_PN, None]
+        assert configs[2]["inverter_serial"] == SERIAL
+        hub_config_from(configs)
+
+    async def test_the_second_one_can_wait(self, hass, search):
+        search.answers = [[STICK], []]
+        flow = await pair(hass, EVO_6200, EVO_4200)
+        menu = await answer(hass, flow, {"collector_pn": PN})
+        assert menu["step_id"] == "eybond_nothing"
+        result = await answer(hass, flow, {"next_step_id": "eybond_later"})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        first, second = stored(hass)
+        assert first["harvest_config"]["collector_pn"] == PN
+        assert not second.get("harvest_config")
+
+    async def test_the_address_of_the_second_one_is_added(self, hass, search):
+        search.answers = [[], [STICK], [], [OTHER_STICK]]
+        flow = await pair(hass, EVO_6200, EVO_4200)
+        assert flow["step_id"] == "eybond_network"
+        ours = {"advertised_ip": "10.0.0.2"}
+        await answer(hass, flow, ours | {"collector_ip": "10.0.0.9"})
+        await answer(hass, flow, {"collector_pn": PN})
+        await answer(hass, flow, {"next_step_id": "eybond_network"})
+        await answer(hass, flow, ours | {"collector_ip": "10.0.0.8"})
+        await answer(hass, flow, {"collector_pn": OTHER_PN})
+        config = hub_config_from([i["harvest_config"] for i in stored(hass)])
+        assert config.announce_target == "10.0.0.9,10.0.0.8"
+        assert config.expected_pns == (PN, OTHER_PN)
+
+    @pytest.mark.parametrize(
+        ("misfit", "step"),
+        [
+            (Misfit("battery", PN, 24.0), "eybond_wrong_battery"),
+            (Misfit("family", SERIAL), "eybond_wrong_stick"),
+            (Misfit("no_pn", "10.0.0.9"), "eybond_no_pn"),
+            (Misfit("unknown", "10.0.0.9"), "eybond_unknown"),
+        ],
+    )
+    async def test_a_stick_that_does_not_fit_is_named(self, hass, search, misfit, step):
+        search.answers = [misfit, [STICK]]
+        flow = await pair(hass, EVO_6200)
+        assert flow["step_id"] == step
+        again = await answer(hass, flow, {"next_step_id": "eybond_search_again"})
+        assert again["step_id"] == "eybond_collector"
+
+    async def test_an_old_add_on_is_told_so(self, hass, search):
+        results = []
+        real = config_flow.SvitgridConfigFlow.async_abort
+
+        def abort(self, **kw):
+            results.append(kw)
+            return real(self, **kw)
+
+        refusal = PairingRefused(422, "ADDON_TOO_OLD", "too old", TOO_OLD)
+        with patch.object(config_flow.SvitgridConfigFlow, "async_abort", abort):
+            await pair(hass, EVO_6200, finalize=[refusal])
+        assert results[0]["reason"] == "addon_too_old"
+        assert results[0]["description_placeholders"]["minimum"] == "0.40.0"
+
+
+@pytest.fixture
+def station(hass):
+    def make(**data):
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            version=2,
+            data={
+                "api_base": "https://api.test",
+                "api_key": "k",
+                "inverters": [
+                    {
+                        "inverter_id": "ha-anenji",
+                        "brand": "Anenji",
+                        "model": "ANJ-6200",
+                        "preset_id": ANENJI,
+                        "entity_map": {},
+                        "harvest_config": {
+                            "protocol": "eybond_at",
+                            "listen_port": 8900,
+                            "model_id": "anenji_anj_6200",
+                            "inverter_serial": SERIAL,
+                        },
+                    }
+                ],
+                **data,
+            },
+        )
+        entry.add_to_hass(hass)
+        return entry
+
+    return make
+
+
+@pytest.fixture
+def cloud():
+    client = AsyncMock()
+    client.add_inverter.return_value = inverter("ha-new", EVO_6200)
+    with patch(CF + "SvitgridApiClient", return_value=client):
+        yield client
+
+
+async def configure(hass, entry, *answers):
+    manager = hass.config_entries.options
+    result = await manager.async_init(entry.entry_id)
+    for data in answers:
+        result = await manager.async_configure(result["flow_id"], data)
+        await hass.async_block_till_done()
+    return result
+
+
+class TestARunningStation:
+    ADD = ({"next_step_id": "add_collector_inverter"}, {"preset_id": EVO_6200})
+
+    async def test_an_anern_is_added(self, hass, search, station, cloud):
+        entry, search.answers = station(), [[STICK]]
+        result = await configure(hass, entry, *self.ADD, {"collector_pn": PN})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert search.calls[0]["exclude"] == {SERIAL}
+        kwargs = cloud.add_inverter.await_args.kwargs
+        assert kwargs["preset_id"] == EVO_6200 and "inverter" not in kwargs
+        assert kwargs["integration_version"]
+        old, new = entry.data["inverters"]
+        assert (new["inverter_id"], new["harvest_config"]["collector_pn"]) == ("ha-new", PN)
+        hub = hub_config_from([old["harvest_config"], new["harvest_config"]])
+        assert hub.listen_port == 8900
+
+    @pytest.mark.parametrize(
+        ("body", "reason"), [(TOO_OLD, "addon_too_old"), ({"error": "full"}, "add_refused")]
+    )
+    async def test_a_refusal_is_told(self, hass, search, station, cloud, body, reason):
+        entry, search.answers = station(), [[STICK]]
+        cloud.add_inverter.side_effect = AddInverterRefused(
+            422, body.get("code"), body["error"], body
+        )
+        result = await configure(hass, entry, *self.ADD, {"collector_pn": PN})
+        assert (result["type"], result["reason"]) == (FlowResultType.ABORT, reason)
+        assert len(entry.data["inverters"]) == 1
+
+    async def test_a_replaced_stick_is_picked_by_edit(self, hass, search, station, cloud):
+        entry, search.answers = (
+            station(),
+            [[DiscoveredCollector("7", "10.0.0.7", 11, OutputMode(0), "")]],
+        )
+        await configure(
+            hass,
+            entry,
+            {"next_step_id": "edit_inverter"},
+            {"inverter_id": "ha-anenji"},
+            {"inverter_serial": "7"},
+        )
+        config = entry.data["inverters"][0]["harvest_config"]
+        assert (config["inverter_serial"], config["listen_port"]) == ("7", 8900)
+        cloud.add_inverter.assert_not_awaited()
+
+    async def test_one_finished_without_its_stick_gets_it_by_edit(self, hass, search, station):
+        late = {"inverter_id": "ha-late", "preset_id": EVO_6200, "entity_map": {}}
+        entry, search.answers = station(inverters=[late]), [[STICK]]
+        await configure(
+            hass,
+            entry,
+            {"next_step_id": "edit_inverter"},
+            {"inverter_id": "ha-late"},
+            {"collector_pn": PN},
+        )
+        assert entry.data["inverters"][0]["harvest_config"]["collector_pn"] == PN
+
+    async def test_a_station_without_an_account_is_not_offered_it(self, hass, station):
+        menu = await configure(hass, station(local_only=True))
+        assert "add_collector_inverter" not in menu["menu_options"]
+
+
+@pytest.mark.parametrize("path", ["strings.json", "translations/en.json", "translations/uk.json"])
+def test_every_new_screen_has_its_text(path):
+    base = pathlib.Path(config_flow.__file__).parent
+    data = json.loads((base / path).read_text(encoding="utf-8"))
+    steps = {
+        "eybond_collector",
+        "eybond_wrong_battery",
+        "eybond_wrong_stick",
+        "eybond_no_pn",
+        "eybond_unknown",
+        "eybond_nothing",
+    }
+    for section in ("config", "options"):
+        assert steps <= set(data[section]["step"])
+        assert "{inverter}" in data[section]["progress"]["eybond_search"]
+        assert "{minimum}" in data[section]["abort"]["addon_too_old"]
+        for step in steps:
+            text = data[section]["step"][step]["description"]
+            assert set(re.findall(r"{(\w+)}", text)) <= {"inverter", "stick", "battery"}
+    assert "add_collector_inverter" in data["options"]["step"]["init"]["menu_options"]

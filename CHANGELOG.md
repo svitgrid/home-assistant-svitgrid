@@ -1,8 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.39.0 — unreleased
+
+### Added
+- **An Anern EVO-4200 or EVO-6200 is read through its SmartESS Wi-Fi stick.**
+  Two new presets name the models. The integration takes the stick over on the
+  local network, as it does for an Anenji, and reads the inverter every 5
+  minutes. The inverter tells no serial number, so the stick's PN stands for
+  it, and an Anern and an Anenji can share one Home Assistant (svitgrid
+  D-3743).
+- **An inverter with a SmartESS Wi-Fi stick can be added to a station that
+  already runs.** Svitgrid, Configure, "Add an inverter with a SmartESS Wi-Fi
+  stick". While it looks for the new stick, a connected one may reconnect up
+  to three times.
+- **"Edit an inverter" changes the Wi-Fi stick**, after a stick was replaced
+  or when the pairing was finished without it.
 
 ### Changed
+- The search for a Wi-Fi stick shows its progress. It still takes 12 seconds,
+  and waits up to 45 seconds only while a stick is being recognized. When a
+  stick answers that does not fit the model, or does not tell its PN, the
+  screen says so instead of asking about the network.
+- A pairing with several inverters on Wi-Fi sticks asks for the stick of each.
+- The integration tells the Svitgrid cloud its version when it pairs and when
+  it adds an inverter. When the cloud needs a newer one, the screen names it.
 - **Anenji SMG writes use Svitgrid's one identity allowlist.** Which
   settings open on which protocol 1, 2 and 11 inverter (protocol, device type
   and, where it matters, the exact firmware) now comes from

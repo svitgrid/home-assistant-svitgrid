@@ -380,8 +380,7 @@ class DiscoveredCollector:
 class DiscoveredStick:
     """The Wi-Fi stick of a PI30 inverter, as a pairing form would show it.
 
-    The inverter itself tells no serial, so the stick's PN stands for it. It
-    is printed on the stick.
+    The inverter itself tells no serial, so the stick's PN stands for it.
     """
 
     pn: str
