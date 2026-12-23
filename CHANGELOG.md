@@ -41,6 +41,10 @@
 - **An address typed for Home Assistant itself is stored only when it is
   needed**, in a container or on a second network. It was kept for the whole
   station, so after Home Assistant got a new address no stick was called back.
+  All the sticks of a station are told one address. So on a station with a
+  stick that works without a typed one, a typed address serves the search only,
+  and a stick that can reach Home Assistant only at another address is not
+  called back after it drops.
 - **The dialog can be closed after the code was used.** The station is created
   without the stick, instead of staying in the cloud with no integration.
 - When the preset cannot be fetched during a pairing, the bundled one is used,

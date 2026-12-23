@@ -160,6 +160,7 @@ class TestDiscoverUpstream:
 class FakeHass:
     is_stopping: bool = False
     tasks: list = field(default_factory=list)
+    data: dict = field(default_factory=dict)
 
     def async_create_background_task(self, coro, name=None):
         task = asyncio.create_task(coro, name=name)

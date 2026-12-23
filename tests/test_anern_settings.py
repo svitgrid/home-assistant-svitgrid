@@ -107,11 +107,19 @@ def command(hass):
         {"inverterId": endpoint.INVERTER_ID, "setting": "buzzer", "value": 0},
         command_id="cmd-1",
     )
+    other = endpoint._make_signed_body(
+        private_key,
+        "admin",
+        "set_inverter_setting",
+        {"inverterId": endpoint.INVERTER_ID, "setting": "backlight", "value": 0},
+        command_id="cmd-1",
+    )
     view = SvitgridCommandsView()
 
-    async def post(executor):
+    async def post(executor, *, another=False):
         endpoint._install_executor(hass, endpoint.INVERTER_ID, executor)
-        request = endpoint._FakeRequest(hass, island_key_header=endpoint.ISLAND_KEY, body=body)
+        sent = other if another else body
+        request = endpoint._FakeRequest(hass, island_key_header=endpoint.ISLAND_KEY, body=sent)
         response = await view.post(request)
         return response.status, json.loads(response.body)
 
@@ -141,6 +149,20 @@ async def test_the_app_hangs_up_and_asks_again(command):
     await asyncio.sleep(0.01)
     executor.may_end.set()
     assert (await again)[1]["result"] == UNKNOWN
+    assert len(executor.calls) == 1
+
+
+@pytest.mark.parametrize("running", [True, False])
+async def test_another_write_under_the_same_id_is_refused(command, running):
+    """The id is not signed. The first answer says nothing about the second."""
+    executor = Executor()
+    if running:
+        executor.may_end.clear()
+    first = asyncio.create_task(command(executor))
+    await asyncio.sleep(0.01)
+    assert await command(executor, another=True) == (409, {"error": "command_id_reused"})
+    executor.may_end.set()
+    assert (await first)[0] == 200
     assert len(executor.calls) == 1
 
 

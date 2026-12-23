@@ -15,7 +15,7 @@ from custom_components.svitgrid.executors.pi30_stick_executor import (
     SnapshotFailed,
 )
 from custom_components.svitgrid.eybond_at.pi30_settings import REFUSAL_CODES
-from custom_components.svitgrid.eybond_at.session import Pi30Unanswered
+from custom_components.svitgrid.eybond_at.session import LATE_MS, Pi30Unanswered
 
 from .eybond_bench import run_bench
 from .eybond_pi30_stick import PN, QPIRI_4200, AnernStick
@@ -255,6 +255,54 @@ class TestASetterWithNoGoodAnswer:
         result, stick, _ = write_once("outputPriority", 2, stick)
         failed(result, "pi30_write_unconfirmed")
         assert stick.setters == ["POP02"]
+
+
+class TestTheLateReplyOutlivesTheConnection:
+    """The stick can bring the ACK of a setter to its next connection."""
+
+    @pytest.mark.parametrize("binary", [True, False])
+    def test_a_redial(self, binary):
+        stick = AnernStick(binary=binary)
+        at = {}
+
+        def silent(_command):
+            at["first"] = stick.bench.now
+            stick.dial()
+
+        def answers(command):
+            at["next"] = stick.bench.now
+            return stick.apply(command)
+
+        stick.on |= {"PDa": silent, "PDx": answers}
+
+        async def run(_bench, stick, executor):
+            failed(await executor.write("buzzer", 0), "pi30_write_unconfirmed")
+            assert (await executor.write("backlight", 0))["ok"]
+
+        with_stick(run, stick)
+        assert stick.setters == ["PDa", "PDx"]
+        assert at["next"] - at["first"] >= LATE_MS / 1000
+
+    def test_a_hub_that_stops_and_the_one_after_it(self):
+        """A reload of the entry in the middle of a write."""
+        stick = AnernStick()
+        stick.on["PDa"] = lambda _c: None
+
+        async def run(bench, stick, executor):
+            write = asyncio.ensure_future(executor.write("buzzer", 0))
+            await bench.until(lambda: stick.setters)
+            began = bench.now
+            await bench.hub.stop()
+            failed(await write, "pi30_write_unconfirmed")
+            assert bench.now - began < 5
+            bench.hub = bench.another_hub()
+            await bench.hub.start()
+            await bench.until(lambda: bench.hub.session_for_pn(PN) is not None)
+            again = Pi30StickExecutor(hub=bench.hub, pn=PN, model_id="anern_evo_6200")
+            assert (await again.write("backlight", 0))["ok"]
+            assert bench.now - began >= LATE_MS / 1000
+
+        assert with_stick(run, stick).setters == ["PDa", "PDx"]
 
 
 class TestTheLineBeforeTheSetter:

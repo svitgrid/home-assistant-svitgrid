@@ -237,14 +237,21 @@ class Bench:
         self._ports = 0
         self.clouds: list[Cloud] = []
         self.closings: list[str] = []
-        self.hub = EybondAtHub(
-            HubConfig(**config),
+        self._config = config
+        self.late_until_ms: dict[str, int] = {}
+        self.hub = self.another_hub()
+        for stick in self.sticks:
+            stick.bench = self
+
+    def another_hub(self) -> EybondAtHub:
+        """As after a reload of the entry."""
+        return EybondAtHub(
+            HubConfig(**self._config),
+            late_until_ms=self.late_until_ms,
             ip_provider=lambda: "10.0.0.2",
             clock=lambda: asyncio.get_running_loop().time(),
             on_diag=lambda text: self.closings.append(text) if "closing: " in text else None,
         )
-        for stick in self.sticks:
-            stick.bench = self
 
     def next_port(self) -> int:
         self._ports += 1

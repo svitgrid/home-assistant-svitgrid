@@ -607,7 +607,7 @@ class TestARunningStation:
             assert inverter["harvest_config"].get("advertised_ip") == after
         # A running hub announces its stored address unless told otherwise.
         told = search.calls[-1]["harvest_config"].get("advertised_ip")
-        assert told == (typed if typed == local else after)
+        assert told == (typed or after)
 
     async def test_one_finished_without_its_stick_gets_it_by_edit(self, hass, search, station):
         late = {"inverter_id": "ha-late", "preset_id": EVO_6200, "entity_map": {}}
@@ -653,6 +653,9 @@ def test_every_new_screen_has_its_text(path):
         for step in steps:
             text = data[section]["step"][step]["description"]
             assert set(re.findall(r"{(\w+)}", text)) <= {"inverter", "stick", "battery"}
+    for step in ("eybond_network", "eybond_network_silent", "eybond_network_unheard"):
+        text = data["options"]["step"][step]["description"]
+        assert "only for this search" in text or "лише під час цього пошуку" in text
     doors = data["options"]["step"]["init"]["menu_options"]
     assert "add_collector_inverter" in doors
     # This door leads to a stick too.

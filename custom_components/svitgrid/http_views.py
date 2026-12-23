@@ -752,9 +752,9 @@ class SvitgridCommandsView(HomeAssistantView):
     def __init__(self) -> None:
         # commandId → monotonic timestamp of first dispatch
         self._seen_commands: dict[str, float] = {}
-        # commandId → when it began, and its answer once there is one. Only for
-        # an executor that `repeats_answer`.
-        self._answers: dict[str, tuple[float, asyncio.Task]] = {}
+        # commandId → when it began, what was signed, and its answer once there
+        # is one. Only for an executor that `repeats_answer`.
+        self._answers: dict[str, tuple[float, tuple[str, dict], asyncio.Task]] = {}
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -780,7 +780,7 @@ class SvitgridCommandsView(HomeAssistantView):
         expired = [k for k, ts in self._seen_commands.items() if now - ts > _DEDUPE_TTL_S]
         for k in expired:
             del self._seen_commands[k]
-        for k in [k for k, (ts, _) in self._answers.items() if now - ts > _DEDUPE_TTL_S]:
+        for k in [k for k, (ts, _, _) in self._answers.items() if now - ts > _DEDUPE_TTL_S]:
             del self._answers[k]
 
     @staticmethod
@@ -993,7 +993,11 @@ class SvitgridCommandsView(HomeAssistantView):
         if command_id is not None:
             self._prune_seen(now)
             if command_id in self._answers:
-                status, answer = await asyncio.shield(self._answers[command_id][1])
+                _, signed, task = self._answers[command_id]
+                # The id itself is not signed.
+                if signed != (signed_command, signed_payload):
+                    return self._json_error(409, "command_id_reused")
+                status, answer = await asyncio.shield(task)
                 return self._answered(status, answer | {"deduped": True})
             if command_id in self._seen_commands:
                 return self.json({"ok": True, "deduped": True})
@@ -1050,7 +1054,7 @@ class SvitgridCommandsView(HomeAssistantView):
                 name="svitgrid_command",
             )
             if command_id is not None:
-                self._answers[command_id] = (now, task)
+                self._answers[command_id] = (now, (signed_command, signed_payload), task)
             return self._answered(*await asyncio.shield(task))
 
         try:

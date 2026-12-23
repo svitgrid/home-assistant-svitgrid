@@ -175,6 +175,7 @@ class CollectorSession:
         max_timeout_ms: int | None = None,
         line: LineGate | None = None,
         may_be_pi30: Callable[[], bool] = lambda: False,
+        late_until_ms: dict[str, int] | None = None,
     ) -> None:
         self.address = address
         self.slave_id = slave_id
@@ -216,6 +217,9 @@ class CollectorSession:
         self._answer_ms: int | None = None
         self.last_answer_ms: int | None = None
         self._quiet_until_ms = 0
+        # Until when a late reply can come, by PN. The hub's: a stick can bring
+        # one to its next connection.
+        self._late_by_pn = {} if late_until_ms is None else late_until_ms
         self._late_until_ms = 0
         self._scheduler = TxnScheduler(txn_timeout_ms=self._max_timeout_ms)
         self._buf = b""
@@ -391,7 +395,8 @@ class CollectorSession:
     @property
     def late_s(self) -> float:
         """How long the reply of an unanswered command can still come."""
-        return max(0, self._late_until_ms - self._now_ms()) / 1000
+        until = max(self._late_until_ms, self._late_by_pn.get(self.collector_pn, 0))
+        return max(0, until - self._now_ms()) / 1000
 
     async def pi30_command(
         self,
@@ -522,6 +527,8 @@ class CollectorSession:
             self._waiter = None
             if want is _Want.FORWARD and waiter is not None and not _answered(waiter):
                 self._late_until_ms = self._now_ms() + LATE_MS
+                if self.collector_pn is not None:
+                    self._late_by_pn[self.collector_pn] = self._late_until_ms
             free()
             # Also when the caller was cancelled: see `pi30_command`.
             if want is _Want.BARE and waiter is not None and not _answered(waiter):

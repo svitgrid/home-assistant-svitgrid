@@ -239,7 +239,8 @@ class EybondCollectorSteps:
 
         Outside a container it can be read, and a stored one is wrong after the
         router gives Home Assistant another. So the present one is not stored,
-        and a station that does without one never gets one.
+        and a station that does without one never gets one: every stick is told
+        the same address, and the others work with the present one.
         """
         configs = self._eybond_configs()
         typed = (self._eybond_network or {}).get("advertised_ip")
@@ -253,11 +254,10 @@ class EybondCollectorSteps:
         return None if address == present else address
 
     def _eybond_searched_listener(self) -> dict[str, str]:
-        """The listener for one search. A running hub that has a stale address
-        needs to be told the present one."""
+        """The listener for one search: what the owner typed is announced, also
+        when it is not stored."""
         typed = (self._eybond_network or {}).get("advertised_ip")
-        present = {"advertised_ip": typed} if typed and typed == default_local_ip() else {}
-        return self._eybond_listener() | present
+        return self._eybond_listener() | ({"advertised_ip": typed} if typed else {})
 
     def _eybond_listener(self) -> dict[str, str]:
         """Where the search looks and what it announces. It is stored so too,

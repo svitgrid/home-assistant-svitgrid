@@ -189,8 +189,11 @@ class EybondAtHub:
         ip_provider: Callable[[], str] = default_local_ip,
         clock: Callable[[], float] = time.monotonic,
         on_diag: Callable[[str], None] | None = None,
+        late_until_ms: dict[str, int] | None = None,
     ) -> None:
         self._config = config
+        # By PN. The owner's, when it has to outlive this hub.
+        self._late_until_ms = {} if late_until_ms is None else late_until_ms
         self._ip_provider = ip_provider
         self._clock = clock
         self._on_diag = on_diag
@@ -782,6 +785,7 @@ class EybondAtHub:
             on_diag=self._on_diag,
             line=self._lines.setdefault(address, LineGate(self._config.request_pause_s)),
             may_be_pi30=lambda: self._may_try_pi30(session),
+            late_until_ms=self._late_until_ms,
         )
         self._sessions[key] = session
         self._accepted(session)

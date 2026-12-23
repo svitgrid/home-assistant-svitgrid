@@ -274,6 +274,9 @@ def hub_config_from(harvest_configs: list[dict]) -> HubConfig:
     return base
 
 
+LATE_REPLIES_KEY = "svitgrid_eybond_late_replies"
+
+
 async def start_eybond_hub(
     *,
     hass,
@@ -287,7 +290,11 @@ async def start_eybond_hub(
 
     `inverters` are dicts with `inverter_id` and `harvest_config`.
     """
-    hub = EybondAtHub(hub_config_from([inv["harvest_config"] for inv in inverters]))
+    hub = EybondAtHub(
+        hub_config_from([inv["harvest_config"] for inv in inverters]),
+        # Outlives a reload of the entry in the middle of a write.
+        late_until_ms=hass.data.setdefault(LATE_REPLIES_KEY, {}),
+    )
     await hub.start()
     tasks: dict[str, object] = {}
     for inv in inverters:

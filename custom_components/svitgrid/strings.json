@@ -277,7 +277,7 @@
       },
       "eybond_network": {
         "title": "Network settings",
-        "description": "Enter Home Assistant's address on your home network, and the address of the Wi-Fi stick. Your router shows both. Svitgrid still looks everywhere else too, so a stick that gets a new address later is found.",
+        "description": "Enter Home Assistant's address on your home network, and the address of the Wi-Fi stick. Your router shows both. Svitgrid still looks everywhere else too, so a stick that gets a new address later is found.\n\nEvery Wi-Fi stick of a station calls Home Assistant at the same address. If one already works without a typed address, the address of Home Assistant that you type here is used only for this search.",
         "data": {
           "advertised_ip": "Home Assistant's address on your home network",
           "collector_ip": "Address of the Wi-Fi stick"
@@ -363,7 +363,7 @@
       },
       "eybond_network_silent": {
         "title": "No Wi-Fi stick answered",
-        "description": "Home Assistant announced itself as {announced} across {subnet} and listened on TCP port {port}. The addresses are already known and working, so there is nothing to correct below.\n\nThat leaves the inverter:\n• It is powered on, and its Wi-Fi stick has joined the network.\n• The Wi-Fi stick answers a ping from another machine on the same network.\n• It is on the same subnet as {subnet}. A Wi-Fi stick on a different subnet or a guest Wi-Fi network cannot be reached.\n\nIf the address of the Wi-Fi stick is known and it is outside that range, enter it below.",
+        "description": "Home Assistant announced itself as {announced} across {subnet} and listened on TCP port {port}. The addresses are already known and working, so there is nothing to correct below.\n\nThat leaves the inverter:\n• It is powered on, and its Wi-Fi stick has joined the network.\n• The Wi-Fi stick answers a ping from another machine on the same network.\n• It is on the same subnet as {subnet}. A Wi-Fi stick on a different subnet or a guest Wi-Fi network cannot be reached.\n\nIf the address of the Wi-Fi stick is known and it is outside that range, enter it below.\n\nEvery Wi-Fi stick of a station calls Home Assistant at the same address. If one already works without a typed address, the address of Home Assistant that you type here is used only for this search.",
         "data": {
           "advertised_ip": "Home Assistant's address on your home network",
           "collector_ip": "Address of the Wi-Fi stick"
@@ -371,7 +371,7 @@
       },
       "eybond_network_unheard": {
         "title": "No Wi-Fi stick answered",
-        "description": "Home Assistant is announcing from {local_ip} and listening on TCP port {port}.\n\nWorth checking:\n• The inverter is powered on and its Wi-Fi stick is on the same network as Home Assistant.\n• Home Assistant can be reached at {local_ip} from that network. A virtual machine using NAT, or a host-only adapter, is not reachable; use a bridged adapter.\n• The network carries broadcast between the two. If it does not, enter the address of the Wi-Fi stick below to reach it directly.\n• Nothing else is already using port {port} on this machine.",
+        "description": "Home Assistant is announcing from {local_ip} and listening on TCP port {port}.\n\nWorth checking:\n• The inverter is powered on and its Wi-Fi stick is on the same network as Home Assistant.\n• Home Assistant can be reached at {local_ip} from that network. A virtual machine using NAT, or a host-only adapter, is not reachable; use a bridged adapter.\n• The network carries broadcast between the two. If it does not, enter the address of the Wi-Fi stick below to reach it directly.\n• Nothing else is already using port {port} on this machine.\n\nEvery Wi-Fi stick of a station calls Home Assistant at the same address. If one already works without a typed address, the address of Home Assistant that you type here is used only for this search.",
         "data": {
           "advertised_ip": "Home Assistant's address on your home network",
           "collector_ip": "Address of the Wi-Fi stick"
