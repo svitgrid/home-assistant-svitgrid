@@ -499,3 +499,77 @@ def test_a_total_from_the_strings_is_added_as_the_cloud_adds_it():
     data = {"pvPower": 103, **{f"pvPower{i}": v for i, v in enumerate(strings, 1)}}
     _warnings, _corrected, sanitized = _validated(data)
     assert sanitized["pvPower"] == 5726.200000000001
+
+
+def _wired(*channels) -> dict:
+    """The cloud's `solarConfig`, one string per channel; None names no input."""
+    return {"strings": [{} if c is None else {"mpptChannel": c} for c in channels]}
+
+
+@pytest.mark.parametrize(
+    ("solar_config", "pv_strings", "expected"),
+    [
+        (_wired(3, 1, 3), 1, (1, 3)),
+        (_wired(None), 1, None),
+        (None, 1, None),
+        ({"strings": "PV3"}, 1, None),
+        (_wired("3", 0, 2.5, 2), None, (1, 2)),
+        (_wired(True, 7, 3.0), None, (1, 3)),
+        # Two strings or fewer: string N is input N.
+        (_wired(None, 3), 2, (1, 3)),
+        (_wired(3), 1, (3,)),
+        # Three or more with one unset: inputs 1 to pvStrings as well (D-4057).
+        (_wired(None, None, 2), None, (1, 2)),
+        (_wired(None, 2, None, 2), 4, (1, 2, 3, 4)),
+        (_wired(None, None, None, 4), 2, (1, 2, 4)),
+        (_wired(None, 2, 2), 9, (1, 2, 3, 4, 5, 6)),
+        (_wired(None, 2, 2), 2.5, (1, 2)),
+    ],
+)
+def test_the_wired_inputs_are_read_as_the_cloud_reads_them(solar_config, pv_strings, expected):
+    ctx = pipeline.InverterContext.from_json({"solarConfig": solar_config, "pvStrings": pv_strings})
+    assert ctx.pv_mppt_channels == expected
+
+
+@pytest.mark.parametrize(
+    ("ctx", "stored", "warning"),
+    [
+        (
+            {"pvStrings": 1, "solarConfig": _wired(3)},
+            (0, 0, 1411, 1411),
+            "pvPower1 600W on an inverter whose strings use input PV3 — "
+            "phantom MPPT read, clamped to 0",
+        ),
+        (
+            {"pvStrings": 2, "solarConfig": _wired(2, 3)},
+            (0, 0, 1411, 1411),
+            "pvPower1 600W on an inverter whose strings use inputs PV2/PV3 — "
+            "phantom MPPT read, clamped to 0",
+        ),
+        ({"solarConfig": _wired(1, 3)}, (600, 0, 1411, 2011), None),
+        (
+            {"pvStrings": 1, "solarConfig": _wired(None)},
+            (600, 0, 0, 600),
+            "pvPower3 1411W on a 1-string inverter — phantom MPPT read, clamped to 0",
+        ),
+    ],
+)
+def test_only_the_wired_inputs_are_stored(ctx, stored, warning):
+    """D-2535: with a named input, PV1 and PV2 are judged too."""
+    reading = {
+        "inverterId": "inv-1",
+        "timestamp": "2026-10-07T12:00:00.000Z",
+        "pvPower": 2011,
+        "pvPower1": 600,
+        "pvPower2": 0,
+        "pvPower3": 1411,
+        "batteryPower": 0,
+        "batteryVoltage": 52,
+        "batterySoc": 64,
+        "gridPower": 0,
+        "loadPower": 500,
+    }
+    result = pipeline.process(reading, {"modelId": "deye_sg05lp1", **ctx}, None, now=_RECEIVED_AT)
+    kept = tuple(result.store_data[k] for k in ("pvPower1", "pvPower2", "pvPower3", "pvPower"))
+    assert kept == stored
+    assert (result.warnings or [None])[0] == warning

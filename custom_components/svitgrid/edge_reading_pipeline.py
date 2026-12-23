@@ -72,6 +72,33 @@ def _finite(v: Any) -> bool:
     return _is_num(v) and math.isfinite(v)
 
 
+def valid_mppt_channel(raw: Any) -> int | None:
+    """A whole number from 1 to 6, or None: the cloud reads any other value as
+    one the owner never gave."""
+    if isinstance(raw, bool) or not isinstance(raw, int | float) or raw not in range(1, 7):
+        return None
+    return int(raw)
+
+
+def read_pv_mppt_channels(solar_config: Any, pv_strings: float | None) -> tuple[int, ...] | None:
+    """The PV inputs the owner's strings are wired to, or None when no string
+    names one. Port of reading-core `readPvMpptChannels` (svitgrid D-2535)."""
+    strings = solar_config.get("strings") if isinstance(solar_config, dict) else None
+    if not isinstance(strings, list):
+        return None
+    named = [
+        valid_mppt_channel(s.get("mpptChannel")) if isinstance(s, dict) else None for s in strings
+    ]
+    if all(c is None for c in named):
+        return None
+    one_to_one = len(strings) <= 2
+    channels = {c or (i + 1 if one_to_one else 1) for i, c in enumerate(named)}
+    # An unset string is an unanswered question: it hides no input (D-4057).
+    if not one_to_one and None in named and pv_strings is not None and pv_strings % 1 == 0:
+        channels.update(range(1, min(int(pv_strings), 6) + 1))
+    return tuple(sorted(channels))
+
+
 @dataclass(frozen=True)
 class InverterContext:
     """What the pipeline reads from the inverter's adopt details (the
@@ -90,6 +117,7 @@ class InverterContext:
     derive_hooks: tuple[str, ...] | None = None
     gen_port_mode: float | None = None
     pv_strings: float | None = None
+    pv_mppt_channels: tuple[int, ...] | None = None
     phases: float | None = None
     battery_capacity_wh: float | None = None
     battery_chemistry: str | None = None
@@ -141,6 +169,7 @@ class InverterContext:
             derive_hooks=hooks,
             gen_port_mode=n("genPortMode"),
             pv_strings=n("pvStrings"),
+            pv_mppt_channels=read_pv_mppt_channels(j.get("solarConfig"), n("pvStrings")),
             phases=n("phases"),
             battery_capacity_wh=n("batteryCapacityWh"),
             battery_chemistry=s("batteryChemistry"),
@@ -1110,22 +1139,31 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
             s[k] = 0
             corrected.append(k)
 
+    # The inputs the strings name, PV1 and PV2 included. With none named,
+    # inputs 1 to `pvStrings`, and PV1 and PV2 are never judged (D-2535).
     pv_strings = ctx.pv_strings
-    if pv_strings is not None and pv_strings > 0:
+    wired = ctx.pv_mppt_channels
+    if wired or (pv_strings is not None and pv_strings > 0):
+        if wired:
+            trusted = set(wired)
+            setup = (
+                f"an inverter whose strings use input{'s' if len(wired) > 1 else ''} "
+                + "/".join(f"PV{c}" for c in wired)
+            )
+        else:
+            trusted = {i for i in range(1, 7) if i <= max(2, pv_strings)}
+            setup = f"a {js_num(pv_strings)}-string inverter"
         string_sum_before_clamp = 0
         for i in range(1, 7):
             v = s.get(f"pvPower{i}")
             if _is_num(v) and v > 0:
                 string_sum_before_clamp += v
         phantom_watts = 0
-        for i in range(3, 7):
+        for i in range(1, 7):
             k = f"pvPower{i}"
             v = s.get(k)
-            if i > pv_strings and _is_num(v) and v > 0:
-                warnings.append(
-                    f"{k} {js_num(v)}W on a {js_num(pv_strings)}-string inverter — "
-                    "phantom MPPT read, clamped to 0"
-                )
+            if i not in trusted and _is_num(v) and v > 0:
+                warnings.append(f"{k} {js_num(v)}W on {setup} — phantom MPPT read, clamped to 0")
                 phantom_watts += v
                 s[k] = 0
                 corrected.append(k)

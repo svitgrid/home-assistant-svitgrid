@@ -40,6 +40,10 @@
 - **A reading is stored when a PV string that is not set up gives power**, on an
   island as in the cloud. Its power is still left out, but the reading is no
   longer refused as an "impossible deficit" (svitgrid D-4236).
+- **The power of a string on PV3 or higher is kept on an island** when the app
+  sends which input each string is wired to. An ED board's reading was judged by
+  the number of strings only, so one string on PV3 was stored as 0 W. This
+  needs a version of the app that sends the inputs.
 - **A signed local request cannot be sent again after a restart.** A copy of one
   taken on the home network was accepted a second time when Home Assistant had
   restarted in the minutes that the request was good for. Used requests are now

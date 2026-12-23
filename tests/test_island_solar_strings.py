@@ -10,6 +10,7 @@ status advertises `string_outage` so the app knows it may send them.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from unittest.mock import patch
@@ -116,8 +117,8 @@ async def test_a_signed_layout_is_kept(hass: HomeAssistant):
     assert resp.status == 200, _body(resp)
     assert _body(resp) == {"ok": True, "stringCount": 2}
     layout = (await solar_strings_store(hass)).layout("inv-1")
-    # Only what the rule reads is kept.
-    assert layout == {"strings": TWO, "inverterName": "Deye"}
+    # Only what the string alert and the reading pipeline read is kept.
+    assert layout == {"strings": [{**TWO[0], "mpptChannel": 1}, TWO[1]], "inverterName": "Deye"}
 
 
 async def test_the_layout_survives_a_restart(hass: HomeAssistant, hass_storage):
@@ -130,6 +131,65 @@ async def test_the_layout_survives_a_restart(hass: HomeAssistant, hass_storage):
     await again.load()
 
     assert again.layout("inv-1") == {"strings": TWO, "inverterName": None}
+
+
+async def test_the_wired_input_survives_a_restart(hass: HomeAssistant, hass_storage):
+    admin = _Admin()
+    await _station(hass, admin)
+    await _post(hass, admin.request(inverterId="inv-1", strings=[{"id": "PV1", "mpptChannel": 3}]))
+    await (await solar_strings_store(hass)).flush()
+
+    again = SolarStringsStore(hass)
+    await again.load()
+
+    assert again.layout("inv-1")["strings"] == [{"id": "PV1", "mpptChannel": 3}]
+
+
+@pytest.mark.parametrize("channel", [None, "3", True, 0, 7, -1, 2.5, [3], {}])
+async def test_a_wrong_input_reads_as_not_sent(hass: HomeAssistant, channel):
+    """As the cloud reads it; the rest of the message counts."""
+    admin = _Admin()
+    await _station(hass, admin)
+
+    resp = await _post(
+        hass, admin.request(inverterId="inv-1", strings=[{**TWO[0], "mpptChannel": channel}])
+    )
+
+    assert resp.status == 200, _body(resp)
+    assert (await solar_strings_store(hass)).layout("inv-1")["strings"] == [TWO[0]]
+
+
+async def test_an_input_changed_after_the_signature_is_refused(hass: HomeAssistant):
+    admin = _Admin()
+    await _station(hass, admin)
+    for before, after in (({"mpptChannel": 1}, {"mpptChannel": 3}), ({}, {"mpptChannel": 3})):
+        body = admin.request(inverterId="inv-1", strings=[{**TWO[0], **before}])
+        body["signedData"]["strings"] = [{**TWO[0], **after}]
+
+        resp = await _post(hass, body)
+
+        assert (resp.status, _body(resp)) == (403, {"error": "signature_invalid"})
+    assert (await solar_strings_store(hass)).layout("inv-1") is None
+
+
+async def test_the_first_callers_get_one_store(hass: HomeAssistant, hass_storage):
+    """The first reading after a restart comes beside a message of the app: a
+    second store would write over what the message changed."""
+    hass_storage["svitgrid_solar_strings"] = {
+        "version": 1,
+        "key": "svitgrid_solar_strings",
+        "data": {"inverters": {"inv-1": {"strings": TWO, "inverterName": None}}},
+    }
+    load = SolarStringsStore.load
+
+    async def slow(self):
+        await asyncio.sleep(0)
+        await load(self)
+
+    with patch.object(SolarStringsStore, "load", slow):
+        one, two = await asyncio.gather(solar_strings_store(hass), solar_strings_store(hass))
+    assert one is two
+    assert two.layout("inv-1")["strings"] == TWO
 
 
 async def test_an_empty_layout_clears_the_inverter(hass: HomeAssistant):

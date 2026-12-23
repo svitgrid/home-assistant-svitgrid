@@ -1094,10 +1094,11 @@ class SvitgridIslandSolarStringsView(HomeAssistantView):
 
     `signedData`: `{action: "solar_strings", inverterId, inverterName?, strings,
     nonce, ts}`, `strings` the inverter's `solarConfig.strings` as the app
-    saves them to the cloud. Only each string's `id` and `peakPowerWp` are
-    kept (`solar_strings.py`); an empty list drops the inverter's setup. The
-    island Telegram bot reads it for the string-outage alert (svitgrid
-    D-2155), which the cloud's weekly sweep never runs on a local-only island.
+    saves them to the cloud. Only each string's `id`, `peakPowerWp` and
+    `mpptChannel` are kept (`solar_strings.py`); an empty list drops the
+    inverter's setup. The island Telegram bot reads it for the string-outage
+    alert (svitgrid D-2155), which the cloud's weekly sweep never runs on a
+    local-only island, and the edge reading pipeline for the wired PV inputs.
 
     404 `unknown_inverter` for an inverter this station does not serve.
     """
@@ -1224,6 +1225,21 @@ def _adopt_inverters(raw) -> list[dict] | None:
             return None
         inverters.append({k: item[k] for k in EDGE_ADOPT_INVERTER_KEYS if k in item})
     return inverters
+
+
+async def _keep_adopted_strings(hass, raw: list[dict]) -> None:
+    """Keep each inverter's `strings` as `/island/solar-strings` keeps them, so
+    the first reading of the box is judged by the wired inputs. An inverter
+    sent without them keeps what it has; malformed ones never fail the adopt."""
+    for item in raw:
+        if "strings" not in item:
+            continue
+        strings = valid_strings(item["strings"])
+        name_ok, name = valid_name(item.get("inverterName"))
+        if strings is None or not name_ok:
+            _LOGGER.warning("The solar strings of %s are malformed", item["inverterId"])
+            continue
+        await (await solar_strings_store(hass)).async_set(item["inverterId"], strings, name)
 
 
 def _adopt_zigbee_devices(raw) -> tuple[list[dict], list[dict]]:
@@ -1397,6 +1413,9 @@ class SvitgridEdgeAdoptView(HomeAssistantView):
     the answer, and the answer adds `zigbeeSkipped`: the malformed entries,
     each `{index, ieee?}`.
 
+    An inverter may carry `strings` and `inverterName`, as in
+    `/island/solar-strings`. They are kept there, not on the box's entry.
+
     `boxCommands` (svitgrid D-2204) are the phone's signatures over the
     `add_inverter` each inverter gets when the box binds, read from
     `/edge/adopt/board-commands`. Each is kept for the inverter it fits and
@@ -1468,6 +1487,7 @@ class SvitgridEdgeAdoptView(HomeAssistantView):
             code = await keystore.async_issue_pair_code(device_id)
             state = await keystore.load()
             expires_at = state.edge_boxes[device_id].pair_code_expires_at
+        await _keep_adopted_strings(hass, signed["inverters"])
         edge_refusals(hass).pop(device_id, None)
         _LOGGER.info(
             "Edge box %s adopted over the LAN with %d inverter(s)", device_id, len(inverters)

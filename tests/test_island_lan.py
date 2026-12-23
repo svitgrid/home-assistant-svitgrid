@@ -759,6 +759,70 @@ async def test_edge_adopt_creates_box_and_issues_code(hass: HomeAssistant):
     assert state.edge_box_for_pair_code(code) == (box, "ok")
 
 
+_STRINGS = [{"id": "PV1", "peakPowerWp": 3000, "mpptChannel": 3}]
+
+
+async def test_edge_adopt_keeps_the_strings_beside_the_box(hass: HomeAssistant):
+    """The first reading after a move is judged by the wired inputs (D-2535).
+    The box's own config, which it is served back, has no strings."""
+    from custom_components.svitgrid.solar_strings import solar_strings_store
+
+    admin = _Admin()
+    ks = await _keystore(hass, admin)
+    _entry(hass)
+    sent = {**_INV_DEYE, "strings": _STRINGS, "inverterName": "Deye"}
+
+    resp = await _adopt(hass, admin, "EC-1", sent)
+
+    assert resp.status == 200, _body(resp)
+    assert (await ks.load()).edge_boxes["EC-1"].inverters == {"inv-1": _INV_DEYE}
+    store = await solar_strings_store(hass)
+    assert store.layout("inv-1") == {"strings": _STRINGS, "inverterName": "Deye"}
+
+    # An app that sends none changes none; an empty list is "no panels".
+    await _adopt(hass, admin, "EC-1", _INV_DEYE)
+    assert store.layout("inv-1")["strings"] == _STRINGS
+    await _adopt(hass, admin, "EC-1", {**_INV_DEYE, "strings": []})
+    assert store.layout("inv-1") is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"strings": "PV3"},
+        {"strings": [{"peakPowerWp": "3000"}]},
+        {"strings": None},
+        {"strings": [{}], "inverterName": 5},
+    ],
+)
+async def test_edge_adopt_with_malformed_strings_still_adopts(hass: HomeAssistant, fields):
+    from custom_components.svitgrid.solar_strings import solar_strings_store
+
+    admin = _Admin()
+    ks = await _keystore(hass, admin)
+    _entry(hass)
+
+    resp = await _adopt(hass, admin, "EC-1", {**_INV_DEYE, **fields})
+
+    assert resp.status == 200, _body(resp)
+    assert "EC-1" in (await ks.load()).edge_boxes
+    assert (await solar_strings_store(hass)).layout("inv-1") is None
+
+
+async def test_a_refused_adopt_keeps_no_strings(hass: HomeAssistant):
+    from custom_components.svitgrid.solar_strings import solar_strings_store
+
+    admin = _Admin()
+    await _keystore(hass, admin)
+    _entry(hass)
+    await _adopt(hass, admin, "EC-1", _INV_DEYE)
+
+    resp = await _adopt(hass, admin, "EC-2", {**_INV_DEYE, "strings": _STRINGS})
+
+    assert resp.status == 409
+    assert (await solar_strings_store(hass)).layout("inv-1") is None
+
+
 async def test_edge_adopt_twice_reissues_code_and_drops_binding(hass: HomeAssistant):
     admin = _Admin()
     ks = await _keystore(hass, admin)
