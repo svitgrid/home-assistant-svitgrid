@@ -50,14 +50,84 @@ class Pi30Stick(Stick):
         elif data.endswith(b"\r") and (reply := self._reply(data)) is not None:
             connection.send(reply)
 
+    def answer(self, command: str) -> bytes | str | None:
+        return self.replies.get(command, "NAK")
+
     def _reply(self, request: bytes) -> bytes | None:
         command = request[:-3].decode("latin-1")
         if frame_request(command) != request:
             return None
         self.asked.append(command)
-        reply = self.replies.get(command, "NAK")
+        reply = self.answer(command)
         return pi30_reply(reply) if isinstance(reply, str) else reply
 
 
 def pi30_reply(text: str) -> bytes:
     return frame_request("(" + text)
+
+
+QPIRI_6200 = (
+    "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 46.0 44.0 56.4 "
+    "54.0 2 30 060 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0"
+)
+QPIRI_4200 = (
+    "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 23.0 20.0 28.2 "
+    "27.0 2 30 060 0 1 1 1 01 0 0 27.0 0 1 23.0 10 22.0"
+)
+_SETTERS = {
+    "POP": 17, "PCP": 18, "MCHGC": 15, "MNCHGC": 15, "MUCHGC": 14, "PBCV": 9,
+    "PBDV": 23, "PCVV": 11, "PBFT": 12, "PSDV": 10,
+}  # fmt: skip
+
+
+class AnernStick(Pi30Stick):
+    """An Anern EVO that keeps what it is told, unless a test says otherwise.
+
+    `on` maps a command, or the letters it begins with, to a function that is
+    called in place of the inverter and returns the reply, as `replies` does.
+    """
+
+    def __init__(self, *a, qpiri=QPIRI_6200, qflag="EakuvxyzDbj", qid="96332309100452", **kw):
+        super().__init__(*a, **kw)
+        self.fields = qpiri.split()
+        self.flags = qflag
+        self.replies |= {"QMOD": "B", "QMCHGCR": "010 020 060 070", "QMUCHGCR": "002 010"}
+        self.replies["QID"] = qid
+        self.on: dict[str, object] = {}
+
+    def _reply(self, request: bytes) -> bytes | None:
+        if request[:4] == b"\x05\x06\x13\x99":
+            self.asked.append("CSO")
+            self.fields[17] = "0"
+            return request
+        return super()._reply(request)
+
+    @property
+    def setters(self) -> list[str]:
+        return [c for c in self.asked if c[0] in "PM" or c == "CSO"]
+
+    def answer(self, command: str) -> bytes | str | None:
+        for start, handler in self.on.items():
+            if command.startswith(start):
+                return handler(command)
+        if command == "QPIRI":
+            return " ".join(self.fields)
+        if command == "QFLAG":
+            return self.flags
+        return self.apply(command) or self.replies.get(command, "NAK")
+
+    def apply(self, command: str) -> str | None:
+        """Keeps the value of a setter. None for any other command."""
+        letters = command.rstrip("0123456789.")
+        if letters in _SETTERS:
+            text = command[len(letters) :]
+            place = _SETTERS[letters] - 1
+            self.fields[place] = text if "." in text else str(int(text)).zfill(2)
+            return "ACK"
+        if command[:2] in ("PE", "PD") and len(command) == 3:
+            on, off = self.flags[1:].split("D")
+            on, off = on.replace(command[2], ""), off.replace(command[2], "")
+            on, off = (on + command[2], off) if command[1] == "E" else (on, off + command[2])
+            self.flags = f"E{on}D{off}"
+            return "ACK"
+        return None

@@ -414,9 +414,7 @@ class CollectorSession:
         """
         request = frame_request(command)
         if self.framing is CollectorFraming.BINARY:
-            raw = await self.forward_rtu(
-                request, timeout_s, turn_s=turn_s, after_late=after_late
-            )
+            raw = await self.forward_rtu(request, timeout_s, turn_s=turn_s, after_late=after_late)
         else:
             raw = await self._raw_turn(
                 _Want.BARE, lambda _tid: request, timeout_s, turn_s, after_late
@@ -476,7 +474,7 @@ class CollectorSession:
                 free = await self._take_turn()
                 # Inside the turn, so that no other command can go unanswered
                 # in the meantime.
-                while after_late and self.late_s and not self._closed:
+                while after_late and self.late_s and not self._closed:  # noqa: ASYNC110
                     await asyncio.sleep(min(self.late_s, 0.5))
             return free
         except BaseException as err:
