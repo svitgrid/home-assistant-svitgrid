@@ -4,6 +4,7 @@ run_readings_loop. Inverters without harvest_config keep the entity loop."""
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -290,7 +291,9 @@ async def test_config_entry_command_poller_receives_keystore(hass, enable_custom
 
 
 @pytest.mark.asyncio
-async def test_only_an_smg_inverter_gets_the_smg_settings(hass, enable_custom_integrations):
+async def test_only_an_smg_inverter_gets_the_smg_settings(
+    hass, enable_custom_integrations, tmp_path
+):
     """An Anern shares the hub with an Anenji and has none of its registers.
     Each harvest loop gets its own routing key (svitgrid D-3743)."""
     from custom_components.svitgrid import async_setup_entry
@@ -311,6 +314,14 @@ async def test_only_an_smg_inverter_gets_the_smg_settings(hass, enable_custom_in
     ]
     entry.add_to_hass(hass)
     hass.config_entries.async_update_entry(entry, data={**entry.data, "inverters": inverters})
+    hass.config.config_dir = str(tmp_path)
+    # A rule's deadline passed while Home Assistant was off.
+    from custom_components.svitgrid.eybond_at.pi30_rules import Hold, Row
+    from custom_components.svitgrid.pi30_holds import pi30_hold_store
+
+    holds = pi30_hold_store(hass)
+    before = Hold("cmd-1", 1_750_000_000_000, {"maxChargeCurrent": Row(60, (80,))})
+    await holds.save("ha-anern", "max_charge_current", before, ())
 
     loop = "custom_components.svitgrid.eybond_at.setup.run_eybond_harvest_loop"
     with (
@@ -336,8 +347,17 @@ async def test_only_an_smg_inverter_gets_the_smg_settings(hass, enable_custom_in
     executors = state["executors_by_inverter"]
     assert {k: type(e).__name__ for k, e in executors.items()} == {
         "ha-anenji": "EybondSmgSettingsExecutor",
-        "ha-anern": "Pi30StickExecutor",
+        "ha-anern": "Pi30RuleExecutor",
     }
+    # It is looked at in the setup, before the first command can come.
+    hold, _ended = await holds.state("ha-anern", "max_charge_current")
+    assert hold.reached and hold.rows == before.rows
+    journal = hass.data[DOMAIN]["operations_journal"]
+    row = (await journal.async_list(object_id="ha-anern"))["operations"][0]
+    assert (row["command"], row["status"]) == ("restore_battery_charge_current", "failed")
+    assert row["result"]["error"] == "pi30_stick_offline"
+    deadlines = state["pi30_deadline_task"]
+    assert not deadlines.done()
     # What a write read back is what the app is served next.
     state["settings_snapshots"]["ha-anern"] = {
         "inverter_id": "ha-anern",
@@ -358,3 +378,11 @@ async def test_only_an_smg_inverter_gets_the_smg_settings(hass, enable_custom_in
     assert [i for d, i in ir.async_get(hass).issues if d == DOMAIN] == [
         f"stick_not_chosen_{entry.entry_id}_ha-late"
     ]
+
+    from custom_components.svitgrid import async_unload_entry
+
+    with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock()):
+        await async_unload_entry(hass, entry)
+    await asyncio.gather(deadlines, return_exceptions=True)
+    assert deadlines.cancelled()
+    assert pi30_hold_store(hass) is holds, "a reload keeps what the file has not taken"

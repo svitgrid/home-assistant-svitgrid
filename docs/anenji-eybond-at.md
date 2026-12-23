@@ -385,10 +385,21 @@ Modbus. It shares the hub with the SMG II inverters.
   and the refusal codes of the phone. They are read with the settings sync,
   served on `/settings`, and copied to the cloud unless the station is an
   island.
-- **A write** arrives only as a signed command on the home network. A rule, a
-  calendar event and a cloud command are refused. The setter leaves once. Its
-  result comes from a read-back, never from the ACK alone. A result that
-  nothing shows is `pi30_write_unconfirmed`.
+- **A write by the owner** arrives only as a signed command on the home network.
+  The setter leaves once. Its result comes from a read-back, never from the ACK
+  alone. A result that nothing shows is `pi30_write_unconfirmed`.
+- **A rule or a calendar event** arrives only through the cloud's command queue,
+  as one of the eight commands in `RULE_COMMANDS` (`pi30_rules.py`).
+  `Pi30RuleExecutor` runs them. The queue takes nothing else for an Anern, and
+  the island scheduler and the home network take no rule. The signature must
+  name the command and the inverter, also when `envelopeEnforce` is off. The
+  contract is `tests/fixtures/anern_rule_commands.json`, vendored from the
+  monorepo and replayed by `tests/test_anern_rule_vectors.py`.
+- **The owner's values** are in `pi30_holds.db` before a rule's setter leaves.
+  Home Assistant looks at the deadlines once a minute and at each start, without
+  the cloud. A stick that is away keeps its record. While the file cannot be
+  used, no rule runs. A damaged file is moved aside as `.damaged-<time>`, with an
+  error in the log.
 - **A repeated command id** gets the first answer for 5 minutes, also while the
   first is still running. The answers are kept in memory, so a restart of Home
   Assistant forgets them.

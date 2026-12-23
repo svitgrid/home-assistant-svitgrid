@@ -58,7 +58,9 @@ from .envelope_check import (
     value_bounds_refusal,
     value_bounds_target_id,
 )
+from .executors.pi30_rule_executor import Pi30RuleExecutor
 from .eybond_at.ges_settings import is_manual_ges_write
+from .eybond_at.pi30_rules import RULE_COMMANDS
 from .eybond_at.setup import is_eybond_harvest
 from .eybond_at.smg_settings import is_manual_smg_write
 from .file_log import LOG_SUBDIR
@@ -1197,7 +1199,10 @@ async def process_command(
     tuya_set_state = (
         cmd_type == "set_state" and tuya_host is not None and bool(command.get("tuyaDeviceId"))
     )
-    if cmd_type in DISPATCHABLE_COMMANDS or tuya_set_state:
+    # A rule or an event of an Anern on its Wi-Fi stick (svitgrid D-3743). Two
+    # of its commands are for no other inverter of this add-on.
+    rule_executor = _anern_rule_executor(cmd_type, command, executors_by_inverter)
+    if cmd_type in DISPATCHABLE_COMMANDS or tuya_set_state or rule_executor is not None:
         payload = command.get("payload") or {}
         inverter_id = payload.get("inverterId")
         # svitgrid D-1939: the signature covers `signedEventData` only, and
@@ -1262,6 +1267,12 @@ async def process_command(
             is_manual_smg_write(cmd_type, payload) or is_manual_ges_write(cmd_type, payload)
         ):
             action, refusal = ACTION_REFUSE, "unsupported"
+        # A rule of an Anern runs only when the signature names the command and
+        # the inverter, at every level: `command` and `payload` are unsigned.
+        if action != ACTION_REFUSE and rule_executor is not None:
+            unnamed = next((f for f in failed if f in _NAMED_BY_THE_SIGNATURE), None)
+            if unnamed is not None:
+                action, refusal = ACTION_REFUSE, f"envelope_{unnamed}"
         # An SRNE schedule command (svitgrid D-4094) runs only the identity,
         # values and expected values its signature carries, at every level.
         if action != ACTION_REFUSE:
@@ -1321,15 +1332,19 @@ async def process_command(
             )
             return
 
+        success = True
         try:
-            if getattr(executor, "manual_only", None) is True:
+            if rule_executor is not None:
+                success, result = await rule_executor.dispatch_rule(cmd_id, cmd_type, payload)
+            elif getattr(executor, "manual_only", None) is True:
                 raise NotImplementedError("written only from the home network")
             # P2A A5: generic dispatch instead of hardcoded
             # set_battery_charge. BaseExecutor.dispatch routes unknown
             # command names to NotImplementedError so SmgIiExecutor (which
             # only knows set_battery_charge) keeps working unchanged;
             # YamlDispatcher overrides dispatch to handle all 4 commands.
-            result = await executor.dispatch(cmd_type, payload)
+            else:
+                result = await executor.dispatch(cmd_type, payload)
         except NotImplementedError as err:
             _LOGGER.info(
                 "Executor doesn't support %s — ACKing as unsupported",
@@ -1371,7 +1386,7 @@ async def process_command(
             api_client=api_client,
             api_key=api_key,
             command_id=cmd_id,
-            success=True,
+            success=success,
             result=result,
             our_private_key=our_private_key,
             our_signing_key_id=our_signing_key_id,
@@ -1392,6 +1407,31 @@ async def process_command(
         our_signing_key_id=our_signing_key_id,
         executor_version=executor_version,
     )
+
+
+def _anern_rule_executor(
+    cmd_type: Any, command: dict[str, Any], executors_by_inverter: dict | None
+) -> Pi30RuleExecutor | None:
+    """The executor of an Anern on its Wi-Fi stick, for one of the signed rule
+    commands. An Anern on an ED board has another executor, and takes none."""
+    if cmd_type not in RULE_COMMANDS:
+        return None
+    inverter_id = (command.get("payload") or {}).get("inverterId")
+    if not isinstance(inverter_id, str):
+        return None
+    executor = (executors_by_inverter or {}).get(inverter_id)
+    return executor if isinstance(executor, Pi30RuleExecutor) else None
+
+
+# The envelope checks that say what a signature was given for.
+_NAMED_BY_THE_SIGNATURE = frozenset(
+    {
+        "authorized_commands_missing",
+        "command_not_authorized",
+        "inverter_id_missing",
+        "inverter_mismatch",
+    }
+)
 
 
 async def _run_tuya_set_state(

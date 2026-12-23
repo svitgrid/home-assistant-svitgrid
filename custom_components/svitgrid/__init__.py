@@ -57,7 +57,12 @@ from .edge_entities import EdgeEntitiesCoordinator
 from .entry_reload import consume_listener_reload_skip
 from .executors import create_executor
 from .executors.edge_box import EdgeBoxExecutor
-from .executors.pi30_stick_executor import Pi30StickExecutor
+from .executors.pi30_rule_executor import (
+    Pi30RuleExecutor,
+    check_deadlines_safely,
+    run_deadline_loop,
+    wall_clock_ms,
+)
 from .executors.smg_settings_executor import EybondSmgSettingsExecutor
 from .executors.yaml_dispatcher import YamlDispatcher
 from .eybond_at.setup import is_eybond_harvest, start_eybond_hub
@@ -90,9 +95,10 @@ from .local_pairing import PAIRING_PHONE_KEY
 from .mqtt_control import MqttControlState
 from .mqtt_wake import run_loop as run_mqtt_wake_loop
 from .ocpp.setup import async_start_ocpp_host, lan_ip_source
-from .operations_journal import OperationsJournal
+from .operations_journal import SOURCE_INVERTER, OperationsJournal, now_iso, record_safely
 from .outage_schedule import OutageSchedule, run_outage_schedule_loop
 from .panel import register_panel, remove_panel
+from .pi30_holds import pi30_hold_store
 from .preset_refresh import refresh_entry_inverters
 from .reading_sender import Cadence, run_sender_loop
 from .reading_store import ReadingStore, history_box_inverters, history_keeps_inverters
@@ -1207,6 +1213,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     scheduler_task = None
     settings_sync_task = None
     charge_cap_task = None
+    pi30_deadline_task = None
     # The model of each inverter the integration harvests itself, which the
     # island scheduler holds a battery charge current cap's target to.
     harvest_models: dict[str, str | None] = {}
@@ -1673,18 +1680,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # writes, but a raw MEASURED 24 V table on a 48 V unit is simply
             # wrong, not merely unconfirmed, so writes to those six would be
             # refused as out-of-range rather than flagged unconfirmed).
+            pi30_executors: list[Pi30RuleExecutor] = []
             for inv in eybond_inverters:
                 if pn := inv["harvest_config"].get("collector_pn"):
                     # A PI30 inverter has none of the SMG registers. Its
                     # settings-sync reads go through this executor too.
-                    executors_by_inverter[inv["inverter_id"]] = Pi30StickExecutor(
+                    executor = Pi30RuleExecutor(
                         hub=eybond_hub,
                         pn=pn,
                         model_id=inv["harvest_config"].get("model_id") or "",
                         on_read_back=functools.partial(
                             note_pi30_read_back, settings_snapshots, inv["inverter_id"]
                         ),
+                        inverter_id=inv["inverter_id"],
+                        holds=pi30_hold_store(hass),
+                        now_ms=wall_clock_ms,
+                        on_deadline=functools.partial(
+                            _journal_deadline, operations_journal, inv["inverter_id"]
+                        ),
                     )
+                    # A deadline that passed while Home Assistant was off comes
+                    # before the first command.
+                    await check_deadlines_safely(executor)
+                    pi30_executors.append(executor)
+                    executors_by_inverter[inv["inverter_id"]] = executor
                     continue
                 executors_by_inverter[inv["inverter_id"]] = EybondSmgSettingsExecutor(
                     hub=eybond_hub,
@@ -1693,6 +1712,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     nominal_pack_voltage=int(
                         inv["harvest_config"].get("battery_nominal_voltage", 24)
                     ),
+                )
+            if pi30_executors:
+                # On an island too: a hold may be older than the island.
+                pi30_deadline_task = hass.async_create_background_task(
+                    run_deadline_loop(hass, pi30_executors), name="svitgrid_pi30_deadlines"
                 )
         except Exception:  # never block setup -- fail-open
             _LOGGER.exception(
@@ -1752,6 +1776,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "scheduler_task": scheduler_task,
         "settings_sync_task": settings_sync_task,
         "charge_cap_task": charge_cap_task,
+        "pi30_deadline_task": pi30_deadline_task,
         "island_report_task": island_report_task,
         "outage_schedule_task": outage_schedule_task,
         "history_upload_task": history_upload_task,
@@ -1818,6 +1843,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "scheduler_task",
         "settings_sync_task",
         "charge_cap_task",
+        "pi30_deadline_task",
         "island_report_task",
         "outage_schedule_task",
         "history_upload_task",
@@ -1845,6 +1871,22 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.get(DOMAIN, {}).pop("bms_report_store", None)
     hass.data.get(DOMAIN, {}).pop("operations_journal", None)
     return True
+
+
+async def _journal_deadline(
+    journal: OperationsJournal | None, inverter_id: str, command: str, parts: dict
+) -> None:
+    """What an Anern's deadline did without a command. The cloud has no route
+    for it: it sees the settings that the next settings read sends."""
+    await record_safely(
+        journal,
+        source=SOURCE_INVERTER,
+        object_id=inverter_id,
+        command=command,
+        status="executed" if parts["ok"] else "failed",
+        result={"rulePhase": "deadline", **parts},
+        executed_at=now_iso(),
+    )
 
 
 async def _adopt_local_pairing_grant(
