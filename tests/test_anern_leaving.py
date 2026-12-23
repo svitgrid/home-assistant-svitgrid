@@ -725,6 +725,8 @@ def quiet(hass, tmp_path):
         patch(root + "register_views"),
         patch(root + "remove_panel"),
         patch(root + "SvitgridApiClient"),
+        # A changed entry asks for one, and it could run after the test.
+        patch.object(hass.config_entries, "async_reload", AsyncMock()),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch.object(hass.config_entries, "async_unload_platforms", AsyncMock()),
     ]
