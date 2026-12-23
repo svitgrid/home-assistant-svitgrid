@@ -347,6 +347,15 @@ class StubSession:
 @dataclass
 class StubHub:
     sessions: list
+    identifying: bool = False
+    now: float = 0.0
+    pi30_sessions: tuple = ()
+
+    def pairing(self, *, pi30):
+        return contextlib.nullcontext()
+
+    def refused_since(self, _at):
+        return []
 
 
 def identity(serial, mode=OutputMode.SINGLE, protocol=11):

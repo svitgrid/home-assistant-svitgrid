@@ -240,7 +240,7 @@ class TestWhenPi30IsTried:
         stick = Pi30Stick()
 
         async def run(bench):
-            with bench.hub.pairing_pi30():
+            with bench.hub.pairing(pi30=True):
                 stick.dial()
                 await bench.until(found(bench))
             stick.dial()
@@ -249,6 +249,94 @@ class TestWhenPi30IsTried:
 
         anenji = AnenjiStick(address="10.0.0.8")
         run_bench([anenji, stick], run, **ANENJI_ONLY)
+
+    @pytest.mark.parametrize("stick", [Pi30Stick, AnenjiStick], ids=["anern", "anenji"])
+    def test_a_station_with_everybody_here_calls_a_new_one(self, stick):
+        new = stick(
+            "new", "10.0.0.7", **({"serial": "99000000000001"} if stick is AnenjiStick else {})
+        )
+        healthy = AnenjiStick(address="10.0.0.8")
+
+        def is_found(hub):
+            return hub.session_for_pn(PN) if stick is Pi30Stick else hub.session_for(new.serial)
+
+        async def run(bench):
+            new.powerless = True
+            await asyncio.sleep(60)
+            assert healthy.dials == 1
+            new.powerless = False
+            with bench.hub.pairing(pi30=stick is Pi30Stick):
+                started = bench.now
+                assert await bench.until(lambda: is_found(bench.hub)) - started < 5
+                await asyncio.sleep(40)
+            await asyncio.sleep(60)
+            # Found by the first call, so no other one went out.
+            assert (healthy.dials, new.dials) == (2, 1)
+
+        run_bench([healthy, new], run, **ANENJI_ONLY)
+
+    @pytest.mark.parametrize("pi30", [True, False])
+    def test_a_healthy_one_redials_three_times_at_most(self, pi30):
+        healthy = AnenjiStick()
+
+        async def run(bench):
+            await asyncio.sleep(60)
+            with bench.hub.pairing(pi30=pi30):
+                await asyncio.sleep(12)
+                assert healthy.dials <= 3
+                await asyncio.sleep(120)
+            await asyncio.sleep(120)
+
+        run_bench([healthy], run, **ANENJI_ONLY)
+        assert healthy.dials == 4
+
+    def test_hosts_named_one_by_one_are_searched_without_the_healthy_one(self):
+        healthy, new = AnenjiStick(address="10.0.0.8"), Pi30Stick()
+
+        async def run(bench):
+            new.powerless = True
+            await asyncio.sleep(60)
+            new.powerless = False
+            with bench.hub.pairing(pi30=True):
+                await bench.until(found(bench))
+
+        nat = {"announce_target": "10.0.0.8,10.0.0.9", "advertised_ip": "10.0.0.2"}
+        run_bench([healthy, new], run, **ANENJI_ONLY, **nat)
+        assert healthy.dials == 1
+
+    def test_the_ratings_are_read_for_a_pairing_flow_only(self):
+        for binary, config, asked in ((True, PAIRING, 1), (False, PAIRING, 0), (True, OURS, 0)):
+            stick = Pi30Stick(binary=binary)
+            stick.replies["QPIRI"] = "230.0 27.0"
+
+            async def run(bench, expected="230.0 27.0" if asked else None):
+                await bench.until(found(bench))
+                assert bench.hub.session_for_pn(PN).pi30_qpiri == expected
+
+            run_bench([stick], run, **config)
+            assert stick.asked.count("QPIRI") == asked
+
+    def test_a_refused_stick_is_remembered_for_the_flow(self):
+        nameless, strange, mute = (
+            Pi30Stick(pn="", greets=False),
+            Pi30Stick(),
+            AnenjiStick(silent=True),
+        )
+        strange.replies["QPI"] = "PI16"
+
+        for stick, config, no_pn in (
+            (nameless, PAIRING, True),
+            (strange, PAIRING, False),
+            (mute, PAIRING, False),
+        ):
+
+            async def run(bench, stick=stick, no_pn=no_pn):
+                await bench.until(lambda: bench.hub.refused_since(0))
+                refused = bench.hub.refused_since(0)[0]
+                assert (refused.address, refused.no_pn) == (stick.address, no_pn)
+                assert bench.hub.refused_since(bench.hub.now + 1) == []
+
+            run_bench([stick], run, **config)
 
     def test_the_stored_pn_is_what_makes_a_station_look(self):
         config = hub_config_from(
@@ -280,8 +368,15 @@ class TestBesideAnAnenji:
 
         run_bench([AnenjiStick(address=address), Pi30Stick(**kind)], run, **BOTH)
 
-    @pytest.mark.parametrize("count", [2, 4])
-    @pytest.mark.parametrize("kind", [{"greets": False}, {**AT, "delay": 2.5}])
+    @pytest.mark.parametrize(
+        ("kind", "count"),
+        [
+            ({"greets": False}, 2),
+            ({"greets": False}, 5),
+            ({**AT, "delay": 2.5}, 2),
+            ({**AT, "delay": 2.5}, 4),
+        ],
+    )
     def test_silent_sticks_behind_one_address_all_get_their_turn(self, kind, count):
         pns = tuple(f"E5000020000000000{i}" for i in range(count))
 
@@ -433,16 +528,17 @@ class TestTheHealthyOneIsSpared:
         run_bench([anenji, anern], self._five_minutes, **BOTH)
         assert anern.dials <= 7
 
-    def test_a_pairing_flow_is_not_slowed(self):
+    def test_a_pairing_flow_does_not_wait_for_the_slow_pace(self):
         anenji, anern = AnenjiStick(address="10.0.0.8"), Pi30Stick()
         anern.powerless = True
 
         async def run(bench):
             await asyncio.sleep(120)
-            with bench.hub.pairing_pi30():
+            with bench.hub.pairing(pi30=True):
                 since = bench.now
-                await asyncio.sleep(30)
-                assert len(announces(bench, since)) >= 7
+                await asyncio.sleep(12)
+                calls = [at - since for at in announces(bench, since)]
+                assert calls[0] < 1 and len(calls) >= 2
 
         run_bench([anenji, anern], run, **BOTH)
 

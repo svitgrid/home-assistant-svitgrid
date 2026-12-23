@@ -30,6 +30,7 @@ from .hub import (
     EybondAtHub,
     HubConfig,
 )
+from .pi30_reader import PI30_MODELS, rated_battery_volts
 from .register_map import OutputMode
 from .session import TransactionFailed
 
@@ -103,6 +104,10 @@ def build_manual_config(user_input: dict) -> dict:
     serial = (user_input.get("inverter_serial") or "").strip()
     if serial:
         config["inverter_serial"] = serial
+    # The same for a PI30 inverter, which has no serial: its stick's PN.
+    pn = (user_input.get("collector_pn") or "").strip()
+    if pn:
+        config["collector_pn"] = pn
     # Network settings the onboarding form collected. This dict is built
     # field by field, so anything not listed here is SILENTLY DROPPED -- and
     # dropping these leaves the hub announcing from a container address that
@@ -112,6 +117,29 @@ def build_manual_config(user_input: dict) -> dict:
         if value:
             config[key] = value
     return config
+
+
+# What every inverter of the one hub has to agree on (`hub_config_from`).
+_LISTENER_KEYS = (
+    "listen_host",
+    "listen_port",
+    "announce_target",
+    "announce_port",
+    "advertised_ip",
+    "cloud_proxy_host",
+    "cloud_proxy_port",
+)
+
+
+def with_shared_listener(harvest_config: dict, configured: list[dict]) -> dict:
+    """`harvest_config` with the listener of the inverters already set up.
+
+    One that differs stops the hub, and with it every inverter on it.
+    """
+    if not configured:
+        return harvest_config
+    own = {k: v for k, v in harvest_config.items() if k not in _LISTENER_KEYS}
+    return own | {k: configured[0][k] for k in _LISTENER_KEYS if k in configured[0]}
 
 
 def _port(value, name: str, *, allow_ephemeral: bool = False) -> int:
@@ -265,7 +293,8 @@ async def start_eybond_hub(
     for inv in inverters:
         inverter_id = inv["inverter_id"]
         serial = inv["harvest_config"].get("inverter_serial")
-        if not serial and len(inverters) > 1:
+        pn = inv["harvest_config"].get("collector_pn")
+        if not (serial or pn) and len(inverters) > 1:
             # With one inverter the only connection is unambiguous. With
             # several, an unset serial would match nothing and the inverter
             # would silently never publish.
@@ -280,6 +309,7 @@ async def start_eybond_hub(
                 hass=hass,
                 hub=hub,
                 inverter_serial=serial,
+                collector_pn=pn,
                 store=store,
                 cadence=cadence,
                 inverter_id=inverter_id,
@@ -346,6 +376,44 @@ class DiscoveredCollector:
         return f"{self.serial} — {topology}"
 
 
+@dataclass(frozen=True)
+class DiscoveredStick:
+    """The Wi-Fi stick of a PI30 inverter, as a pairing form would show it.
+
+    The inverter itself tells no serial, so the stick's PN stands for it. It
+    is printed on the stick.
+    """
+
+    pn: str
+    address: str
+    # Of the battery the inverter is made for. None when it did not say.
+    battery_volts: float | None = None
+    lan_prefix: str | None = None
+
+    @property
+    def label(self) -> str:
+        parts = [self.pn]
+        if self.battery_volts:
+            parts.append(f"{self.battery_volts:g} V")
+        if not self.lan_prefix or self.address.rsplit(".", 1)[0] == self.lan_prefix:
+            parts.append(self.address)
+        return " — ".join(parts)
+
+
+@dataclass(frozen=True)
+class Misfit:
+    """A stick that is on the network and is not for the inverter being added.
+
+    `reason`: "battery" for another model, "family" for another make,
+    "no_pn" for a stick that did not tell its PN, "unknown" for one that did
+    not say what it is. `stick` is what the owner can recognise it by.
+    """
+
+    reason: str
+    stick: str
+    battery_volts: float | None = None
+
+
 def snapshot_collectors(
     hub, *, exclude: set[str] | None = None, lan_ip: str | None = None
 ) -> list[DiscoveredCollector]:
@@ -373,16 +441,60 @@ def snapshot_collectors(
     return sorted(found, key=lambda c: c.serial)
 
 
+def snapshot_sticks(
+    hub, *, exclude: set[str] | None = None, lan_ip: str | None = None
+) -> list[DiscoveredStick]:
+    """The same for the sticks with a PI30 inverter."""
+    found = [
+        DiscoveredStick(
+            pn=session.collector_pn,
+            address=session.address,
+            battery_volts=rated_battery_volts(session.pi30_qpiri or ""),
+            lan_prefix=lan_ip.rsplit(".", 1)[0] if lan_ip else None,
+        )
+        for session in hub.pi30_sessions
+        if session.collector_pn not in (exclude or set())
+    ]
+    return sorted(found, key=lambda s: s.pn)
+
+
+def _misfits(hub, since: float, model_id: str | None, exclude: set[str]) -> list[Misfit]:
+    """Why nothing on `hub` fits, the most telling reason first."""
+    rated = PI30_MODELS.get(model_id or "")
+    sticks = snapshot_sticks(hub, exclude=exclude)
+    smg = [Misfit("family", c.serial) for c in snapshot_collectors(hub, exclude=exclude)]
+    if rated:
+        out = [Misfit("battery", s.pn, s.battery_volts) for s in sticks] + smg
+    else:
+        out = [Misfit("family", s.pn) for s in sticks]
+    refused = hub.refused_since(since)
+    out += [Misfit("no_pn", r.address) for r in refused if r.no_pn]
+    known = {s.address for s in hub.sessions if s.route_id}
+    out += [Misfit("unknown", r.address) for r in refused if not r.no_pn and r.address not in known]
+    out += [Misfit("unknown", s.address) for s in hub.sessions if not s.route_id and s.connected]
+    return out
+
+
+# The least time a search takes, and the most while a stick is still being
+# asked what it is. A silent one on AT text is known after some 36 s.
+DISCOVERY_SETTLE_S = 12.0
+DISCOVERY_LIMIT_S = 45.0
+_DISCOVERY_POLL_S = 0.25
+
+
 async def discover_collectors(
     hass,
     *,
     running_hub=None,
     harvest_config: dict | None = None,
-    settle_s: float = 12.0,
+    settle_s: float = DISCOVERY_SETTLE_S,
+    limit_s: float = DISCOVERY_LIMIT_S,
     exclude: set[str] | None = None,
     sleep=None,
     lan_ip: str | None = None,
-) -> list[DiscoveredCollector]:
+    model_id: str | None = None,
+    misfits_out: list[Misfit] | None = None,
+) -> list[DiscoveredCollector] | list[DiscoveredStick]:
     """Find collectors on the LAN for a pairing form.
 
     **Reuses the running hub when there is one.** Starting a second listener
@@ -392,23 +504,48 @@ async def discover_collectors(
 
     Only when no hub is running -- the first EyBond inverter on this
     installation -- does this open a temporary one.
+
+    `model_id` decides what fits: a model of `PI30_MODELS` takes sticks whose
+    inverter has its battery, any other one takes SMG collectors. When nothing
+    does, `misfits_out` receives what was there instead.
     """
     waiter = sleep or asyncio.sleep
+    exclude = exclude or set()
     # The address the user told us Home Assistant is on. Used only to tell a
     # real collector address from a NAT gateway in the picker label.
     lan_ip = lan_ip or (harvest_config or {}).get("advertised_ip")
-    if running_hub is not None:
-        # Already serving. Collectors are connected or will be within one
-        # announce interval, so give it a moment rather than answering "none".
-        if not snapshot_collectors(running_hub, exclude=exclude, lan_ip=lan_ip):
-            await waiter(settle_s)
-        return snapshot_collectors(running_hub, exclude=exclude, lan_ip=lan_ip)
+    rated = PI30_MODELS.get(model_id or "")
 
-    hub = EybondAtHub(link_config_from(harvest_config or {"protocol": EYBOND_PROTOCOL}))
+    def fitting(hub):
+        if not rated:
+            return snapshot_collectors(hub, exclude=exclude, lan_ip=lan_ip)
+        sticks = snapshot_sticks(hub, exclude=exclude, lan_ip=lan_ip)
+        return [s for s in sticks if s.battery_volts in (None, rated)]
+
+    async def search(hub):
+        since = hub.now
+        await waiter(settle_s)
+        # An Anenji is known within seconds, so one that is here ends the wait.
+        while hub.identifying and hub.now - since < limit_s and (rated or not fitting(hub)):
+            await waiter(_DISCOVERY_POLL_S)
+        found = fitting(hub)
+        if not found and misfits_out is not None:
+            misfits_out.extend(_misfits(hub, since, model_id, exclude))
+        return found
+
+    if running_hub is not None:
+        if found := fitting(running_hub):
+            return found
+        # Everything that is set up may be here, and then the hub is silent.
+        with running_hub.pairing(pi30=bool(rated)):
+            return await search(running_hub)
+
+    config = link_config_from(harvest_config or {"protocol": EYBOND_PROTOCOL})
+    config.probe_pi30 = bool(rated)
+    hub = EybondAtHub(config)
     await hub.start()
     try:
-        await waiter(settle_s)
-        return snapshot_collectors(hub, exclude=exclude, lan_ip=lan_ip)
+        return await search(hub)
     finally:
         await hub.stop()
 

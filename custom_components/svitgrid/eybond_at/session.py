@@ -182,6 +182,8 @@ class CollectorSession:
         # The stick's own part number. Routes a PI30 connection, once ready.
         self.collector_pn: str | None = None
         self.pi30_qmn: str | None = None
+        # The ratings, as the inverter answered a pairing flow.
+        self.pi30_qpiri: str | None = None
         self.pi30_ready = False
         # It answered nothing, and stayed open for the hub to try PI30.
         self.kept_after_silence = False

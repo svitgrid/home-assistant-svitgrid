@@ -31,7 +31,10 @@ class VirtualLoop(asyncio.SelectorEventLoop):
             if not events:
                 if timeout is None:
                     raise RuntimeError("the bench waits for something that never comes")
-                self.now += max(0.0, timeout)
+                if timeout > 0:
+                    # A timer a hair ahead would spin for ever. A plain 0 is
+                    # work that is ready, and takes no time.
+                    self.now += max(1e-6, timeout)
             return events
 
         self._selector.select = select

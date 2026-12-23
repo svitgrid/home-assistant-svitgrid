@@ -43,6 +43,7 @@ import contextlib
 import logging
 import socket
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
@@ -126,6 +127,11 @@ class HubConfig:
     # on. That call keeps the usual pace this long, then goes out this rarely.
     partial_fast_for_s: float = 30.0
     partial_interval_s: float = 60.0
+    # A pairing flow on a station whose collectors are all here. Each call
+    # makes a healthy one redial, so they are few: once a pass, at most
+    # `pairing_calls` for one flow.
+    pairing_interval_s: float = 6.0
+    pairing_calls: int = 3
     # The longest gap between announces to collectors that were here before.
     announce_backoff_max_s: float = 60.0
     # A collector that was here this recently is called at twice the interval
@@ -153,8 +159,24 @@ class HubConfig:
     probe_pi30: bool = False
 
 
+@dataclass(frozen=True)
+class RefusedStick:
+    """A collector that dialled in and cannot be paired, for a pairing flow."""
+
+    address: str
+    at: float
+    # It is a PI30 inverter, and its stick did not say who it is.
+    no_pn: bool = False
+
+
 class _NotPi30(Exception):
     """Why a connection asked for PI30 is closed."""
+
+    no_pn = False
+
+
+class _NoPn(_NotPi30):
+    no_pn = True
 
 
 class EybondAtHub:
@@ -200,6 +222,10 @@ class EybondAtHub:
         self._next_announce = float("-inf")
         self._way = 0
         self._pi30_pairings = 1 if config.probe_pi30 else 0
+        self._pairings = 0
+        self._pairing_calls_left = 0
+        self._next_pairing_call = float("-inf")
+        self._refused: deque[RefusedStick] = deque(maxlen=16)
         # When the announce was first held since it last went out.
         self._held_from: float | None = None
         # Since when some of ours are here and others are not, and since when
@@ -258,13 +284,38 @@ class EybondAtHub:
         )
 
     @contextlib.contextmanager
-    def pairing_pi30(self) -> Iterator[None]:
-        """Try PI30 on every unknown stick for as long as a pairing flow looks."""
-        self._pi30_pairings += 1
+    def pairing(self, *, pi30: bool) -> Iterator[None]:
+        """Look for a collector that is not configured, while a flow waits.
+
+        A station with every collector here is silent, so nothing new would
+        ever dial in. With `pi30`, PI30 is tried on every unknown stick too.
+        """
+        self._pairings += 1
+        self._pi30_pairings += pi30
+        self._pairing_calls_left = self._config.pairing_calls
+        self._next_pairing_call = float("-inf")
         try:
+            self._send_announce()
             yield
         finally:
-            self._pi30_pairings -= 1
+            self._pairings -= 1
+            self._pi30_pairings -= pi30
+
+    def refused_since(self, at: float) -> list[RefusedStick]:
+        return [r for r in self._refused if r.at >= at]
+
+    @property
+    def now(self) -> float:
+        return self._clock()
+
+    def _pairing_call_due(self, now: float) -> bool:
+        if not (self._pairings and self._config.expected_collectors):
+            return False  # with nobody configured the usual announce looks already
+        if self._pairing_calls_left <= 0 or now < self._next_pairing_call:
+            return False
+        looked_for = self.pi30_sessions if self._pi30_pairings else self.unclaimed()
+        # Another call would make the one that was just found redial.
+        return all(s.route_id in self._wanted for s in looked_for)
 
     @property
     def _wanted(self) -> tuple[str, ...]:
@@ -407,14 +458,15 @@ class EybondAtHub:
         else:
             here = len(self._sessions)
         self._note_partial(here, expected)
-        if expected and here >= expected:
+        now = self._clock()
+        pairing_call = self._pairing_call_due(now)
+        if expected and here >= expected and not pairing_call:
             return  # everyone is here; announcing would only cause redials
         if not expected and self._pi30_pairings and self.pi30_sessions:
             return  # found: a redial would cost a silent stick another 26 s
         if self._hold_for_identification():
             return
-        now = self._clock()
-        if now < self._next_announce:
+        if now < self._next_announce and not pairing_call:
             return
 
         our_ip = self._config.advertised_ip or self._ip_provider()
@@ -433,12 +485,21 @@ class EybondAtHub:
         # met is still missing. Counting UNDIALABLE addresses here is what
         # switched the sweep off after one NAT'd connection, leaving a
         # collector that forgot us with nothing to find.
-        broadcast_needed = not expected or len(dialable) < expected
+        broadcast_needed = not expected or len(dialable) < expected or pairing_call
         targets = list(missing_known)
         configured_targets = [
             a.strip() for a in self._config.announce_target.split(",") if a.strip()
         ]
-        if broadcast_needed and self._must_spare(now):
+        if pairing_call:
+            self._pairing_calls_left -= 1
+            # Half an interval early, as in `_back_off`.
+            self._next_pairing_call = (
+                now + self._config.pairing_interval_s - self._config.announce_interval_s / 2
+            )
+            configured_targets = (
+                self._sparing(configured_targets, connected, missing_known) or configured_targets
+            )
+        elif broadcast_needed and self._must_spare(now):
             if now < self._next_sparing:
                 return
             self._next_sparing = now + 5 * self._config.announce_interval_s
@@ -579,7 +640,7 @@ class EybondAtHub:
     def _must_spare(self, now: float) -> bool:
         """Whether a call that every collector hears has to wait (`hub.dart`)."""
         since = self._partial_since
-        if not self._config.expected_pns or self._pi30_pairings or since is None:
+        if not self._config.expected_pns or since is None:
             return False
         if now - since < self._config.partial_fast_for_s:
             return False
@@ -766,6 +827,7 @@ class EybondAtHub:
             # routes nowhere. Raising here would surface as an unhandled
             # background-task exception and tell the user nothing useful.
             _LOGGER.warning("collector %s did not answer identification: %s", session.address, err)
+            self._refused.append(RefusedStick(session.address, self._clock()))
         except Exception:
             _LOGGER.exception("identify failed for collector %s", session.address)
 
@@ -808,6 +870,7 @@ class EybondAtHub:
             await self._identify_pi30(session, qmn)
         except _NotPi30 as err:
             _LOGGER.warning("collector %s: %s", session.address, err)
+            self._refused.append(RefusedStick(session.address, self._clock(), err.no_pn))
             await session.close(str(err))
         except Exception:
             _LOGGER.exception("PI30 identification failed for collector %s", session.address)
@@ -830,11 +893,18 @@ class EybondAtHub:
             except TransactionFailed as err:
                 self._diag(f"no QMN from {session.address}: {err}")
         session.pi30_qmn = printable(qmn or "")
+        if self._pi30_pairings and session.framing is CollectorFraming.BINARY:
+            # Which model it is. Not on AT text: there an inverter that does
+            # not answer costs the connection.
+            try:
+                session.pi30_qpiri = await session.pi30_command("QPIRI")
+            except TransactionFailed as err:
+                self._diag(f"no QPIRI from {session.address}: {err}")
         if session.collector_pn is None:
             await self._ask_pn(session)
         pn = session.collector_pn
         if pn is None:
-            raise _NotPi30("a PI30 inverter behind a stick that did not tell its PN")
+            raise _NoPn("a PI30 inverter behind a stick that did not tell its PN")
         if not session.connected:
             raise _NotPi30("it left while it was being identified")
         session.pi30_ready = True
@@ -894,6 +964,9 @@ class EybondAtHub:
                 if not data:
                     return
                 if not await session.feed(data):
+                    if session.route_id is None:
+                        # It spoke, and nothing this hub can read.
+                        self._refused.append(RefusedStick(session.address, self._clock()))
                     return
         except (ConnectionError, asyncio.CancelledError):
             return
@@ -940,6 +1013,10 @@ class EybondAtHub:
             await asyncio.sleep(self._config.tick_interval_s)
             for session in list(self._sessions.values()):
                 await session.tick()
+                if self._knows_pi30 and session in self._to_identify.get(session.address, ()):
+                    # It waits for its turn, and a binary stick must not be
+                    # greeted with AT text before that.
+                    continue
                 # Keeps an idle session alive; see HEARTBEAT_IDLE_MS.
                 # On its own: the tick is what ends a wait, so it cannot wait.
                 if not any(t.get_name() == str(id(session)) for t in self._heartbeats):
