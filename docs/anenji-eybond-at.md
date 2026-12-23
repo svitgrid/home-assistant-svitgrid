@@ -413,9 +413,10 @@ Modbus. It shares the hub with the SMG II inverters.
   ends.
 - **One hub has the port.** After a deletion the hub waits up to 60 seconds for
   the stick. A new pairing or another setup stops it first, in 10 seconds at
-  most, and takes the hold over when it has the same stick. Each start of a hub
-  goes through `stick_port`, so two of them never compete. With no hold on record
-  nobody waits.
+  most, and takes the hold over when it has the same stick. With a hold on
+  record, hubs start one at a time (`stick_port`). The search of a pairing form
+  keeps the port until it ends, so a hub that starts meanwhile cannot open it.
+  With no hold on record nobody waits.
 - **A repair notice belongs to one hold**, by its command id. It goes away when
   its value is back, or when a new event takes the hold over. A voltage that has
   no room to go back keeps its notice. When another inverter answers on the
