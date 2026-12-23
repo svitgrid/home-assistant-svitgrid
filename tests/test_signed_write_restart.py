@@ -11,8 +11,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 
-from custom_components.svitgrid import signed_requests
+from custom_components.svitgrid import async_setup, signed_requests
 from custom_components.svitgrid.http_views import SvitgridCommandsView, SvitgridEventsView
 from custom_components.svitgrid.island_lan import SvitgridIslandLeaveView
 from custom_components.svitgrid.tuya_lan import TuyaDeviceCommandView
@@ -271,3 +272,52 @@ async def test_a_socket_switch_is_refused_after_a_restart(hass, clock):
     copy = await TuyaDeviceCommandView().post(request(hass, body | {"commandId": "c-2"}), "sd1")
     assert (copy.status, json.loads(copy.body)) == (403, {"error": "replayed"})
     assert link.switches == [True]
+
+
+async def test_an_id_that_is_no_text_is_a_malformed_request(commands, broken_file):
+    """Kept in memory, a lone surrogate would fail each later write of it."""
+    refused = await commands.post(commands.body(command_id="\ud800"))
+    assert refused == (400, {"error": "bad_request"})
+    # A nonce like that has no bytes to sign.
+    body = commands.body()
+    body["signedEventData"]["nonce"] = "\ud800"
+    assert await commands.post(body) == (403, {"error": "signature_invalid"})
+    broken_file.mend()
+    assert (await commands.post(commands.body(nonce="n-2")))[0] == 200
+    assert commands.executor.dispatch.await_count == 1
+
+
+async def test_a_switch_id_that_is_no_text_is_a_malformed_request(hass, clock):
+    clock.return_value = tuya.NOW_MS
+    admin = tuya._Admin()
+    _, link, _ = await tuya._setup(hass, admin=admin)
+    body = admin.set_state("sd1", True, command_id="\ud800")
+    resp = await TuyaDeviceCommandView().post(tuya._Req(hass, body), "sd1")
+    assert (resp.status, json.loads(resp.body)) == (400, {"error": "bad_request"})
+    assert link.switches == []
+
+
+async def test_the_memory_is_written_when_home_assistant_stops(hass, commands, broken_file):
+    """No later request came to try the file again."""
+    assert await async_setup(hass, {})
+    body = commands.body(command_id="c-1")
+    with patch.object(signed_requests, "RETRY_S", 60):
+        assert (await commands.post(body))[0] == 200
+        broken_file.mend()
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+        await hass.async_block_till_done()
+    commands.restart()
+    assert await commands.post(body) == (200, {"ok": True, "deduped": True})
+    assert await commands.post(body | {"commandId": "c-2"}) == (403, {"error": "replayed"})
+
+
+async def test_a_stop_with_a_broken_file_or_nothing_to_write_is_quiet(
+    hass, commands, broken_file, caplog
+):
+    assert await async_setup(hass, {})
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+    assert broken_file.connect.call_count == 0
+    await commands.post(commands.body())
+    await signed_requests.async_save_memory(hass)
+    assert len([r for r in caplog.records if "signed_requests.db" in r.getMessage()]) == 1

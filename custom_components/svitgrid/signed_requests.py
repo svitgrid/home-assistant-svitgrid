@@ -26,6 +26,8 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from typing import Any
 
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
+
 from .const import READINGS_DB_SUBDIR
 
 _LOGGER = logging.getLogger(__name__)
@@ -140,6 +142,36 @@ async def _run(hass, job: Callable[[_Memory, Callable], Any]) -> Any:
             return job(memory, lambda work, default: _in_file(path, memory, work, default))
 
     return await hass.async_add_executor_job(locked)
+
+
+def storable(command_id: Any) -> bool:
+    """Whether the id can be written to the file. A lone surrogate cannot, and
+    in memory it would fail every later write. A nonce is signed, so it can."""
+    try:
+        str(command_id).encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+async def async_save_memory(hass) -> None:
+    """Write what only the memory holds, however recently the file failed."""
+
+    def job(memory: _Memory, in_file) -> None:
+        if memory.unsaved:
+            memory.retry_at = 0
+            in_file(lambda conn: None, None)
+
+    await _run(hass, job)
+
+
+def save_memory_at_stop(hass) -> None:
+    """The file may work again with no request since that would have tried it."""
+
+    async def save(_event) -> None:
+        await async_save_memory(hass)
+
+    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_FINAL_WRITE, save)
 
 
 async def async_spend(

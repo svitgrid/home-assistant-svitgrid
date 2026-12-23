@@ -277,6 +277,7 @@ class TuyaDeviceCommandView(_TuyaView):
             or not isinstance(signature, str)
             or not signature
             or (command_id is not None and not isinstance(command_id, str))
+            or not signed_requests.storable(command_id)
         ):
             return _json_error(400, "bad_request")
 

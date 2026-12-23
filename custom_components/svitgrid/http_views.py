@@ -967,6 +967,7 @@ class SvitgridCommandsView(HomeAssistantView):
             or not signing_key_id
             or signed_event_data is None
             or not signature
+            or not signed_requests.storable(command_id)
         ):
             return self._json_error(400, "bad_request")
 

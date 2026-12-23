@@ -103,6 +103,7 @@ from .settings_sync import (
     note_pi30_read_back,
 )
 from .settings_sync import settings_sync_loop as run_settings_sync_loop
+from .signed_requests import save_memory_at_stop
 from .telegram.liveness_source import (
     entry_for_inverter,
     island_liveness,
@@ -679,6 +680,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await async_ensure_telegram_views(hass)
     # The integration's own hourly log, for upload_logs (one per install).
     await async_ensure_file_log(hass)
+    save_memory_at_stop(hass)
 
     conf = config.get(DOMAIN)
     if not conf:
