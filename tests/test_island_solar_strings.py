@@ -368,6 +368,7 @@ async def test_an_adopt_answers_when_the_strings_cannot_be_kept(
     assert told == ["WARNING"]
 
     broken_store.stop()
+    hass.data[DOMAIN]["solar_strings"].retry_at = 0
     assert _body(await _status(hass))["inverters"]["inv-2"]["strings"] == []
 
 
@@ -379,4 +380,22 @@ async def test_each_outage_of_the_strings_is_logged_once(hass: HomeAssistant, ca
         for _ in range(3):
             assert await solar_strings_if_readable(hass) is None
     assert told() == 1
+    hass.data[DOMAIN]["solar_strings"].retry_at = 0
     assert (await solar_strings_if_readable(hass)).layout("inv-1") is None
+
+
+async def test_a_file_that_cannot_be_read_is_left_alone_for_a_minute(hass: HomeAssistant):
+    """Home Assistant logs a traceback at each try, and each reading was one."""
+    clock = patch("custom_components.svitgrid.solar_strings.time.monotonic", return_value=1000.0)
+    disk = patch.object(SolarStringsStore, "load", side_effect=OSError("disk"))
+    with clock as now, disk as load:
+        for _ in range(3):
+            assert await solar_strings_if_readable(hass) is None
+        with pytest.raises(OSError):  # a save by the app is refused, not lost
+            await solar_strings_store(hass)
+        now.return_value += 59
+        assert await solar_strings_if_readable(hass) is None
+        assert load.call_count == 1
+        now.return_value += 1
+        assert await solar_strings_if_readable(hass) is None
+        assert load.call_count == 2

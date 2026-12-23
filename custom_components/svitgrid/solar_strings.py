@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 from homeassistant.helpers.storage import Store
@@ -33,6 +34,9 @@ MAX_STRINGS = 16
 MAX_ID_LENGTH = 40
 MAX_NAME_LENGTH = 120
 _SAVE_DELAY_S = 1
+# How long a file that failed is left alone. Home Assistant logs a traceback at
+# each try, and every reading asks for the strings.
+RETRY_S = 60
 
 
 def valid_strings(raw: Any) -> list[dict[str, Any]] | None:
@@ -86,6 +90,7 @@ class SolarStringsStore:
         self._inverters: dict[str, dict[str, Any]] = {}
         self._loaded = False
         self.outage_logged = False
+        self.retry_at = 0.0
 
     def _data(self) -> dict[str, Any]:
         return {"inverters": self._inverters}
@@ -107,9 +112,16 @@ class SolarStringsStore:
 
     async def ensure_loaded(self) -> None:
         async with self._load_lock:
-            if not self._loaded:
+            if self._loaded:
+                return
+            if time.monotonic() < self.retry_at:
+                raise OSError("the stored solar strings could not be read a moment ago")
+            try:
                 await self.load()
-                self.outage_logged = False
+            except Exception:
+                self.retry_at = time.monotonic() + RETRY_S
+                raise
+            self.outage_logged = False
 
     async def flush(self) -> None:
         async with self._lock:
