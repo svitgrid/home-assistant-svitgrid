@@ -30,7 +30,12 @@
 - **An address typed for a Wi-Fi stick is one more place to look, not the only
   one.** A second stick, or the same one after the router gave it a new
   address, was never found again. The next pairing on a station stores the wide
-  search for the sticks that are there already.
+  search for the sticks that are there already. If you typed the address of a
+  stick before 0.39.0, open "Edit an inverter" once and pick its stick again,
+  so that it is found when its address changes.
+- **An address typed for Home Assistant itself is stored only when it is
+  needed**, in a container or on a second network. It was kept for the whole
+  station, so after Home Assistant got a new address no stick was called back.
 - **The dialog can be closed after the code was used.** The station is created
   without the stick, instead of staying in the cloud with no integration.
 - When the preset cannot be fetched during a pairing, the bundled one is used,

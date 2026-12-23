@@ -155,7 +155,7 @@ class EybondCollectorSteps:
     _eybond_seen: frozenset[str] = frozenset()
 
     def _eybond_configs(self) -> list[dict]:
-        """What is stored for the collectors set up before this flow."""
+        """What is stored for the collectors that are set up already."""
         return []
 
     def _eybond_exclude_serials(self) -> set[str]:
@@ -233,12 +233,37 @@ class EybondCollectorSteps:
         # broadcast the container cannot send, done one address at a time.
         return {"advertised_ip": lan_ip, "announce_target": targets}
 
+    def _eybond_own_address(self) -> str | None:
+        """The address of Home Assistant to store, or None to read it each time.
+
+        Outside a container it can be read, and a stored one is wrong after the
+        router gives Home Assistant another. So the present one is not stored,
+        and a station that does without one never gets one.
+        """
+        configs = self._eybond_configs()
+        typed = (self._eybond_network or {}).get("advertised_ip")
+        stored = configs[0].get("advertised_ip") if configs else None
+        present = default_local_ip()
+        if looks_like_container_address(present):
+            return typed or stored
+        if configs and not stored:
+            return None
+        address = typed or stored
+        return None if address == present else address
+
+    def _eybond_searched_listener(self) -> dict[str, str]:
+        """The listener for one search. A running hub that has a stale address
+        needs to be told the present one."""
+        typed = (self._eybond_network or {}).get("advertised_ip")
+        present = {"advertised_ip": typed} if typed and typed == default_local_ip() else {}
+        return self._eybond_listener() | present
+
     def _eybond_listener(self) -> dict[str, str]:
         """Where the search looks and what it announces. It is stored so too,
         for every collector: they share one listener."""
         stored = next(iter(self._eybond_configs()), {})
         network = self._eybond_network or {}
-        advertised = network.get("advertised_ip") or stored.get("advertised_ip")
+        advertised = self._eybond_own_address()
         targets = announce_targets(
             stored.get("announce_target"),
             network.get("announce_target"),
@@ -416,7 +441,7 @@ class EybondCollectorSteps:
             self._eybond_found = await discover_collectors(
                 self.hass,
                 running_hub=self._eybond_running_hub(),
-                harvest_config={"protocol": EYBOND_PROTOCOL, **self._eybond_listener()},
+                harvest_config={"protocol": EYBOND_PROTOCOL, **self._eybond_searched_listener()},
                 exclude=self._eybond_exclude_serials(),
                 model_id=self._eybond_known_model_id(),
                 misfits_out=misfits,
@@ -608,6 +633,9 @@ class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain
             if isinstance(state, dict) and state.get("eybond_hub") is not None:
                 return state["eybond_hub"]
         return None
+
+    def _eybond_configs(self) -> list[dict]:
+        return [config for config in self._eybond_picks.values() if config]
 
     async def _eybond_finish(self, harvest_config: dict | None) -> FlowResult:
         self._eybond_picks[self._eybond_index] = harvest_config
@@ -1781,9 +1809,9 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
 
     async def _eybond_finish(self, harvest_config: dict | None) -> FlowResult:
         assert harvest_config is not None  # "later" is not offered here
-        harvest_config = (
-            with_shared_listener(harvest_config, self._eybond_configs()) | self._eybond_listener()
-        )
+        shared = with_shared_listener(harvest_config, self._eybond_configs())
+        shared.pop("advertised_ip", None)
+        harvest_config = shared | self._eybond_listener()
         if self._edit_inverter_id is None:
             return await self._append_direct_inverter(harvest_config)
         inverters = self._inverters_listening_as(harvest_config)

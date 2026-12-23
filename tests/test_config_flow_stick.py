@@ -143,6 +143,10 @@ def stored(hass):
     return entries[0].data["inverters"]
 
 
+def home_assistant_at(address):
+    return patch(CF + "default_local_ip", return_value=address)
+
+
 class TestPairing:
     async def test_the_pn_is_stored(self, hass, search):
         search.answers = [[STICK]]
@@ -220,7 +224,7 @@ class TestPairing:
         await answer(hass, flow, {"collector_pn": OTHER_PN})
         config = hub_config_from([i["harvest_config"] for i in stored(hass)])
         assert config.announce_target == f"10.0.0.9,10.0.0.8,{BROADCAST}"
-        assert all(i["harvest_config"]["advertised_ip"] == "10.0.0.2" for i in stored(hass))
+        assert not any("advertised_ip" in i["harvest_config"] for i in stored(hass))
         assert config.expected_pns == (PN, OTHER_PN)
 
     async def test_an_address_typed_for_the_second_keeps_the_first_reachable(self, hass, search):
@@ -235,6 +239,28 @@ class TestPairing:
         config = hub_config_from([i["harvest_config"] for i in stored(hass)])
         assert config.announce_target == f"10.0.0.7,{BROADCAST}"
 
+    async def test_the_present_address_of_home_assistant_is_not_stored(self, hass, search):
+        """The router may give it another, and then no stick is called back."""
+        search.answers = [[], [STICK]]
+        with home_assistant_at("10.0.0.2"):
+            flow = await pair(hass, EVO_6200)
+            await answer(hass, flow, {"next_step_id": "eybond_network"})
+            await answer(hass, flow, {"advertised_ip": "10.0.0.2", "collector_ip": "10.0.0.9"})
+            await answer(hass, flow, {"collector_pn": PN})
+        config = stored(hass)[0]["harvest_config"]
+        assert "advertised_ip" not in config
+        assert config["announce_target"] == f"10.0.0.9,{BROADCAST}"
+
+    async def test_an_address_typed_for_the_second_is_not_given_to_the_first(self, hass, search):
+        search.answers = [[STICK], [], [OTHER_STICK]]
+        with home_assistant_at("10.0.7.2"):
+            flow = await pair(hass, EVO_6200, EVO_4200)
+            await answer(hass, flow, {"collector_pn": PN})
+            await answer(hass, flow, {"next_step_id": "eybond_network"})
+            await answer(hass, flow, {"advertised_ip": "10.0.0.2", "collector_ip": "10.0.0.8"})
+            await answer(hass, flow, {"collector_pn": OTHER_PN})
+        assert all("advertised_ip" not in i["harvest_config"] for i in stored(hass))
+
     async def test_in_a_container_an_address_is_added_to_every_host(self, hass, search):
         search.answers = [[STICK]]
         with patch(CF + "default_local_ip", return_value="172.17.0.2"):
@@ -245,6 +271,7 @@ class TestPairing:
         config = stored(hass)[0]["harvest_config"]
         targets = config["announce_target"].split(",")
         assert targets[0] == "10.0.5.9" and len(targets) == 254 and "10.0.0.77" in targets
+        assert config["advertised_ip"] == "10.0.0.2"
 
     async def test_an_anenji_found_by_broadcast_stores_no_address(self, hass, search):
         search.answers = [[COLLECTOR]]
@@ -506,8 +533,56 @@ class TestARunningStation:
         search.answers = [[STICK]]
         await configure(hass, entry, *self.ADD, {"collector_pn": PN})
         old, new = (i["harvest_config"] for i in entry.data["inverters"])
-        assert old == config | {"announce_target": wide}
+        assert old == {k: v for k, v in config.items() if k != "advertised_ip"} | {
+            "announce_target": wide
+        }
         assert hub_config_from([old, new]).announce_target == wide
+
+    @pytest.mark.parametrize(
+        ("local", "before", "typed", "after"),
+        [
+            ("10.0.0.2", None, "10.0.0.2", None),
+            ("10.0.7.2", None, "10.0.0.2", None),
+            ("10.0.0.99", "10.0.0.2", None, "10.0.0.2"),
+            ("10.0.0.99", "10.0.0.2", "10.0.0.99", None),
+            ("10.0.0.2", "10.0.0.2", None, None),
+            ("172.17.0.2", None, "10.0.0.2", "10.0.0.2"),
+            ("172.17.0.2", "10.0.0.2", None, "10.0.0.2"),
+        ],
+        ids=[
+            "it had none",
+            "it had none, and another is typed",
+            "it moved, and nobody typed",
+            "it moved, and the owner typed",
+            "it did not move yet",
+            "a container",
+            "a container that has one",
+        ],
+    )
+    async def test_whose_address_is_stored(
+        self, hass, search, station, cloud, local, before, typed, after
+    ):
+        entry = station()
+        if before:
+            inverter = entry.data["inverters"][0]
+            config = inverter["harvest_config"] | {"advertised_ip": before}
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, "inverters": [inverter | {"harvest_config": config}]}
+            )
+        network = [{"other": "network"}, {"advertised_ip": typed, "collector_ip": "10.0.0.8"}]
+        search.answers = [[STICK], [STICK]]
+        running = patch.object(
+            config_flow.SvitgridOptionsFlow, "_eybond_running_hub", return_value=object()
+        )
+        with home_assistant_at(local), running:
+            await configure(
+                hass, entry, *self.ADD, *(network if typed else ()), {"collector_pn": PN}
+            )
+        for inverter in entry.data["inverters"]:
+            assert inverter["harvest_config"].get("advertised_ip") == after
+        # A running hub announces its stored address unless told otherwise.
+        told = search.calls[-1]["harvest_config"].get("advertised_ip")
+        assert told == (typed if typed == local else after)
 
     async def test_one_finished_without_its_stick_gets_it_by_edit(self, hass, search, station):
         late = {"inverter_id": "ha-late", "preset_id": EVO_6200, "entity_map": {}}
