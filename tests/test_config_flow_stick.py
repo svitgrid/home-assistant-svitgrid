@@ -433,14 +433,20 @@ class TestARunningStation:
 
     async def test_a_typed_model_picks_its_preset(self, hass, search, station, cloud):
         """The preset for a model that is not listed names none to the cloud."""
-        entry, search.answers = station(inverters=[]), [[COLLECTOR]]
+        entry, search.answers = station(inverters=[]), [[COLLECTOR], [COLLECTOR]]
+        generic = {"preset_id": "anenji-smartess-v1"}
+        form = await configure(hass, entry, self.ADD[0], generic)
         await configure(
             hass,
             entry,
             self.ADD[0],
-            {"preset_id": "anenji-smartess-v1"},
+            generic,
             {"inverter_serial": SERIAL, "model_id": "anenji_ges_12kw"},
         )
+        (field,) = [v for k, v in form["data_schema"].schema.items() if k == "model_id"]
+        models = {option["value"] for option in field.config["options"]}
+        assert "anenji_ges_12kw" in models and "anern_evo_6200" not in models
+        assert field.config["custom_value"]
         sent = cloud.add_inverter.await_args.kwargs["preset_id"]
         assert sent == "anenji-ges-12kw-smartess-v1"
 

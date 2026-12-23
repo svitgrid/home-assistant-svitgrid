@@ -377,7 +377,19 @@ class EybondCollectorSteps:
         # the user picked their model in the app and is then made to type it
         # again, which reads as the form having ignored them.
         if not known_model:
-            schema[vol.Optional("model_id")] = TextSelector(TextSelectorConfig())
+            # From the list, the cloud learns the model too. A typed id is for a
+            # model that has no preset.
+            presets = await self.hass.async_add_executor_job(_collector_presets)
+            models: dict[str, str] = {}
+            for preset in presets:
+                if (model := preset.get("modelId")) and model not in PI30_MODELS:
+                    models.setdefault(model, _preset_name(preset) or model)
+            schema[vol.Optional("model_id")] = SelectSelector(
+                SelectSelectorConfig(
+                    options=[{"value": k, "label": v} for k, v in models.items()],
+                    custom_value=True,
+                )
+            )
         others = [option.removeprefix("eybond_") for option in self._eybond_other_ways()]
         schema[vol.Optional("other")] = SelectSelector(
             SelectSelectorConfig(options=others, translation_key="eybond_other")
