@@ -231,6 +231,8 @@ class EybondAtHub:
         self._pairing_calls_left = 0
         self._next_pairing_call = float("-inf")
         self._refused: deque[RefusedStick] = deque(maxlen=16)
+        # Addresses in the log as not ours. Each redials on every announce.
+        self._named_strangers: set[str] = set()
         # When the announce was first held since it last went out.
         self._held_from: float | None = None
         # Since when some of ours are here and others are not, and since when
@@ -874,12 +876,20 @@ class EybondAtHub:
             # A collector that cannot be identified stays connected and simply
             # routes nowhere. Raising here would surface as an unhandled
             # background-task exception and tell the user nothing useful.
-            _LOGGER.warning("collector %s did not answer identification: %s", session.address, err)
+            self._log_stranger(session, f"did not answer identification: {err}")
             self._refused.append(RefusedStick(session.address, self._clock()))
         except Exception:
             _LOGGER.exception("identify failed for collector %s", session.address)
 
+    def _log_stranger(self, session: CollectorSession, reason: str) -> None:
+        """Warn once for each address, until something there is identified."""
+        known = session.address in self._named_strangers
+        self._named_strangers.add(session.address)
+        level = logging.DEBUG if known else logging.WARNING
+        _LOGGER.log(level, "collector %s: %s", session.address, reason)
+
     async def _route(self, session: CollectorSession, route_id: str) -> None:
+        self._named_strangers.discard(session.address)
         await self._drop_stale_duplicates(session)
         wanted = self._wanted
         if session.connected and (not wanted or route_id in wanted):
@@ -917,7 +927,7 @@ class EybondAtHub:
                     raise _NotPi30("answered neither Modbus nor PI30") from err
             await self._identify_pi30(session, qmn)
         except _NotPi30 as err:
-            _LOGGER.warning("collector %s: %s", session.address, err)
+            self._log_stranger(session, str(err))
             self._refused.append(RefusedStick(session.address, self._clock(), err.no_pn))
             await session.close(str(err))
         except Exception:

@@ -18,7 +18,7 @@ from custom_components.svitgrid.eybond_at.session import (
 )
 from custom_components.svitgrid.eybond_at.setup import EYBOND_PROTOCOL, hub_config_from
 
-from .eybond_bench import SERIAL, AnenjiStick, Stick, run_bench
+from .eybond_bench import SERIAL, AnenjiStick, Connection, Stick, run_bench
 from .eybond_pi30_stick import PN, Pi30Stick, pi30_reply
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")
@@ -347,6 +347,60 @@ class TestWhenPi30IsTried:
         )
         assert (config.expected_serials, config.expected_pns) == ((SERIAL,), (PN,))
         assert config.probe_pi30 is False
+
+
+class TestTheLogOfOneThatIsNotOurs:
+    CALLED = {"expected_collectors": 1, "expected_serials": (SERIAL,)}
+
+    @staticmethod
+    def warned(caplog, address):
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelname == "WARNING" and f"collector {address}" in r.getMessage()
+        ]
+
+    def test_each_device_is_named_once(self, caplog, monkeypatch):
+        """A search for an Anenji calls every stick, again and again."""
+
+        async def yields(_connection):
+            await asyncio.sleep(0)  # as a real socket does
+
+        monkeypatch.setattr(Connection, "wait_closed", yields)
+
+        class GreetsLate(Pi30Stick):
+            """Its greeting comes when the first question is out already."""
+
+            def greet(self, connection):
+                greet = super().greet
+                asyncio.get_running_loop().call_later(
+                    0.2, lambda: self.connection is connection and greet(connection)
+                )
+
+        sticks = [GreetsLate(), GreetsLate("other", "10.0.0.8")]
+
+        async def scenario(bench):
+            await asyncio.sleep(120)
+            assert all(s.dials > 2 for s in sticks)
+            assert len(bench.hub.refused_since(0)) > 4, "the search still hears of each"
+
+        run_bench(sticks, scenario, **self.CALLED)
+        assert len(self.warned(caplog, "10.0.0.9")) == 1
+        assert len(self.warned(caplog, "10.0.0.8")) == 1
+
+    def test_one_that_was_identified_since_is_named_again(self, caplog):
+        stick = Pi30Stick()
+
+        async def scenario(bench):
+            stick.replies["QPI"] = "PI18"
+            await bench.until(lambda: self.warned(caplog, "10.0.0.9"), 60)
+            stick.replies["QPI"] = "PI30"
+            await bench.until(found(bench), 120)
+            stick.replies["QPI"] = "PI18"
+            stick.dial()
+            await bench.until(lambda: len(self.warned(caplog, "10.0.0.9")) == 2, 120)
+
+        run_bench([stick], scenario, **OURS)
 
 
 class TestBesideAnAnenji:

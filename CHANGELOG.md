@@ -50,6 +50,10 @@
 - When no stick answers, or none fits, the screen offers to search again, to
   enter the addresses, and to finish now. The list of sticks offers the same.
   The texts about the network are translated.
+- "Add an inverter from Home Assistant sensors" is now called "Add an inverter
+  (sensors or Wi-Fi stick)".
+- A Wi-Fi stick that is not one of yours is named in the log once, not each
+  time it connects.
 - The search for a Wi-Fi stick shows its progress. It still takes 12 seconds,
   and waits up to 45 seconds only while a stick is being recognized. When a
   stick answers that does not fit the model, or does not tell its PN, the

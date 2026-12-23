@@ -140,7 +140,7 @@
       },
       "eybond_nothing": {
         "title": "No new Wi-Fi stick found",
-        "description": "No Wi-Fi stick answered, other than the ones already added.\n\nCheck that the Wi-Fi stick of {inverter} is plugged in and connected to the same network as Home Assistant, then search again.",
+        "description": "No new Wi-Fi stick answered.\n\nCheck that the Wi-Fi stick of {inverter} is plugged in and connected to the same network as Home Assistant, then search again.",
         "menu_options": {
           "eybond_search_again": "Search again",
           "eybond_network": "Enter the addresses",
@@ -257,7 +257,7 @@
           "inverterTemperature": "Inverter temperature (°C)"
         },
         "menu_options": {
-          "add_inverter": "Add an inverter from Home Assistant sensors",
+          "add_inverter": "Add an inverter (sensors or Wi-Fi stick)",
           "add_collector_inverter": "Add an inverter with a SmartESS Wi-Fi stick",
           "edit_inverter": "Edit an inverter",
           "remove_inverter": "Remove an inverter"
@@ -331,7 +331,7 @@
       },
       "eybond_nothing": {
         "title": "No new Wi-Fi stick found",
-        "description": "No Wi-Fi stick answered, other than the ones already added.\n\nCheck that the Wi-Fi stick of {inverter} is plugged in and connected to the same network as Home Assistant, then search again.",
+        "description": "No new Wi-Fi stick answered.\n\nCheck that the Wi-Fi stick of {inverter} is plugged in and connected to the same network as Home Assistant, then search again.",
         "menu_options": {
           "eybond_search_again": "Search again",
           "eybond_network": "Enter the addresses",

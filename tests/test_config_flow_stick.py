@@ -653,4 +653,11 @@ def test_every_new_screen_has_its_text(path):
         for step in steps:
             text = data[section]["step"][step]["description"]
             assert set(re.findall(r"{(\w+)}", text)) <= {"inverter", "stick", "battery"}
-    assert "add_collector_inverter" in data["options"]["step"]["init"]["menu_options"]
+    doors = data["options"]["step"]["init"]["menu_options"]
+    assert "add_collector_inverter" in doors
+    # This door leads to a stick too.
+    assert re.search("Wi-Fi[ -](stick|стік)", doors["add_inverter"])
+    for section in ("config", "options"):
+        # Also shown when nothing was added yet.
+        nothing = data[section]["step"]["eybond_nothing"]["description"]
+        assert "already added" not in nothing and "уже доданих" not in nothing

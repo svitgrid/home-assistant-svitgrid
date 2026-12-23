@@ -64,7 +64,7 @@
       },
       "eybond_nothing": {
         "title": "Нового Wi-Fi-стіка не знайдено",
-        "description": "Не відповів жоден Wi-Fi-стік, крім уже доданих.\n\nПеревірте, чи вставлений Wi-Fi-стік від {inverter} і чи підключений він до тієї самої мережі, що й Home Assistant, а тоді повторіть пошук.",
+        "description": "Жоден новий Wi-Fi-стік не відповів.\n\nПеревірте, чи вставлений Wi-Fi-стік від {inverter} і чи підключений він до тієї самої мережі, що й Home Assistant, а тоді повторіть пошук.",
         "menu_options": {
           "eybond_search_again": "Шукати ще раз",
           "eybond_network": "Ввести адреси",
@@ -183,7 +183,7 @@
       },
       "eybond_nothing": {
         "title": "Нового Wi-Fi-стіка не знайдено",
-        "description": "Не відповів жоден Wi-Fi-стік, крім уже доданих.\n\nПеревірте, чи вставлений Wi-Fi-стік від {inverter} і чи підключений він до тієї самої мережі, що й Home Assistant, а тоді повторіть пошук.",
+        "description": "Жоден новий Wi-Fi-стік не відповів.\n\nПеревірте, чи вставлений Wi-Fi-стік від {inverter} і чи підключений він до тієї самої мережі, що й Home Assistant, а тоді повторіть пошук.",
         "menu_options": {
           "eybond_search_again": "Шукати ще раз",
           "eybond_network": "Ввести адреси",
@@ -202,7 +202,7 @@
       },
       "init": {
         "menu_options": {
-          "add_inverter": "Додати інвертор із датчиків Home Assistant",
+          "add_inverter": "Додати інвертор (датчики або Wi-Fi-стік)",
           "add_collector_inverter": "Додати інвертор із Wi-Fi-стіком SmartESS",
           "edit_inverter": "Змінити інвертор",
           "remove_inverter": "Вилучити інвертор"
