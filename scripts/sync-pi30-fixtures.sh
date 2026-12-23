@@ -10,6 +10,8 @@ mkdir -p "$FIXTURES_DIR"
 
 for SRC_REL in \
   fixtures/anern_held_values.json \
+  fixtures/anern_rule_commands.json \
+  fixtures/anern_rule_vectors.json \
   fixtures/eybond_binary_pi30_captures.json \
   fixtures/pi30_qpigs_vectors.json \
   test/protocol/pi30/fixtures/pi30-framing-vectors.json; do

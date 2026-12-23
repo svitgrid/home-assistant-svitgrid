@@ -1,0 +1,320 @@
+{
+  "comment": "The contract of the rule and event commands on an Anern EVO-4200/6200 (D-3743): fields, refusal codes, the saved record and the deadline. The API, the app, the S3 firmware, the web console and the Home Assistant add-on read this file. anern_rule_vectors.json has the traffic. Bounds, steps and the voltage order are in anern-evo-settings.json, never here. No command name is new: every one is already signed. `setting` holds a PI30 catalogue key in the field that the SMG-II form uses, so a host from before this contract refuses the command.",
+  "models": ["anern_evo_4200", "anern_evo_6200"],
+  "protocol": "pi30_vmii",
+  "openFor": {
+    "comment": "setting is usable for the Edecoa and the Daxtromn later. Until their own work opens it, a host refuses it for them.",
+    "maxChargeCurrent": ["anern_evo_4200", "anern_evo_6200"],
+    "maxAcChargeCurrent": ["anern_evo_4200", "anern_evo_6200"]
+  },
+  "keys": {
+    "outputPriority": {"setter": "POP", "qpiriField": 17},
+    "chargerPriority": {"setter": "PCP", "qpiriField": 18},
+    "backToGridVoltage": {"setter": "PBCV", "qpiriField": 9},
+    "backToBatteryVoltage": {"setter": "PBDV", "qpiriField": 23},
+    "maxChargeCurrent": {"setter": "MCHGC", "qpiriField": 15},
+    "maxAcChargeCurrent": {"setter": "MUCHGC", "qpiriField": 14}
+  },
+  "profiles": {
+    "grid_charge": {"outputPriority": 0, "chargerPriority": 1},
+    "battery_first": {"outputPriority": 2, "chargerPriority": 2}
+  },
+  "families": {
+    "priority_profile": {
+      "action": "priority_profile",
+      "set": "apply_priority_profile",
+      "restore": "restore_priority_profile",
+      "keys": ["outputPriority", "chargerPriority"]
+    },
+    "pi30_thresholds": {
+      "action": "pi30_thresholds",
+      "set": "set_pi30_thresholds",
+      "restore": "restore_pi30_thresholds",
+      "keys": ["backToGridVoltage", "backToBatteryVoltage"]
+    },
+    "max_charge_current": {
+      "action": "battery_charge_current",
+      "set": "set_battery_charge_current",
+      "restore": "restore_battery_charge_current",
+      "keys": ["maxChargeCurrent"]
+    },
+    "max_ac_charge_current": {
+      "action": "grid_charge_current",
+      "set": "set_grid_charge_current",
+      "restore": "restore_grid_charge_current",
+      "keys": ["maxAcChargeCurrent"]
+    }
+  },
+  "commands": {
+    "apply_priority_profile": {
+      "kind": "set",
+      "fields": {
+        "inverterId": {"required": true, "note": "the inverter id"},
+        "profile": {"required": true, "note": "a key of profiles"},
+        "revertAt": {"required": true, "note": "epoch seconds"},
+        "prev": {"required": false, "note": "the owner's values, as on the restore; needs expectedProfile and cmdId"},
+        "expectedProfile": {"required": false, "note": "the profile that the last set of this hold applied; needs prev and cmdId"},
+        "cmdId": {"required": false, "note": "the set that prev and the expected values come from"}
+      },
+      "profileField": "profile",
+      "deadline": {"field": "revertAt", "unit": "s"}
+    },
+    "restore_priority_profile": {
+      "kind": "restore",
+      "fields": {
+        "inverterId": {"required": true, "note": "the inverter id"},
+        "prev": {"required": true, "note": "the owner's values: protocol, outputPriority, chargerPriority"},
+        "cmdId": {
+          "required": false,
+          "note": "the id of the set or apply command whose values go back; without it the restore matches any record"
+        },
+        "profile": {
+          "required": false,
+          "note": "the profile that the event applied, instead of expected values; new on this command, and older hosts ignore it"
+        }
+      },
+      "profileField": "profile",
+      "values": {"outputPriority": "prev.outputPriority", "chargerPriority": "prev.chargerPriority"}
+    },
+    "set_pi30_thresholds": {
+      "kind": "set",
+      "fields": {
+        "inverterId": {"required": true, "note": "the inverter id"},
+        "backToGridVoltage": {"required": true},
+        "backToBatteryVoltage": {"required": true},
+        "revertAtMs": {"required": true, "note": "epoch milliseconds"},
+        "prev": {"required": false, "note": "the owner's values, by catalogue key; needs expected values and cmdId"},
+        "expectedBackToGridVoltage": {"required": false, "note": "what the last set of this hold wrote; needs prev and cmdId"},
+        "expectedBackToBatteryVoltage": {"required": false, "note": "what the last set of this hold wrote; needs prev and cmdId"},
+        "cmdId": {"required": false, "note": "the set that prev and the expected values come from"}
+      },
+      "values": {"backToGridVoltage": "backToGridVoltage", "backToBatteryVoltage": "backToBatteryVoltage"},
+      "deadline": {"field": "revertAtMs", "unit": "ms"}
+    },
+    "restore_pi30_thresholds": {
+      "kind": "restore",
+      "fields": {
+        "inverterId": {"required": true, "note": "the inverter id"},
+        "backToGridVoltage": {"required": true},
+        "backToBatteryVoltage": {"required": true},
+        "expectedBackToGridVoltage": {"required": false, "note": "what the event wrote; only a host with no saved record reads it"},
+        "expectedBackToBatteryVoltage": {"required": false, "note": "what the event wrote; only a host with no saved record reads it"},
+        "cmdId": {
+          "required": false,
+          "note": "the id of the set or apply command whose values go back; without it the restore matches any record"
+        }
+      },
+      "values": {"backToGridVoltage": "backToGridVoltage", "backToBatteryVoltage": "backToBatteryVoltage"},
+      "expected": {"backToGridVoltage": "expectedBackToGridVoltage", "backToBatteryVoltage": "expectedBackToBatteryVoltage"}
+    },
+    "set_battery_charge_current": {
+      "kind": "set",
+      "setting": "maxChargeCurrent",
+      "fields": {
+        "inverterId": {"required": true, "note": "the inverter id"},
+        "setting": {"required": true, "note": "always maxChargeCurrent"},
+        "batteryChargeCurrentA": {"required": true},
+        "revertAtMs": {"required": true, "note": "epoch milliseconds"},
+        "prev": {"required": false, "note": "the owner's values, by catalogue key; needs expected values and cmdId"},
+        "expectedBatteryChargeCurrentA": {"required": false, "note": "what the last set of this hold wrote; needs prev and cmdId"},
+        "cmdId": {"required": false, "note": "the set that prev and the expected values come from"}
+      },
+      "values": {"maxChargeCurrent": "batteryChargeCurrentA"},
+      "deadline": {"field": "revertAtMs", "unit": "ms"}
+    },
+    "restore_battery_charge_current": {
+      "kind": "restore",
+      "setting": "maxChargeCurrent",
+      "fields": {
+        "inverterId": {"required": true, "note": "the inverter id"},
+        "setting": {"required": true, "note": "always maxChargeCurrent"},
+        "batteryChargeCurrentA": {"required": true},
+        "expectedBatteryChargeCurrentA": {"required": false, "note": "what the event wrote; only a host with no saved record reads it"},
+        "cmdId": {
+          "required": false,
+          "note": "the id of the set or apply command whose values go back; without it the restore matches any record"
+        }
+      },
+      "values": {"maxChargeCurrent": "batteryChargeCurrentA"},
+      "expected": {"maxChargeCurrent": "expectedBatteryChargeCurrentA"}
+    },
+    "set_grid_charge_current": {
+      "kind": "set",
+      "setting": "maxAcChargeCurrent",
+      "fields": {
+        "inverterId": {"required": true, "note": "the inverter id"},
+        "setting": {"required": true, "note": "always maxAcChargeCurrent"},
+        "currentA": {"required": true},
+        "revertAtMs": {"required": true, "note": "epoch milliseconds"},
+        "prev": {"required": false, "note": "the owner's values, by catalogue key; needs expected values and cmdId"},
+        "expectedCurrentA": {"required": false, "note": "what the last set of this hold wrote; needs prev and cmdId"},
+        "cmdId": {"required": false, "note": "the set that prev and the expected values come from"}
+      },
+      "values": {"maxAcChargeCurrent": "currentA"},
+      "deadline": {"field": "revertAtMs", "unit": "ms"}
+    },
+    "restore_grid_charge_current": {
+      "kind": "restore",
+      "setting": "maxAcChargeCurrent",
+      "fields": {
+        "inverterId": {"required": true, "note": "the inverter id"},
+        "setting": {"required": true, "note": "always maxAcChargeCurrent"},
+        "currentA": {"required": true},
+        "expectedCurrentA": {"required": false, "note": "what the event wrote; only a host with no saved record reads it"},
+        "cmdId": {
+          "required": false,
+          "note": "the id of the set or apply command whose values go back; without it the restore matches any record"
+        }
+      },
+      "values": {"maxAcChargeCurrent": "currentA"},
+      "expected": {"maxAcChargeCurrent": "expectedCurrentA"}
+    }
+  },
+  "manual": {
+    "command": "set_inverter_setting",
+    "fields": ["inverterId", "setting", "value"],
+    "note": "The owner changes a setting in the app. `setting` is a catalogue key."
+  },
+  "answers": {
+    "comment": "The vectors name the parts of a result by catalogue key. A host sends them in the form of its family. An error answer has the parts that the vector has.",
+    "parts": {
+      "prev": "the owner's value of each key of the set after the command, on an already_held set and on a failed set that leaves a record too: never the event's value",
+      "settings": "what the unit holds",
+      "left": "by key, the event's value that stays on the unit because the owner's other setting leaves no room for the saved one",
+      "skipped": "superseded or already_held; the rules say when. A set whose id is over has ok false, skipped superseded and no error: the set holds nothing",
+      "dropped": "the id of the hold that this set ended because the unit is another one",
+      "windowCmdId": "on a manual write: the hold whose owner value it replaced"
+    },
+    "priority_profile": {
+      "done": "{protocol, prev, applied, alreadyActive} for an apply, {protocol, restored} for a restore",
+      "superseded": "{protocol, restored: null, skipped: 'superseded'}",
+      "refused": "{error}"
+    },
+    "pi30_thresholds": {
+      "done": "{protocol: 'pi30', prev, applied}",
+      "superseded": "{skipped: 'superseded', settings}",
+      "refused": "{error, partial?}"
+    },
+    "currents": {
+      "done": "{settings, prev}, by catalogue key",
+      "superseded": "{skipped: 'superseded', settings}",
+      "refused": "{error, settings?}"
+    }
+  },
+  "refusalCodes": [
+    "pi30_locked",
+    "pi30_screen_only",
+    "pi30_flag_unproven",
+    "pi30_needs_user_battery",
+    "pi30_cso_unavailable",
+    "pi30_out_of_range",
+    "pi30_not_offered",
+    "pi30_order",
+    "pi30_not_read",
+    "pi30_identity_changed",
+    "pi30_session_changed",
+    "pi30_stick_offline",
+    "pi30_write_refused",
+    "pi30_not_kept",
+    "pi30_write_unconfirmed"
+  ],
+  "otherCodes": ["bad_payload", "clock_unset", "unsupported_profile", "bus_busy"],
+  "skips": ["already_held", "superseded"],
+  "tries": {
+    "comment": "For the deadline check, between two tries that sent a setter, on a monotonic timer and never on the wall clock, so they also hold with no clock. The timer starts at the first such try for the record. A restart or a renewal clears it, and the next check runs at once. A try that sent no setter may run again at each check. A restore command does not wait and does not count.",
+    "minIntervalMs": 300000,
+    "laterAfterMs": 3600000,
+    "laterIntervalMs": 3600000,
+    "measuredFrom": {"minIntervalMs": "the last try", "laterAfterMs": "the first try", "laterIntervalMs": "the last try"}
+  },
+  "savedRecord": {
+    "comment": "One per inverter and family, in storage that survives a restart.",
+    "fields": {
+      "cmdId": "the id of the set that holds",
+      "revertAtMs": "the deadline, in epoch milliseconds for every family",
+      "reached": "true from the first check at or after the deadline. The host saves it before any try. Absent otherwise",
+      "unit.qid": "the QID that the command read, or null when the unit gave none. A renewal that reads one fills in a null",
+      "values.<key>.prior": "the owner's value",
+      "values.<key>.written": "the values that the unit may hold because of the event: one, or two while the result of a write is unknown. It is a set: the order means nothing",
+      "values.<key>.owner": "true when the owner chose the prior value after the hold began, or when a renewal added the key. Absent otherwise"
+    },
+    "endedCmdIds": "The last 8 ids that are over, the newest last: a hold that ended or was renewed, and a set that sent a setter and left no record of its own."
+  },
+  "rules": {
+    "set": [
+      "The host looks at the ids first. A set whose own id is over, and a restore whose cmdId is over, answer the skip before any other field is judged. On a set, cmdId is not its own id: it names the hold that prev and the expected values come from. When that one is over, the host ignores the three fields without judging them, and the set runs.",
+      "A set needs a deadline in the future. Without one, or after it, the answer is bad_payload. With no clock it is clock_unset. Neither sends anything.",
+      "The host reads QMN, QPIRI, QFLAG and QID first. A setter goes out once. A command starts again, once, only when a needed read was lost and no setter has gone out.",
+      "An id runs once. A set whose id is over holds nothing: ok false, skipped superseded, no error. A set with the id of the record sends nothing: it is already_held, or pi30_write_unconfirmed when the unit does not hold its values.",
+      "The host saves the row of a key before it sends the setter of that key. It saves only the keys that it writes.",
+      "The prior value of a key is the prior in the record while the unit holds that value or a written one. When the unit holds another value, the owner changed it, and that value is the prior, with owner true. A key that the record does not have counts as changed by the owner in the same way.",
+      "A host with no record reads prev, the expected values and cmdId. When cmdId is not over, a payload with only some of these fields is bad_payload, and prev must be inside the bounds. Then, when nothing refuses the set, the host first saves the record that they describe: cmdId, the deadline of this set, prev as the prior values, the expected values as written. From there the set is a renewal of that record, with every rule of one.",
+      "A set that would replace a prior value of CSO (chargerPriority 0) is refused with pi30_cso_unavailable, and one of FUL (backToBatteryVoltage 0) with pi30_not_offered. Nobody has seen a way back to either on this connection. No rule writes CSO or FUL.",
+      "A set that writes a voltage is refused with pi30_order when the current readings that it would save as prior values are out of order with each other or with the cut-off. A restore could not give them back.",
+      "The setters of a set: outputPriority, then chargerPriority. Back to grid goes first when its new value is below the back to battery on the unit, otherwise back to battery goes first."
+    ],
+    "renewal": [
+      "A renewal is a set over a record, from the same event or another one. A renewal that succeeds takes the new id and deadline, and the old id is over.",
+      "A renewal that fails keeps the old id and deadline."
+    ],
+    "result": [
+      "Only a NAK is pi30_write_refused. For MCHGC, a NAK for a value that QMCHGCR lists allows MNCHGC once. No answer, a lost read-back, or a garbled answer that the read-back does not show as done is pi30_write_unconfirmed.",
+      "Success needs a QPIRI after each setter that shows the value.",
+      "After an unknown result the host sends no other setter. The row of that key then has two values in written, the one that the key held and the one that was sent, without the prior value.",
+      "After a NAK or a value that was not kept, a set goes back: the host writes to each key that this set changed the value that the key held when the set started, the last key first, once each. When all are back, the record is as it was before the set.",
+      "When that way back is lost, written has both values, as after any unknown result, and the error is pi30_write_unconfirmed. When it is refused, written has the value that the unit holds. The prior never changes, so a later restore still knows the value."
+    ],
+    "restore": [
+      "A key that holds its prior value is done. A key that holds a written value gets its prior value. A key with any other value belongs to the owner and stays.",
+      "A restore never ends with cut-off, back to grid and back to battery out of order, whatever the source of the values. The host takes the first of these pairs that is in order: both voltages given back; the preferred one given back and the other as the unit holds it; the other one given back and the preferred one as the unit holds it; none. The preferred one is the one with owner true. When both or none have it, it is back to grid. A voltage that is not in the record, or that belongs to the owner, counts in every pair as the unit holds it. FUL (backToBatteryVoltage 0) is not a voltage and stays out of the order: with it on the unit, only the cut-off limits back to grid.",
+      "A voltage that this leaves with the value of the event is not written. It stays in the record until every other key is back. Then the answer names it in left, and it leaves the record. An answer with an error has no left: the next try works the pairs out again.",
+      "The setters of a restore: outputPriority, then chargerPriority. Back to battery goes first when its saved value is above the back to grid on the unit, otherwise back to grid goes first.",
+      "After a NAK or a value that was not kept, the host goes on to the next key when the unit then stays in order. After an unknown result it stops.",
+      "A restore that writes nothing is already_held when every key holds its prior value, and superseded when a key belongs to the owner or is in left. A restore that writes has no skipped.",
+      "The record keeps only the keys that are not back. It ends when none is left.",
+      "The record wins over the payload. A restore whose cmdId is over, or is not the one of the record, is superseded.",
+      "From the record, a value may be outside the bounds, because the unit held it. With no record, a restore needs the expected values, stays inside the bounds, and is otherwise bad_payload."
+    ],
+    "deadline": [
+      "At the deadline, or with no clock, the host gives the values back without a command, with the rules of a restore. After a restart it checks at once. At the first check at or after revertAtMs the host saves reached: true, before any try and also while the stick is away. From then on the deadline is due, whatever the clock says and also after a restart, until the record ends or a renewal succeeds. A check with no clock does not set reached.",
+      "A stick that is away, a refusal and an unknown result keep the record, and the host tries again at the intervals in tries, with no last try. A record that the unit always refuses ends when the owner writes the setting or the unit is replaced.",
+      "The host reports the result of a deadline, a failure and left included, to the cloud or the app when it can."
+    ],
+    "unit": [
+      "Another QMN, another rated power or battery voltage, or two different QIDs mean another unit: pi30_identity_changed. A missing QID on either side does not.",
+      "While the record has a QID, a lost or garbled QID is a lost line. A NAK means that the unit gives none.",
+      "A restore or a deadline that finds another unit writes nothing and ends the record: the value belongs to the old unit. A set that finds another QID drops the record, names it in dropped, and starts fresh from the current reading. A set that finds another model is refused."
+    ],
+    "manual": [
+      "When a manual write of a held key succeeds, already_held included, that value becomes the prior of the key, with owner true. When the other voltage has owner true too and the two prior values are out of order, the other one loses it: the later choice wins. A renewal that saves a new choice does the same. The record and its deadline stay, and the answer has windowCmdId. A manual write that fails changes nothing in the record.",
+      "Commands and the deadline check of one inverter run one after the other."
+    ]
+  },
+  "comparison": [
+    "Setters (POP, PCP, PBCV, PBDV, MCHGC, MNCHGC, MUCHGC) must be the ones of the vector, in the same order and number.",
+    "After each setter that the unit acknowledged, a QPIRI must come before the next setter and before a success.",
+    "A host may send more queries, or fewer when it refuses from the payload alone. key, held, settings and prev are then optional.",
+    "Setters cut the lines into parts. In each part, the n-th send of a query gets the n-th line of that query, its fault included. A further send gets the last good reply to that query in the whole vector so far, or no answer when there is none.",
+    "When a part has a fault and later a reply for the same query, the host must ask until it has that reply before it sends the next setter.",
+    "The error must be error or one of errorAlso. The saved record and endedCmdIds must be equal to after. written is compared as a set."
+  ],
+  "signed": {
+    "comment": "The commands that a signature must name, by rule action and by event mode. Every layer requires a signature for each of them.",
+    "actions": {
+      "priority_profile": ["apply_priority_profile", "restore_priority_profile"],
+      "pi30_thresholds": ["set_pi30_thresholds", "restore_pi30_thresholds"],
+      "battery_charge_current": ["set_battery_charge_current", "restore_battery_charge_current"],
+      "grid_charge_current": ["set_grid_charge_current", "restore_grid_charge_current"]
+    },
+    "modes": {
+      "battery_charge": [
+        "apply_priority_profile",
+        "restore_priority_profile",
+        "set_grid_charge_current",
+        "restore_grid_charge_current"
+      ],
+      "battery_maintenance_charge": ["apply_priority_profile", "restore_priority_profile"],
+      "use_battery": ["apply_priority_profile", "restore_priority_profile", "set_pi30_thresholds", "restore_pi30_thresholds"]
+    }
+  }
+}
