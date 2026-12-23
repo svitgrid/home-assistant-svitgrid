@@ -6,6 +6,7 @@ The search opens a hub of its own, or looks through the running one.
 import pytest
 
 from custom_components.svitgrid.eybond_at import setup
+from custom_components.svitgrid.eybond_at.hub import RefusedStick
 from custom_components.svitgrid.eybond_at.setup import (
     EYBOND_PROTOCOL,
     build_manual_config,
@@ -193,6 +194,17 @@ class TestARunningStation:
         """They are here, and the owner knows them."""
         found, misfits, _ = search([AnenjiStick()], EVO_6200, running=ONE_ANENJI, exclude={SERIAL})
         assert (found, misfits) == ([], [])
+
+    def test_nor_is_a_failed_try_of_one_that_is_back(self):
+        """A redial that was cut is refused once, and the next one is fine."""
+
+        def refuse(bench):
+            bench.hub._refused.append(RefusedStick("10.0.0.9", bench.now + 1))
+
+        _, misfits, _ = search(
+            [AnenjiStick()], EVO_6200, running=ONE_ANENJI, exclude={SERIAL}, before=refuse
+        )
+        assert misfits == []
 
     def test_one_that_is_here_already_is_shown_at_once(self):
         sticks = [AnenjiStick(), AnenjiStick("new", "10.0.0.8", serial=OTHER_SERIAL)]
