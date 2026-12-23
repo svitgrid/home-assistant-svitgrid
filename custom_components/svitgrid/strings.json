@@ -265,7 +265,7 @@
       },
       "add_inverter": {
         "title": "Add inverter",
-        "description": "How is this inverter connected?",
+        "description": "How is this inverter connected? For a Wi-Fi stick, choose only the connection: the next step asks for the model.",
         "data": {
           "connection": "Connection",
           "brand": "Brand",
@@ -400,6 +400,12 @@
         "network": "Enter the addresses",
         "later": "Finish now and add the Wi-Fi stick later",
         "keep": "Keep the current Wi-Fi stick"
+      }
+    },
+    "connection": {
+      "options": {
+        "ha_entities": "Through sensors that Home Assistant already has",
+        "eybond_at": "Through its SmartESS Wi-Fi stick"
       }
     }
   },

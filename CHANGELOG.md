@@ -21,6 +21,9 @@
   for the search. Until now such an inverter was silently never read.
 
 ### Fixed
+- **"Add an inverter" offers the Wi-Fi stick.** The form read a connection it
+  never asked for. The inverter is made from its preset, so the cloud knows its
+  model and accepts its settings.
 - **A reading without a grid power is stored.** On an island, a PI30 inverter
   (Edecoa, Daxtromn, Anern) that ran its load from the grid was refused with
   "impossible deficit", because an unknown grid power counted as zero.

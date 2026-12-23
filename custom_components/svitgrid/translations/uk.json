@@ -254,6 +254,18 @@
           "advertised_ip": "Адреса Home Assistant у домашній мережі",
           "collector_ip": "Адреса Wi-Fi-стіка"
         }
+      },
+      "add_inverter": {
+        "title": "Додати інвертор",
+        "data": {
+          "connection": "Підключення",
+          "brand": "Бренд",
+          "model": "Модель",
+          "phases": "Кількість фаз",
+          "has_battery": "Є акумулятор",
+          "pv_strings": "Кількість PV-стрінгів"
+        },
+        "description": "Як підключено цей інвертор? Для Wi-Fi-стіка виберіть лише спосіб підключення: модель запитаємо на наступному кроці."
       }
     },
     "progress": {
@@ -277,6 +289,12 @@
         "network": "Ввести адреси",
         "later": "Завершити зараз, а Wi-Fi-стік додати пізніше",
         "keep": "Залишити поточний Wi-Fi-стік"
+      }
+    },
+    "connection": {
+      "options": {
+        "ha_entities": "Через датчики, які вже є в Home Assistant",
+        "eybond_at": "Через Wi-Fi-стік SmartESS"
       }
     }
   },

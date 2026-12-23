@@ -710,9 +710,6 @@ class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain
 
         schema = vol.Schema(
             {
-                vol.Required("connection", default="ha_entities"): SelectSelector(
-                    SelectSelectorConfig(options=["ha_entities", EYBOND_PROTOCOL]),
-                ),
                 vol.Required("brand"): TextSelector(TextSelectorConfig()),
                 vol.Required("model"): TextSelector(TextSelectorConfig()),
                 vol.Required("phases", default=3): SelectSelector(
@@ -1623,25 +1620,35 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
 
     # ── add: step 1 (brand/model metadata) ──────────────────────────────
     async def async_step_add_inverter(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        errors: dict[str, str] = {}
         if user_input is not None:
+            if user_input.get("connection") == EYBOND_PROTOCOL:
+                # The model comes from a preset: the cloud takes no model id
+                # from this form, and refuses the settings of an inverter that
+                # has none.
+                return await self.async_step_add_collector_inverter()
+            brand = (user_input.get("brand") or "").strip()
+            model = (user_input.get("model") or "").strip()
+            errors = {k: "required" for k, v in (("brand", brand), ("model", model)) if not v}
+        if user_input is not None and not errors:
             self._add_meta = {
-                "brand": user_input["brand"].strip(),
-                "model": user_input["model"].strip(),
+                "brand": brand,
+                "model": model,
                 "phases": int(user_input["phases"]),
                 "hasBattery": bool(user_input["has_battery"]),
                 "pvStrings": int(user_input["pv_strings"]),
             }
-            # Until this fork existed, the ONLY way to add a second inverter
-            # was by mapping Home Assistant entities -- so a household could
-            # never have two direct-harvest inverters of any protocol, not
-            # just EyBond.
-            if user_input.get("connection") == EYBOND_PROTOCOL:
-                return await self.async_step_eybond_collector()
             return await self.async_step_add_inverter_entities()
         schema = vol.Schema(
             {
-                vol.Required("brand"): TextSelector(TextSelectorConfig()),
-                vol.Required("model"): TextSelector(TextSelectorConfig()),
+                vol.Required("connection", default="ha_entities"): SelectSelector(
+                    SelectSelectorConfig(
+                        options=["ha_entities", EYBOND_PROTOCOL], translation_key="connection"
+                    )
+                ),
+                # Not for a stick, so the form cannot require them.
+                vol.Optional("brand"): TextSelector(TextSelectorConfig()),
+                vol.Optional("model"): TextSelector(TextSelectorConfig()),
                 vol.Required("phases", default="3"): SelectSelector(
                     SelectSelectorConfig(options=["1", "2", "3"])
                 ),
@@ -1651,7 +1658,7 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
                 ),
             }
         )
-        return self.async_show_form(step_id="add_inverter", data_schema=schema)
+        return self.async_show_form(step_id="add_inverter", data_schema=schema, errors=errors)
 
     # ── add: step 2 (map sensors + write targets, call API, append) ──────
     async def async_step_add_inverter_entities(
@@ -1825,19 +1832,23 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
         Shares `add_inverter` with the entity path -- only what is attached to
         the stored inverter differs, `harvest_config` instead of `entity_map`.
         """
-        if self._add_preset is not None:
-            added = {"preset_id": self._add_preset["id"]}
-        elif self._add_meta is not None:
-            added = {"inverter": {**self._add_meta, "entityMap": {}, "commands": []}}
-        else:
+        if self._add_preset is None:
             return self.async_abort(reason="inverter_not_found")
+        preset_id = self._add_preset["id"]
+        if not self._add_preset.get("modelId"):
+            # "Not listed", and the owner typed the model id in the picker. The
+            # cloud learns it from a preset alone.
+            presets = await self.hass.async_add_executor_job(_collector_presets)
+            typed = harvest_config.get("model_id")
+            named = [p["id"] for p in presets if p.get("modelId") == typed]
+            preset_id = min(named, key=len, default=preset_id)
         session = aiohttp_client.async_get_clientsession(self.hass)
         client = SvitgridApiClient(session, api_base=self._entry.data["api_base"])
         try:
             resp = await client.add_inverter(
                 api_key=self._entry.data["api_key"],
                 integration_version=await async_integration_version(self.hass),
-                **added,
+                preset_id=preset_id,
             )
         except AddInverterRefused as err:
             return await self._add_refused(err)

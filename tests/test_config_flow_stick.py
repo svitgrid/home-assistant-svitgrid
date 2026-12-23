@@ -404,6 +404,47 @@ class TestARunningStation:
         assert hub.listen_port == 8900
 
     @pytest.mark.parametrize(
+        ("preset", "stick", "pick"),
+        [(EVO_6200, STICK, {"collector_pn": PN}), (ANENJI, COLLECTOR, {"inverter_serial": SERIAL})],
+    )
+    async def test_the_add_form_leads_to_the_models(
+        self, hass, search, station, cloud, preset, stick, pick
+    ):
+        """The cloud learns the model from the preset. Without it the inverter
+        has none, and each settings sync is refused."""
+        entry, search.answers = station(inverters=[]), [[stick]]
+        first = {"next_step_id": "add_inverter"}
+        by_stick = {"connection": "eybond_at"}
+        form = await configure(hass, entry, first, by_stick)
+        assert form["step_id"] == "add_collector_inverter"
+        await configure(hass, entry, first, by_stick, {"preset_id": preset}, pick)
+        assert cloud.add_inverter.await_args.kwargs["preset_id"] == preset
+        config = entry.data["inverters"][0]["harvest_config"]
+        assert config["model_id"] == load_bundled_preset(preset)["modelId"]
+
+    async def test_the_add_form_needs_a_name_for_sensors(self, hass, station):
+        by_sensors = {"connection": "ha_entities", "phases": "1"}
+        first = {"next_step_id": "add_inverter"}
+        form = await configure(hass, station(), first, by_sensors)
+        assert form["errors"] == {"brand": "required", "model": "required"}
+        named = by_sensors | {"brand": "Deye", "model": "SG"}
+        form = await configure(hass, station(), first, named)
+        assert form["step_id"] == "add_inverter_entities"
+
+    async def test_a_typed_model_picks_its_preset(self, hass, search, station, cloud):
+        """The preset for a model that is not listed names none to the cloud."""
+        entry, search.answers = station(inverters=[]), [[COLLECTOR]]
+        await configure(
+            hass,
+            entry,
+            self.ADD[0],
+            {"preset_id": "anenji-smartess-v1"},
+            {"inverter_serial": SERIAL, "model_id": "anenji_ges_12kw"},
+        )
+        sent = cloud.add_inverter.await_args.kwargs["preset_id"]
+        assert sent == "anenji-ges-12kw-smartess-v1"
+
+    @pytest.mark.parametrize(
         ("body", "reason"), [(TOO_OLD, "addon_too_old"), ({"error": "full"}, "add_refused")]
     )
     async def test_a_refusal_is_told(self, hass, search, station, cloud, body, reason):
