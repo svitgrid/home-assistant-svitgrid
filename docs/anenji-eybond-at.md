@@ -409,10 +409,10 @@ Modbus. It shares the hub with the SMG II inverters.
   from when the inverter left, or from the deadline on a closed station. A stick
   that connects by itself is still served until 10 minutes after the later of
   the two. Then the hold ends, with an error and the repair notice.
-- **An inverter that something else reads now** gets no write. After an ED board or another
-  source took the inverter, Home Assistant writes nothing. It then logs an error
-  and raises the repair notice `value_left`. It does the same when the
-  integration is removed and the stick did not come.
+- **An inverter that an ED board or another source reads now** gets no write
+  from Home Assistant. If a value is still owed, it logs an error and raises the
+  repair notice `value_left`. It does the same when the integration is removed
+  and the stick did not come.
 - **Voltages that are out of order.** No rule starts over them (`pi30_order`),
   because a restore could not put them back.
 - **A downgrade below 0.40.0** during a rule leaves the rule's value on the
