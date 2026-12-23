@@ -850,6 +850,16 @@ export interface ValidationResult {
 }
 
 /**
+ * The watts that flow in the positive (`inW`) or the negative (`outW`)
+ * direction of a signed power. NaN for a power that the reading doesn't carry,
+ * such as the grid power of a PI30 inverter: 0 would mean a measured zero.
+ * Every comparison with NaN is false, so a balance with an unknown side gives
+ * no verdict and the reading is kept. The Dart and Python ports do the same.
+ */
+const inW = (w: number | undefined): number => (w === undefined ? NaN : Math.max(0, w));
+const outW = (w: number | undefined): number => (w === undefined ? NaN : Math.max(0, -w));
+
+/**
  * Power the frame's sinks demand that its declared sources cannot supply, in
  * watts. Positive means "this much arrived from somewhere not in this reading".
  *
@@ -859,10 +869,10 @@ export interface ValidationResult {
  * the unknown being solved for.
  */
 function sinkDeficitW(r: ReadingLike): number {
-  const batteryCharge = Math.max(0, r.batteryPower);
-  const batteryDischarge = Math.max(0, -r.batteryPower);
-  const gridImport = Math.max(0, r.gridPower);
-  const gridExport = Math.max(0, -r.gridPower);
+  const batteryCharge = inW(r.batteryPower);
+  const batteryDischarge = outW(r.batteryPower);
+  const gridImport = inW(r.gridPower);
+  const gridExport = outW(r.gridPower);
   const sinks = (r.loadPower ?? 0) + batteryCharge + gridExport;
   const sources = r.pvPower + batteryDischarge + gridImport;
   return sinks - sources;
@@ -1291,8 +1301,8 @@ export function validateReading<T extends ReadingLike>(
   // would fail the energy balance below and cost the whole reading, where a
   // stripped one costs only the field.
   const loadSupplied = data.loadPower !== undefined && data.loadPower <= 1.2 * (
-    Math.max(0, sanitized.pvPower) + Math.max(0, sanitized.gridPower) +
-    (Math.abs(data.batteryPower) > limits.maxBatteryPowerW ? 0 : Math.max(0, -data.batteryPower)) +
+    inW(sanitized.pvPower) + inW(sanitized.gridPower) +
+    (Math.abs(data.batteryPower) > limits.maxBatteryPowerW ? 0 : outW(data.batteryPower)) +
     Math.max(0, data.generatorPower ?? 0)
   );
   const loadProven =
@@ -1727,9 +1737,10 @@ export function validateReading<T extends ReadingLike>(
   // - Exporting power without any generation source
   // - Load power without any source to provide it
   // - We do NOT reject readings just because they don't balance perfectly
-  const batteryDischarge = Math.max(0, -sanitized.batteryPower);
-  const gridExport = Math.max(0, -sanitized.gridPower);
-  const gridImport = Math.max(0, sanitized.gridPower);
+  // - We do NOT judge a balance with a power that the reading doesn't carry (`inW`)
+  const batteryDischarge = outW(sanitized.batteryPower);
+  const gridExport = outW(sanitized.gridPower);
+  const gridImport = inW(sanitized.gridPower);
   const generatorPower = sanitized.generatorPower || 0;
 
   // Total sources that can provide power
@@ -1754,7 +1765,7 @@ export function validateReading<T extends ReadingLike>(
     (loadForBalance - totalSources) > loadDeficitThreshold;
 
   if ((impossibleExport || impossibleLoad) && !sourcesIncomplete) {
-    const batteryCharge = Math.max(0, sanitized.batteryPower);
+    const batteryCharge = inW(sanitized.batteryPower);
 
     if (impossibleExport) {
       const inferredPv = gridExport + loadForBalance + batteryCharge - batteryDischarge - gridImport - generatorPower;
@@ -1794,7 +1805,7 @@ export function validateReading<T extends ReadingLike>(
   }
   // Check 3: Battery charging without adequate sources
   // Battery cannot charge with more power than available from PV + grid + generator
-  const batteryCharge = Math.max(0, sanitized.batteryPower);
+  const batteryCharge = inW(sanitized.batteryPower);
   const totalSourcesForCharging = sanitized.pvPower + gridImport + generatorPower;
 
   // Threshold scales with charge magnitude: a 600W charge with only 115W

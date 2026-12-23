@@ -135,6 +135,10 @@ EDECOA_MODELS = frozenset({"edecoa_em_624a"})
 # (`eybond_at/pi30_settings.py`), and no rule, calendar or priority profile.
 ANERN_MODELS = frozenset({"anern_evo_4200", "anern_evo_6200"})
 
+# The models that `POST /ha/inverters` takes as `modelId` (`isStickModel` in
+# services/api smg-identity.ts). It answers 400 to any other.
+CLOUD_STICK_MODELS = ANENJI_MODELS | ANERN_MODELS
+
 # `isSolisHybridModel`: the catalogue's Solis models with a `modbusTcpPort`.
 SOLIS_HYBRID_MODELS = frozenset(
     {

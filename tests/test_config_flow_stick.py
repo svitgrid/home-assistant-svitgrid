@@ -26,6 +26,7 @@ from custom_components.svitgrid.eybond_at.setup import (
     hub_config_from,
 )
 from custom_components.svitgrid.pairing_client import PairingClaimed, PairingRefused
+from custom_components.svitgrid.settings_read_plan import CLOUD_STICK_MODELS
 from tests.cloud_approval import approve_cloud_claims
 from tests.eybond_bench import BROADCAST
 from tests.flow_sleep import patch_flow_sleep
@@ -474,8 +475,32 @@ class TestARunningStation:
         models = {option["value"] for option in field.config["options"]}
         assert "anenji_ges_12kw" in models and "anern_evo_6200" not in models
         assert field.config["custom_value"]
-        sent = cloud.add_inverter.await_args.kwargs["preset_id"]
-        assert sent == "anenji-ges-12kw-smartess-v1"
+        sent = cloud.add_inverter.await_args.kwargs
+        assert sent["preset_id"] == "anenji-ges-12kw-smartess-v1"
+        assert sent["model_id"] is None, "the route answers 400 to it"
+
+    @pytest.mark.parametrize("model", sorted(CLOUD_STICK_MODELS))
+    async def test_a_model_that_the_route_takes_is_sent(self, hass, search, station, cloud, model):
+        """Also when no preset has it."""
+        entry, search.answers = station(inverters=[]), [[COLLECTOR]]
+        generic = [{"id": "anenji-smartess-v1", "brand": "Anenji"}]
+        with patch(CF + "_collector_presets", return_value=generic):
+            await self.type_model(hass, entry, model)
+        sent = cloud.add_inverter.await_args.kwargs
+        assert (sent["preset_id"], sent["model_id"]) == ("anenji-smartess-v1", model)
+
+    @pytest.mark.parametrize("model", ["my inverter", "anenji_anj_12kw"])
+    async def test_any_other_is_not_sent(self, hass, search, station, cloud, model):
+        """The route answers 400, and the inverter would not be read at all."""
+        entry, search.answers = station(inverters=[]), [[COLLECTOR]]
+        await self.type_model(hass, entry, model)
+        sent = cloud.add_inverter.await_args.kwargs
+        assert (sent["preset_id"], sent["model_id"]) == ("anenji-smartess-v1", None)
+
+    async def type_model(self, hass, entry, model):
+        generic = {"preset_id": "anenji-smartess-v1"}
+        pick = {"inverter_serial": SERIAL, "model_id": model}
+        return await configure(hass, entry, self.ADD[0], generic, pick)
 
     @pytest.mark.parametrize(
         ("body", "reason"), [(TOO_OLD, "addon_too_old"), ({"error": "full"}, "add_refused")]

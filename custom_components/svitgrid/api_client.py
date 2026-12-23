@@ -648,14 +648,19 @@ class SvitgridApiClient:
         preset_id: str | None = None,
         inverter: dict[str, Any] | None = None,
         integration_version: str | None = None,
+        model_id: str | None = None,
     ) -> dict[str, Any]:
         """POST /api/v1/ha/inverters — register an additional inverter under
         this add-on's edge device. Exactly one of preset_id / inverter.
+        `model_id` is for a stick inverter whose preset names no model; one
+        that the cloud does not know is a 400.
         Returns {inverterId, entityMap, brand, model, phases, hasBattery,
         pvStrings, commands, presetId}."""
         if bool(preset_id) == bool(inverter):
             raise SvitgridApiError("add_inverter requires exactly one of preset_id or inverter")
         body: dict[str, Any] = {"presetId": preset_id} if preset_id else {"inverter": inverter}
+        if model_id:
+            body["modelId"] = model_id
         url = f"{self._base}/api/v1/ha/inverters"
         headers = {"x-api-key": api_key, **version_header(integration_version)}
         async with self._session.post(url, headers=headers, json=body) as resp:

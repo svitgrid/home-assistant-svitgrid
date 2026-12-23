@@ -80,6 +80,7 @@ from .pairing_client import (
     PairingPending,
     PairingRefused,
 )
+from .settings_read_plan import CLOUD_STICK_MODELS
 from .signing import generate_keypair, serialize_private_key
 
 _LOGGER = logging.getLogger(__name__)
@@ -1875,13 +1876,15 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
         if self._add_preset is None:
             return self.async_abort(reason="inverter_not_found")
         preset_id = self._add_preset["id"]
+        model_id = None
         if not self._add_preset.get("modelId"):
-            # "Not listed", and the owner typed the model id in the picker. The
-            # cloud learns it from a preset alone.
+            # "Not listed", and the owner typed the model id in the picker. Its
+            # preset tells the cloud more than the id alone.
             presets = await self.hass.async_add_executor_job(_collector_presets)
             typed = harvest_config.get("model_id")
             named = [p["id"] for p in presets if p.get("modelId") == typed]
             preset_id = min(named, key=len, default=preset_id)
+            model_id = typed if typed in CLOUD_STICK_MODELS else None
         session = aiohttp_client.async_get_clientsession(self.hass)
         client = SvitgridApiClient(session, api_base=self._entry.data["api_base"])
         try:
@@ -1889,6 +1892,7 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
                 api_key=self._entry.data["api_key"],
                 integration_version=await async_integration_version(self.hass),
                 preset_id=preset_id,
+                model_id=model_id,
             )
         except AddInverterRefused as err:
             return await self._add_refused(err)

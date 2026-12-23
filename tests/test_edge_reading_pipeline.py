@@ -27,6 +27,31 @@ _CASES = [
     for line in (_FIXTURES / "island_pipeline_cases.jsonl").read_text().splitlines()
     if line.strip()
 ]
+# What the cloud's pipeline does and this one does not yet. Strict: a case
+# leaves this list with its port.
+_NOT_PORTED = {
+    "Deye raw-0 battery temperature sentinel and an over-range inverter temperature are stripped",
+    "p17 ISS-219 export frame with R unsigned is repaired",
+    "p17 import frame with a garbage total takes R from the line direction",
+    "p17 correct-sign export frame is unchanged",
+}
+
+
+def _replayed() -> list:
+    """Every case but those of `keepSuspect`, an option of a phone station."""
+    return [
+        pytest.param(
+            case,
+            id=case["name"],
+            marks=[pytest.mark.xfail(strict=True, reason="not ported")]
+            if case["name"] in _NOT_PORTED
+            else [],
+        )
+        for case in _CASES
+        if not case.get("keepSuspect")
+    ]
+
+
 _READING_VALIDATOR_TS = (_FIXTURES / "reading-validator.ts").read_text()
 
 # The cloud's server clock for every case.
@@ -46,12 +71,12 @@ def _run(case: dict) -> pipeline.PipelineResult:
 
 def test_fixture_has_every_case_and_unique_names():
     names = [c["name"] for c in _CASES]
-    assert len(names) == 37
+    assert len(names) == 62
     assert len(set(names)) == len(names)
     assert any(c.get("edgeOnly") for c in _CASES)
 
 
-@pytest.mark.parametrize("case", _CASES, ids=[c["name"] for c in _CASES])
+@pytest.mark.parametrize("case", _replayed())
 def test_replays_the_cloud_pipeline(case):
     result = _run(case)
     if "rejected" in case:

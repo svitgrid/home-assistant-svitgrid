@@ -445,6 +445,12 @@ class TestAddInverter:
         with pytest.raises(SvitgridApiError):
             await client.add_inverter(api_key="k", preset_id="p")
 
+    async def test_a_model_goes_beside_the_preset(self):
+        session, _ = _mock_session_with_response(200, {"inverterId": "ha-x"})
+        client = SvitgridApiClient(session, api_base="https://api.example")
+        await client.add_inverter(api_key="k", preset_id="p", model_id="anenji_new")
+        assert session.post.call_args.kwargs["json"] == {"presetId": "p", "modelId": "anenji_new"}
+
     async def test_it_says_which_build_this_is(self):
         session, _ = _mock_session_with_response(200, {"inverterId": "ha-x"})
         client = SvitgridApiClient(session, api_base="https://api.example")
