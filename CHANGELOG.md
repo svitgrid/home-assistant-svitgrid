@@ -16,8 +16,9 @@
 - **Your values come back before an Anern leaves Home Assistant.** When you
   remove the inverter or the integration, disable it, or read the inverter in
   another way, Home Assistant first gives back what a running rule changed. That
-  takes a minute at most. If the stick is away, Home Assistant does it when the
-  stick returns. If it can't, a repair notice names each program and your value.
+  takes a minute at most. If the stick is away, Home Assistant calls it for 10
+  minutes in all, and then leaves it to your phone. If the values are still not
+  back, a repair notice names each program and your value.
 - **Before you go back to a version below 0.40.0**, wait until no rule or event
   holds a setting of an Anern. An older version does not give your values back.
 

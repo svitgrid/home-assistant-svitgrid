@@ -1727,12 +1727,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         hass,
                         pi30_executors,
                         functools.partial(
-                            pi30_leaving.let_go,
+                            _let_sticks_go,
                             hass,
                             eybond_hub,
                             kept,
                             pi30_executors,
-                            bool(eybond_inverters),
+                            eybond_inverters,
+                            lifecycle,
                         ),
                     ),
                     name="svitgrid_pi30_deadlines",
@@ -1893,6 +1894,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.get(DOMAIN, {}).pop("bms_report_store", None)
     hass.data.get(DOMAIN, {}).pop("operations_journal", None)
     return True
+
+
+async def _let_sticks_go(hass, hub, kept, executors, read: list[dict], lifecycle) -> bool:
+    closed = lifecycle is not None and lifecycle.state == DEPROVISIONED
+    # The other makes on the hub are served as before.
+    reads = any(not (closed and i["harvest_config"].get("collector_pn")) for i in read)
+    return await pi30_leaving.let_go(hass, hub, kept, executors, reads, closed)
 
 
 async def _journal_deadline(

@@ -403,7 +403,13 @@ Modbus. It shares the hub with the SMG II inverters.
 - **An Anern that leaves the setup** gets the owner's values back first
   (`pi30_leaving.py`), in 60 seconds at most. If its stick is away, the hub lets
   that stick in later for this alone, with no reading and no command. This also
-  runs on a station that the cloud has closed. After an ED board or another
+  runs on a station that the cloud has closed.
+- **A stick obeys the last call it hears**, and the owner may have moved it to a
+  phone. So the hub calls such a stick for 10 minutes in all, restarts included:
+  from when the inverter left, or from the deadline on a closed station. A stick
+  that connects by itself is still served until 10 minutes after the later of
+  the two. Then the hold ends, with an error and the repair notice.
+- **An inverter that something else reads now** gets no write. After an ED board or another
   source took the inverter, Home Assistant writes nothing. It then logs an error
   and raises the repair notice `value_left`. It does the same when the
   integration is removed and the stick did not come.

@@ -233,6 +233,9 @@ class EybondAtHub:
         self._udp: asyncio.DatagramTransport | None = None
         self._sessions: dict[str, CollectorSession] = {}
         self._last_address_by_serial: dict[str, str] = {}
+        # By PN of a stick that is only waited for: until when it is called.
+        self._call_until: dict[str, float] = {}
+        self._all_forgotten = False
         self._recall_attempts: dict[str, int] = {}
         self._next_recovery_search = float("-inf")
         # Fired whenever a session is identified or lost. A harvest loop with
@@ -397,7 +400,8 @@ class EybondAtHub:
             return False
         looked_for = self.pi30_sessions if self._pi30_pairings else self.unclaimed()
         # Another call would make the one that was just found redial.
-        return not any(s.route_id not in self._wanted and self._fits(s) for s in looked_for)
+        ours = set(self._wanted) - self._call_until.keys()
+        return not any(s.route_id not in ours and self._fits(s) for s in looked_for)
 
     def _fits(self, session: CollectorSession) -> bool:
         fits = self._pairing_fits or self._config.fits
@@ -405,7 +409,15 @@ class EybondAtHub:
 
     @property
     def _wanted(self) -> tuple[str, ...]:
-        return (*self._config.expected_serials, *self._config.expected_pns)
+        """Who is called while it is missing."""
+        uncalled = self._uncalled
+        pns = (pn for pn in self._config.expected_pns if pn not in uncalled)
+        return (*self._config.expected_serials, *pns)
+
+    @property
+    def _uncalled(self) -> set[str]:
+        now = self._clock()
+        return {pn for pn, until in self._call_until.items() if now >= until}
 
     @property
     def _knows_pi30(self) -> bool:
@@ -449,6 +461,12 @@ class EybondAtHub:
         except TimeoutError:
             return False
 
+    def limit_calls(self, pn: str, seconds: float) -> None:
+        """Call the stick `pn` for `seconds` more, and then only let it in. A
+        stick obeys the last call it hears, and may belong to a phone by now."""
+        if pn in self._config.expected_pns:
+            self._call_until[pn] = self._clock() + seconds
+
     async def forget_pn(self, pn: str) -> None:
         """No longer look for the stick `pn`, and let it go."""
         config = self._config
@@ -456,6 +474,8 @@ class EybondAtHub:
             return
         config.expected_pns = tuple(p for p in config.expected_pns if p != pn)
         config.expected_collectors -= 1
+        self._all_forgotten = config.expected_collectors <= 0
+        self._call_until.pop(pn, None)
         self._last_address_by_serial.pop(pn, None)
         session = self.session_for_pn(pn)
         if session is not None:
@@ -548,7 +568,10 @@ class EybondAtHub:
         if self._udp is None or self._actual_port is None:
             return
 
-        expected = self._config.expected_collectors
+        uncalled = self._uncalled
+        expected = self._config.expected_collectors - len(uncalled)
+        if not expected and (uncalled or self._all_forgotten) and not self._pairings:
+            return  # to a hub that expects nobody, every collector is welcome
         connected = {s.address for s in self._sessions.values()}
         wanted = self._wanted
         if wanted:
@@ -583,8 +606,9 @@ class EybondAtHub:
         # nothing -- see is_dialable_peer.
         dialable = {
             a
-            for a in self._last_address_by_serial.values()
-            if is_dialable_peer(a, advertised_ip=self._config.advertised_ip)
+            for route_id, a in self._last_address_by_serial.items()
+            if route_id not in uncalled
+            and is_dialable_peer(a, advertised_ip=self._config.advertised_ip)
         }
         missing_known = dialable - connected
         # Broadcast (or sweep the configured list) while someone we have never

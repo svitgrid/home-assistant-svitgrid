@@ -47,13 +47,24 @@ def entry_of(*inverters, entry_id="e1", disabled_by=None):
     )
 
 
+class RunningClock(Clock):
+    """The wall clock goes with the virtual time of the bench."""
+
+    def __init__(self, bench):
+        super().__init__()
+        self.bench = bench
+
+    def __call__(self):
+        return self.now_ms + int(self.bench.now * 1000)
+
+
 class Home:
     """Home Assistant with the part of the setup that Anerns need. `restart`
     and `reload` do what `__init__.py` does."""
 
     def __init__(self, bench, stick, path):
         self.bench, self.stick, self.path = bench, stick, path
-        self.clock = Clock()
+        self.clock = RunningClock(bench)
         self.told: list[tuple] = []
         self.is_stopping = False
         self.config = SimpleNamespace(path=lambda name: str(path / name))
@@ -65,6 +76,7 @@ class Home:
         self.boxes: dict = {}
         self.data: dict = {}
         self.state: dict | None = None
+        self.closed = False
         self.forget_all()
 
     def forget_all(self):
@@ -88,7 +100,7 @@ class Home:
         return self.bench.hub
 
     async def setup(self, entry, *, closed=False):
-        self.entries = [entry]
+        self.entries, self.closed = [entry], closed
         on_board = {i for box in self.boxes.values() for i in box.inverter_ids}
         read = [] if closed else [i for i in entry.data["inverters"] if i["harvest_config"]]
         read = [i for i in read if i["inverter_id"] not in on_board]
@@ -111,7 +123,9 @@ class Home:
         everyone = served + kept
 
         async def let_go():
-            return await pi30_leaving.let_go(self, hub, kept, everyone, bool(read))
+            others = [i for i in read if "collector_pn" not in i["harvest_config"]]
+            reads = bool(others if self.closed else read)
+            return await pi30_leaving.let_go(self, hub, kept, everyone, reads, self.closed)
 
         loop = asyncio.ensure_future(run_deadline_loop(self, everyone, let_go))
         self.state = {"pi30_executors": everyone, "pi30_deadline_task": loop, "hub": hub}
@@ -132,6 +146,15 @@ class Home:
 
     async def here(self):
         await self.bench.until(lambda: self.bench.hub.session_for_pn(PN) is not None)
+
+    async def power_cut(self):
+        """The stick leaves, and comes when it is called or `dial`s itself."""
+        self.stick.lose_power()
+        self.stick.connection.hang_up()
+        await asyncio.sleep(1)
+
+    def calls(self, since=0.0):
+        return [at for at, _ in self.bench.of("announce") if at >= since]
 
     async def held(self):
         return await pi30_hold_store(self).open_holds()
@@ -235,9 +258,7 @@ def test_a_removal_waits_a_minute_at_most(tmp_path):
 
 def test_a_disabled_entry_tells_what_it_could_not_give_back(tmp_path):
     async def scenario(home):
-        home.stick.lose_power()
-        home.stick.connection.hang_up()
-        await asyncio.sleep(1)
+        await home.power_cut()
         await home.unload(entry_of(anern(), disabled_by="user"))
         assert set(await home.held()) == {"i"}, "it is due when the entry is enabled again"
 
@@ -251,9 +272,7 @@ def test_a_disabled_entry_tells_what_it_could_not_give_back(tmp_path):
 @pytest.mark.parametrize("restarts", [False, True])
 def test_a_removed_inverter_gets_its_value_when_the_stick_is_back(tmp_path, restarts):
     async def scenario(home):
-        home.stick.lose_power()
-        home.stick.connection.hang_up()
-        await asyncio.sleep(1)
+        await home.power_cut()
         after = entry_of(NEIGHBOUR)
         began = home.bench.now
         await home.unload(after)
@@ -281,6 +300,7 @@ def test_a_removed_inverter_gets_its_value_when_the_stick_is_back(tmp_path, rest
 def test_a_closed_station_still_gives_back_at_the_deadline(tmp_path):
     async def scenario(home):
         assert await home.restart(entry_of(anern()), closed=True) == []
+        home.stick.dial()  # by itself: nobody calls it before the deadline
         await home.here()
         await asyncio.sleep(120)
         assert home.stick.setters == ["MCHGC080"], "the event runs to its end"
@@ -297,9 +317,7 @@ def test_a_closed_station_still_gives_back_at_the_deadline(tmp_path):
 
 def test_an_inverter_that_is_added_again_takes_its_hold_over(tmp_path):
     async def scenario(home):
-        home.stick.lose_power()
-        home.stick.connection.hang_up()
-        await asyncio.sleep(1)
+        await home.power_cut()
         await home.unload(entry_of(NEIGHBOUR))
         await home.setup(entry_of(anern("i-2")))
         assert set(await home.held()) == {"i-2"}
@@ -314,9 +332,7 @@ def test_an_inverter_that_is_added_again_takes_its_hold_over(tmp_path):
 @pytest.mark.parametrize("taken_by", ["board", "relay"])
 def test_an_inverter_that_something_else_reads_gets_no_write(tmp_path, caplog, taken_by):
     async def scenario(home):
-        home.stick.lose_power()
-        home.stick.connection.hang_up()
-        await asyncio.sleep(1)
+        await home.power_cut()
         after = entry_of(anern())
         if taken_by == "board":
             home.boxes["EC-1"] = SimpleNamespace(inverter_ids=["i"])
@@ -334,6 +350,157 @@ def test_an_inverter_that_something_else_reads_gets_no_write(tmp_path, caplog, t
     assert home.told == [("i", "maxChargeCurrent", "60 A", "80 A")]
     (line,) = [r.getMessage() for r in caplog.records if "does not give it back" in r.getMessage()]
     assert "60 A" in line and "80 A" in line and "Anern EVO-6200" in line
+
+
+# ── a stick that a phone may have by now ───────────────────────────────────
+
+LIMIT_S = 600.0
+
+
+@pytest.mark.parametrize("neighbour", [False, True])
+def test_a_removed_inverter_is_called_for_ten_minutes(tmp_path, neighbour):
+    """A stick obeys the last call it hears."""
+
+    async def scenario(home):
+        await home.power_cut()
+        after = entry_of(*([NEIGHBOUR] if neighbour else []))
+        left = home.bench.now
+        await home.unload(after)
+        await home.setup(after)
+        await asyncio.sleep(LIMIT_S - 60)
+        assert home.calls(home.bench.now - 90), "called until then"
+        await asyncio.sleep(120)
+        quiet = home.bench.now
+        if not neighbour:
+            assert max(home.calls()) <= left + LIMIT_S + 1
+        assert home.bench.hub._wanted == (("99432604107106",) if neighbour else ())
+        await asyncio.sleep(HOUR / 1000 + LIMIT_S)
+        if not neighbour:
+            assert home.calls(quiet) == []
+        assert await home.held() == {}
+        assert PN not in home.bench.hub._config.expected_pns or not neighbour
+        assert home.stick.setters == ["MCHGC080"]
+
+    home = at_home(tmp_path, scenario)
+    assert home.told == [("i", "maxChargeCurrent", "60 A", "80 A")]
+
+
+def test_a_stick_that_comes_by_itself_after_the_calls_gets_its_value(tmp_path):
+    async def scenario(home):
+        await home.power_cut()
+        await home.unload(entry_of())
+        await home.setup(entry_of())
+        await asyncio.sleep(LIMIT_S + 300)
+        home.stick.return_from_power_loss()  # it dials the last one it knew
+        await home.here()
+        await asyncio.sleep(70)
+        assert home.stick.setters == ["MCHGC080", "MCHGC060"]
+        assert home.state["pi30_deadline_task"].done()
+
+    assert at_home(tmp_path, scenario).told == []
+
+
+def test_the_limit_counts_across_restarts(tmp_path):
+    async def scenario(home):
+        await home.power_cut()
+        left = home.bench.now
+        await home.unload(entry_of())
+        await home.setup(entry_of())
+        for _ in range(5):
+            await asyncio.sleep(170)
+            await home.restart(entry_of())
+        assert max(home.calls()) <= left + LIMIT_S + 1
+        assert home.calls(left + LIMIT_S - 100)
+        assert set(await home.held()) == {"i"} and home.told == []
+        await asyncio.sleep(HOUR / 1000 + LIMIT_S)
+        await home.restart(entry_of())
+        assert await home.held() == {} and home.state == {}
+
+    assert len(at_home(tmp_path, scenario).told) == 1
+
+
+def test_a_start_after_the_limit_calls_nobody(tmp_path):
+    async def scenario(home):
+        await home.power_cut()
+        await home.unload(entry_of())
+        await asyncio.sleep(HOUR / 1000 + LIMIT_S)
+        began = home.bench.now
+        await home.restart(entry_of())
+        await asyncio.sleep(120)
+        assert home.calls(began) == [] and home.state == {}
+
+    assert len(at_home(tmp_path, scenario).told) == 1
+
+
+@pytest.mark.parametrize("restarts", [False, True])
+@pytest.mark.parametrize("returns", [False, True])
+def test_a_closed_station_calls_from_the_deadline_on(tmp_path, restarts, returns):
+    async def scenario(home):
+        await home.power_cut()
+        if restarts:
+            await home.restart(entry_of(anern()), closed=True)
+        else:
+            home.closed = True  # the cloud closes it while it runs
+        await asyncio.sleep(70)
+        began = home.bench.now
+        await asyncio.sleep(HOUR / 1000 - began - 5)
+        assert home.calls(began) == [], "the event still runs"
+        deadline = HOUR / 1000
+        await asyncio.sleep(300)
+        assert home.calls(deadline)
+        if returns:
+            home.stick.powerless = False  # it hears the next call
+            await home.here()
+            await asyncio.sleep(130)
+            assert home.stick.setters == ["MCHGC080", "MCHGC060"]
+        await asyncio.sleep(2 * LIMIT_S)
+        assert max(home.calls()) <= deadline + LIMIT_S + 1
+        assert await home.held() == {} and home.state["pi30_deadline_task"].done()
+
+    told = at_home(tmp_path, scenario).told
+    assert told == ([] if returns else [("i", "maxChargeCurrent", "60 A", "80 A")])
+
+
+def test_a_pairing_still_looks_for_the_stick_that_was_let_go(tmp_path):
+    async def scenario(home):
+        await home.power_cut()
+        await home.unload(entry_of())
+        await home.setup(entry_of())
+        await asyncio.sleep(LIMIT_S + 60)
+        home.stick.powerless = False
+        with home.bench.hub.pairing(pi30=True):
+            await home.here()
+            found = home.bench.now
+            await asyncio.sleep(30)
+            assert home.calls(found) == [], "a call would make it redial"
+
+    at_home(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("neighbour", [False, True])
+@pytest.mark.parametrize("state", ["active", "paused", "deprovisioned"])
+async def test_only_a_closed_station_gives_up_its_anerns(neighbour, state):
+    from custom_components.svitgrid import _let_sticks_go
+
+    read = [anern(), *([NEIGHBOUR] if neighbour else [])]
+    with patch.object(pi30_leaving, "let_go", AsyncMock(return_value=False)) as let_go:
+        await _let_sticks_go(None, None, [], [], read, SimpleNamespace(state=state))
+    closed = state == "deprovisioned"
+    assert let_go.await_args.args[-2:] == (neighbour or not closed, closed)
+
+
+def test_no_stick_is_called_while_the_clock_is_not_set(tmp_path):
+    async def scenario(home):
+        await home.power_cut()
+        await home.unload(entry_of())
+        began = home.bench.now
+        with patch.object(pi30_leaving, "wall_clock_ms", lambda: None):
+            await home.restart(entry_of())
+            await asyncio.sleep(300)
+        assert home.calls(began + 1) == []
+        assert set(await home.held()) == {"i"}
+
+    at_home(tmp_path, scenario)
 
 
 # ── the integration is removed ─────────────────────────────────────────────

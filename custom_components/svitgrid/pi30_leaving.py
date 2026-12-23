@@ -8,8 +8,13 @@ with the owner's value still on record (svitgrid D-3743):
 * What could not be given back is still due when the station runs again. Its
   stick is let in for that alone: no reading, no command (`holds_to_keep`).
   This also covers a station that the cloud has closed.
+* A stick obeys the last call it hears, and the owner may have moved it to a
+  phone. So it is called for `CALL_MS` in all, restarts included: from when its
+  inverter left, or from the deadline on a closed station. It may come by itself
+  until `CALL_MS` after both, and then the hold ends.
 * An inverter that a board or another source reads now gets no write from here.
-  An integration that is gone can send none. Then the owner is told, in the log
+  An integration that is gone can send none. Then, and when a hold ends with a
+  value still owed, the owner is told, in the log
   and in a repair notice, what to set on the inverter.
 """
 
@@ -19,6 +24,7 @@ import asyncio
 import functools
 import logging
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
@@ -35,6 +41,10 @@ _LOGGER = logging.getLogger(__name__)
 
 # Three families, each with its reads, its setters and its read-backs.
 GIVE_BACK_S = 60.0
+CALL_MS = 600_000
+
+
+_TOO_LATE = "its Wi-Fi stick did not come in time"
 
 
 def _pn(harvest_config: dict | None) -> str | None:
@@ -98,6 +108,31 @@ def note_places(hass: HomeAssistant, entry: ConfigEntry, inverters: Iterable[dic
             pi30_hold_store(hass).set_place(inv["inverter_id"], place)
 
 
+def _note_left(hass: HomeAssistant, inverter_id: str, *, at_once: bool, called_ms: int = 0) -> None:
+    """When the inverter left, once. Not while the clock is not set."""
+    store, now_ms = pi30_hold_store(hass), wall_clock_ms()
+    place = store.place(inverter_id) or {}
+    if now_ms is not None:
+        # A clock that went back would give it more time.
+        left_at = min(place.get("leftAtMs", now_ms), now_ms)
+        called_ms += place.get("calledMs", 0)
+        left = {"leftAtMs": left_at, "atOnce": at_once, "calledMs": called_ms}
+        store.set_place(inverter_id, place | left)
+
+
+def _time_left(place: dict, holds: dict[str, Hold]) -> tuple[float, bool]:
+    """For how many seconds the stick is called from now on, and whether the
+    hold is over."""
+    now_ms, left_at = wall_clock_ms(), place.get("leftAtMs")
+    if now_ms is None or left_at is None:
+        return 0.0, False
+    latest = max(left_at, *(hold.revert_at_ms for hold in holds.values()))
+    called_from = left_at if place["atOnce"] else latest
+    until = called_from + CALL_MS - place["calledMs"]
+    call_ms = until - now_ms if now_ms >= called_from else 0
+    return max(0.0, call_ms / 1000), now_ms >= latest + CALL_MS
+
+
 async def before_unload(hass: HomeAssistant, entry: ConfigEntry, state: dict) -> None:
     """Give back the values of each inverter that the next setup does not have.
     The hub still runs. Never raises."""
@@ -122,6 +157,9 @@ async def before_unload(hass: HomeAssistant, entry: ConfigEntry, state: dict) ->
             if task := state.get(name):
                 task.cancel()
         await _give_back(leaving)
+        for executor in leaving:
+            _note_left(hass, executor.inverter_id, at_once=True)
+        await pi30_hold_store(hass).flush()
         if entry.disabled_by:
             await _tell_what_is_left(hass, [e.inverter_id for e in leaving], "it is disabled")
     except HoldsUnavailable:
@@ -164,12 +202,18 @@ async def after_removal(hass: HomeAssistant, entry: ConfigEntry) -> None:
             for e in hass.config_entries.async_entries(DOMAIN)
             if e.entry_id != entry.entry_id and e.state is ConfigEntryState.LOADED
         ]
+        for inverter_id in ours:
+            _note_left(hass, inverter_id, at_once=True)
+        await store.flush()
         if others:  # its setup takes them, and has the port
             hass.config_entries.async_schedule_reload(others[0].entry_id)
             return
         hub = None
         try:
-            held_only = [{"inverter_id": i, "harvest_config": c} for i, c in ours.items()]
+            held_only = [
+                {"inverter_id": i, "harvest_config": c, "call_s": GIVE_BACK_S}
+                for i, c in ours.items()
+            ]
             hub, _tasks = await start_eybond_hub(
                 hass=hass, inverters=[], store=None, cadence=None, held_only=held_only
             )
@@ -179,6 +223,9 @@ async def after_removal(hass: HomeAssistant, entry: ConfigEntry) -> None:
         finally:
             if hub is not None:
                 await hub.stop()
+        for inverter_id in ours:
+            _note_left(hass, inverter_id, at_once=True, called_ms=int(GIVE_BACK_S * 1000))
+        await store.flush()
         await _tell_what_is_left(hass, ours, "Svitgrid was removed")
     except HoldsUnavailable:
         _LOGGER.error("Whether an event still holds a setting of an Anern cannot be read")
@@ -275,34 +322,72 @@ async def _holds_to_keep(hass, entry, read, on_board) -> list[dict]:
             # The one stick without a number is known by being alone.
             _tell(hass, inverter_id, name, holds, "another Wi-Fi stick here has no number")
             continue
+        note = {"entryId": entry.entry_id, "name": name, "harvestConfig": dict(config)}
+        store.set_place(inverter_id, place | note)
+        _note_left(hass, inverter_id, at_once=inverter is None)
+        call_s, over = _time_left(store.place(inverter_id), holds)
+        if over:
+            _tell(hass, inverter_id, name, holds, _TOO_LATE)
+            await store.drop(inverter_id)
+            continue
+        if inverter is None:
+            await _make_due(store, inverter_id, holds)
         config = with_shared_listener(config, listeners)
         listeners.append(config)
         by_pn[_pn(config)] = {"inverter_id": inverter_id, "harvest_config": config}
-        note = {"entryId": entry.entry_id, "name": name, "harvestConfig": dict(config)}
-        store.set_place(inverter_id, note)
         _LOGGER.warning(
             "%s (%s) is not read here any more. Its stick is let in only to give back the "
             "owner's values",
             name,
             inverter_id,
         )
-        keep.append({"inverter_id": inverter_id, "harvest_config": config})
+        keep.append({"inverter_id": inverter_id, "harvest_config": config, "call_s": call_s})
+    await store.flush()
     return keep
 
 
-async def let_go(hass, hub, kept: list[Pi30RuleExecutor], executors: list, reads: bool) -> bool:
-    """After each check: a stick that owes nothing more may go. True when the
-    hub has nobody left, and has stopped."""
+async def _make_due(store, inverter_id: str, holds: dict[str, Hold]) -> None:
+    for family, hold in holds.items():
+        if not hold.reached:
+            _hold, ended = await store.state(inverter_id, family)
+            await store.keep(inverter_id, family, replace(hold, reached=True), ended)
+
+
+async def let_go(
+    hass, hub, kept: list[Pi30RuleExecutor], executors: list, reads: bool, closed: bool
+) -> bool:
+    """After each check: a stick that owes nothing more may go, and so may one
+    that did not come in time. `reads` is whether the hub has others to serve,
+    and `closed` whether the cloud closed the station. True when the hub has
+    nobody left, and has stopped."""
+    if closed:
+        kept += [e for e in executors if e not in kept]
     if not kept:
         return False
+    store = pi30_hold_store(hass)
     try:
-        held = await pi30_hold_store(hass).open_holds()
+        held = await store.open_holds()
     except HoldsUnavailable:
+        for executor in kept:
+            hub.limit_calls(executor.pn, 0)  # how long is not known
         return False
-    for executor in [e for e in kept if e.inverter_id not in held]:
+    for executor in list(kept):
+        inverter_id = executor.inverter_id
+        if holds := held.get(inverter_id):
+            place = store.place(inverter_id) or {}
+            if "leftAtMs" not in place:
+                _note_left(hass, inverter_id, at_once=False)
+                place = store.place(inverter_id) or {}
+            call_s, over = _time_left(place, holds)
+            if not over:
+                hub.limit_calls(executor.pn, call_s)
+                continue
+            _tell(hass, inverter_id, place.get("name") or inverter_id, holds, _TOO_LATE)
+            await store.drop(inverter_id)
         kept.remove(executor)
         executors.remove(executor)
         await hub.forget_pn(executor.pn)
+    await store.flush()
     if kept or reads:
         return False
     await hub.stop()

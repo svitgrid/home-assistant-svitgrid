@@ -291,13 +291,16 @@ async def start_eybond_hub(
     """Start ONE hub and a harvest loop per inverter. Returns `(hub, tasks)`.
 
     `inverters` are dicts with `inverter_id` and `harvest_config`. Those in
-    `held_only` are not read: the hub only lets their sticks in (`pi30_leaving.py`).
+    `held_only` are not read: the hub lets their sticks in, and calls each for
+    its `call_s` seconds at most (`pi30_leaving.py`).
     """
     hub = EybondAtHub(
         hub_config_from([inv["harvest_config"] for inv in (*inverters, *held_only)]),
         # Outlives a reload of the entry in the middle of a write.
         late_until_ms=hass.data.setdefault(LATE_REPLIES_KEY, {}),
     )
+    for inv in held_only:
+        hub.limit_calls(inv["harvest_config"]["collector_pn"], inv["call_s"])
     await hub.start()
     tasks: dict[str, object] = {}
     for inv in inverters:
