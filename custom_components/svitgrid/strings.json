@@ -420,6 +420,10 @@
     "stick_not_chosen": {
       "title": "Choose the Wi-Fi stick of {inverter}",
       "description": "Svitgrid does not read {inverter} yet: its Wi-Fi stick was not chosen while this Home Assistant was connected.\n\nOpen the Svitgrid integration, select Configure, then **Edit an inverter**, and choose {inverter}. Svitgrid then looks for its Wi-Fi stick on your network."
+    },
+    "value_left": {
+      "title": "Set program {program} on {inverter} yourself",
+      "description": "A Svitgrid rule or calendar event changed program {program} on {inverter} to {events}. Your value was {owners}, and Home Assistant can no longer give it back.\n\nOpen the settings on the inverter's screen and check program {program}. If it still shows {events}, set it to {owners}. Then ignore this notice."
     }
   }
 }

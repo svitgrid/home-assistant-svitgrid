@@ -13,6 +13,13 @@
   the values are kept and given back when it returns. A value that you choose
   in the app or on the inverter while a rule runs stays. When the values cannot
   be saved, for example on a full disk, the rule does not run.
+- **Your values come back before an Anern leaves Home Assistant.** When you
+  remove the inverter or the integration, disable it, or read the inverter in
+  another way, Home Assistant first gives back what a running rule changed. That
+  takes a minute at most. If the stick is away, Home Assistant does it when the
+  stick returns. If it can't, a repair notice names each program and your value.
+- **Before you go back to a version below 0.40.0**, wait until no rule or event
+  holds a setting of an Anern. An older version does not give your values back.
 
   On a station that works without the cloud, and on an Anern behind an ED
   board that Home Assistant has adopted, rules still do not change it.

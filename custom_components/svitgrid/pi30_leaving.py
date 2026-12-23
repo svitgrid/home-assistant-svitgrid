@@ -1,0 +1,309 @@
+"""An Anern that leaves the setup while a rule holds one of its settings.
+
+The deadline of a hold runs here and nowhere else, so an inverter may not go
+with the owner's value still on record (svitgrid D-3743):
+
+* Before an inverter leaves, its values are given back (`before_unload`,
+  `after_removal`). That is over in `GIVE_BACK_S`, whatever the stick does.
+* What could not be given back is still due when the station runs again. Its
+  stick is let in for that alone: no reading, no command (`holds_to_keep`).
+  This also covers a station that the cloud has closed.
+* An inverter that a board or another source reads now gets no write from here.
+  An integration that is gone can send none. Then the owner is told, in the log
+  and in a repair notice, what to set on the inverter.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import logging
+from collections.abc import Callable, Iterable
+
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.core import HomeAssistant
+
+from . import stick_issues
+from .const import DOMAIN
+from .executors.pi30_rule_executor import Pi30RuleExecutor, wall_clock_ms
+from .eybond_at.pi30_rules import Hold
+from .eybond_at.pi30_settings import on_screen
+from .eybond_at.setup import is_eybond_harvest, start_eybond_hub, with_shared_listener
+from .pi30_holds import HoldsUnavailable, pi30_hold_store
+
+_LOGGER = logging.getLogger(__name__)
+
+# Three families, each with its reads, its setters and its read-backs.
+GIVE_BACK_S = 60.0
+
+
+def _pn(harvest_config: dict | None) -> str | None:
+    return harvest_config.get("collector_pn") if is_eybond_harvest(harvest_config) else None
+
+
+def _name(inverter: dict) -> str:
+    known = [str(inverter[k]) for k in ("brand", "model") if inverter.get(k)]
+    return " ".join(known) or inverter["inverter_id"]
+
+
+def _by_id(entry: ConfigEntry) -> dict[str, dict]:
+    return {i["inverter_id"]: i for i in entry.data.get("inverters") or []}
+
+
+async def _edge_ids(hass: HomeAssistant) -> set[str]:
+    """The inverters that an ED board has."""
+    keystore = hass.data.get(DOMAIN, {}).get("keystore")
+    state = await keystore.load() if keystore is not None else None
+    return {i for box in (state.edge_boxes.values() if state else ()) for i in box.inverter_ids}
+
+
+def rule_executor(
+    hass: HomeAssistant,
+    hub,
+    inverter_id: str,
+    harvest_config: dict,
+    *,
+    on_deadline: Callable | None = None,
+    on_read_back: Callable | None = None,
+) -> Pi30RuleExecutor:
+    return Pi30RuleExecutor(
+        hub=hub,
+        pn=harvest_config["collector_pn"],
+        model_id=harvest_config.get("model_id") or "",
+        on_read_back=on_read_back,
+        inverter_id=inverter_id,
+        holds=pi30_hold_store(hass),
+        now_ms=wall_clock_ms,
+        on_deadline=functools.partial(_deadline_ran, hass, inverter_id, on_deadline),
+    )
+
+
+async def _deadline_ran(hass, inverter_id: str, then, command: str, parts: dict) -> None:
+    if parts["ok"] and inverter_id not in await pi30_hold_store(hass).open_holds():
+        stick_issues.async_values_back(hass, inverter_id)
+    if then is not None:
+        await then(command, parts)
+
+
+def note_places(hass: HomeAssistant, entry: ConfigEntry, inverters: Iterable[dict]) -> None:
+    """How to reach each Anern of this setup, for when it has left it."""
+    known = _by_id(entry)
+    for inv in inverters:
+        if _pn(inv["harvest_config"]):
+            place = {
+                "entryId": entry.entry_id,
+                "name": _name(known.get(inv["inverter_id"], inv)),
+                "harvestConfig": dict(inv["harvest_config"]),
+            }
+            pi30_hold_store(hass).set_place(inv["inverter_id"], place)
+
+
+async def before_unload(hass: HomeAssistant, entry: ConfigEntry, state: dict) -> None:
+    """Give back the values of each inverter that the next setup does not have.
+    The hub still runs. Never raises."""
+    executors: list[Pi30RuleExecutor] = state.get("pi30_executors") or []
+    if not executors:
+        return
+    try:
+        configured, on_board = _by_id(entry), await _edge_ids(hass)
+        leaving = [
+            e
+            for e in executors
+            if entry.disabled_by
+            or e.inverter_id in on_board
+            or _pn(configured.get(e.inverter_id, {}).get("harvest_config")) != e.pn
+        ]
+        held = await pi30_hold_store(hass).open_holds()
+        leaving = [e for e in leaving if e.inverter_id in held]
+        if not leaving:
+            return
+        # No rule may begin a hold after this.
+        for name in ("command_task", "pi30_deadline_task"):
+            if task := state.get(name):
+                task.cancel()
+        await _give_back(leaving)
+        if entry.disabled_by:
+            await _tell_what_is_left(hass, [e.inverter_id for e in leaving], "it is disabled")
+    except HoldsUnavailable:
+        _LOGGER.error("Whether an event still holds a setting of an Anern cannot be read")
+    except Exception:  # noqa: BLE001 - an unload goes on
+        _LOGGER.exception("The values of an Anern that leaves could not be given back")
+
+
+async def _give_back(executors: list[Pi30RuleExecutor], hub=None) -> None:
+    """With `hub`, one that has just started: its sticks have yet to come."""
+
+    async def one(executor: Pi30RuleExecutor) -> None:
+        while hub is not None and hub.session_for_pn(executor.pn) is None:
+            await hub.wait_for_change(1)
+        await executor.give_back()
+
+    tasks = [asyncio.ensure_future(one(e)) for e in executors]
+    try:
+        await asyncio.wait(tasks, timeout=GIVE_BACK_S)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def after_removal(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """The entry was deleted, and its hub is gone. Never raises."""
+    try:
+        store = pi30_hold_store(hass)
+        held = await store.open_holds()
+        ours = {
+            i: place["harvestConfig"]
+            for i in held
+            if (place := store.place(i)) and (place["entryId"] == entry.entry_id)
+        }
+        if not ours:
+            return
+        others = [
+            e
+            for e in hass.config_entries.async_entries(DOMAIN)
+            if e.entry_id != entry.entry_id and e.state is ConfigEntryState.LOADED
+        ]
+        if others:  # its setup takes them, and has the port
+            hass.config_entries.async_schedule_reload(others[0].entry_id)
+            return
+        hub = None
+        try:
+            held_only = [{"inverter_id": i, "harvest_config": c} for i, c in ours.items()]
+            hub, _tasks = await start_eybond_hub(
+                hass=hass, inverters=[], store=None, cadence=None, held_only=held_only
+            )
+            await _give_back([rule_executor(hass, hub, i, c) for i, c in ours.items()], hub)
+        except Exception:  # noqa: BLE001 - the owner is told below
+            _LOGGER.exception("The stick of a removed Anern could not be called")
+        finally:
+            if hub is not None:
+                await hub.stop()
+        await _tell_what_is_left(hass, ours, "Svitgrid was removed")
+    except HoldsUnavailable:
+        _LOGGER.error("Whether an event still holds a setting of an Anern cannot be read")
+    except Exception:  # noqa: BLE001 - a removal goes on
+        _LOGGER.exception("The values of a removed Anern could not be given back")
+
+
+async def _tell_what_is_left(hass, inverter_ids: Iterable[str], why: str) -> None:
+    store = pi30_hold_store(hass)
+    held = await store.open_holds()
+    for inverter_id in inverter_ids:
+        if inverter_id in held:
+            place = store.place(inverter_id) or {}
+            _tell(hass, inverter_id, place.get("name") or inverter_id, held[inverter_id], why)
+
+
+def _tell(hass, inverter_id: str, name: str, holds: dict[str, Hold], why: str) -> None:
+    for hold in holds.values():
+        for key, row in hold.rows.items():
+            program, owners = on_screen(key, row.prior)
+            events = " / ".join(on_screen(key, v)[1] for v in row.written) or "?"
+            _LOGGER.error(
+                "Program %s (%s) of %s (%s) may still have the value of an event, %s. "
+                "The owner's value is %s. Home Assistant does not give it back: %s",
+                program,
+                key,
+                name,
+                inverter_id,
+                events,
+                owners,
+                why,
+            )
+            stick_issues.async_value_left(
+                hass,
+                inverter_id,
+                key,
+                {"inverter": name, "program": program, "owners": owners, "events": events},
+            )
+
+
+async def holds_to_keep(
+    hass: HomeAssistant, entry: ConfigEntry, read: list[dict], on_board: set[str]
+) -> list[dict]:
+    """The inverters that this setup does not read and still owes a value. As
+    `inverters` of `start_eybond_hub`. Never raises."""
+    try:
+        return await _holds_to_keep(hass, entry, read, on_board)
+    except HoldsUnavailable:
+        _LOGGER.error("Whether an event still holds a setting of an Anern cannot be read")
+    except Exception:  # noqa: BLE001 - never block setup
+        _LOGGER.exception("The holds of an Anern that left could not be sorted")
+    return []
+
+
+async def _holds_to_keep(hass, entry, read, on_board) -> list[dict]:
+    store = pi30_hold_store(hass)
+    configured = _by_id(entry)
+    here = {inv["inverter_id"] for inv in read if _pn(inv["harvest_config"])}
+    by_pn = {pn: inv for inv in read if (pn := _pn(inv["harvest_config"]))}
+    living = {e.entry_id for e in hass.config_entries.async_entries(DOMAIN)} - {entry.entry_id}
+    listeners = [inv["harvest_config"] for inv in read]
+    keep: list[dict] = []
+    for inverter_id, holds in (await store.open_holds()).items():
+        if inverter_id in here:
+            continue
+        place = store.place(inverter_id) or {}
+        name = place.get("name") or inverter_id
+        inverter = configured.get(inverter_id)
+        if inverter_id in on_board or (
+            inverter is not None and not _pn(inverter.get("harvest_config"))
+        ):
+            _tell(hass, inverter_id, name, holds, "something else reads this inverter now")
+            await store.drop(inverter_id)
+            continue
+        if inverter is None and place.get("entryId") in living:
+            continue
+        config = inverter["harvest_config"] if inverter else place.get("harvestConfig")
+        if not _pn(config):
+            _tell(hass, inverter_id, name, holds, "its Wi-Fi stick is not known")
+            await store.drop(inverter_id)
+            continue
+        if again := by_pn.get(_pn(config)):
+            if again["harvest_config"].get("model_id") != config.get("model_id"):
+                _tell(hass, inverter_id, name, holds, "its stick is on another inverter now")
+                await store.drop(inverter_id)
+                continue
+            _LOGGER.info("The holds of %s are now those of %s", inverter_id, again["inverter_id"])
+            if left := await store.move(inverter_id, again["inverter_id"]):
+                _tell(hass, inverter_id, name, left, "a later event holds the same setting")
+                continue
+            stick_issues.async_values_back(hass, inverter_id)
+            continue
+        if any(not (c.get("inverter_serial") or c.get("collector_pn")) for c in listeners):
+            # The one stick without a number is known by being alone.
+            _tell(hass, inverter_id, name, holds, "another Wi-Fi stick here has no number")
+            continue
+        config = with_shared_listener(config, listeners)
+        listeners.append(config)
+        by_pn[_pn(config)] = {"inverter_id": inverter_id, "harvest_config": config}
+        note = {"entryId": entry.entry_id, "name": name, "harvestConfig": dict(config)}
+        store.set_place(inverter_id, note)
+        _LOGGER.warning(
+            "%s (%s) is not read here any more. Its stick is let in only to give back the "
+            "owner's values",
+            name,
+            inverter_id,
+        )
+        keep.append({"inverter_id": inverter_id, "harvest_config": config})
+    return keep
+
+
+async def let_go(hass, hub, kept: list[Pi30RuleExecutor], executors: list, reads: bool) -> bool:
+    """After each check: a stick that owes nothing more may go. True when the
+    hub has nobody left, and has stopped."""
+    if not kept:
+        return False
+    try:
+        held = await pi30_hold_store(hass).open_holds()
+    except HoldsUnavailable:
+        return False
+    for executor in [e for e in kept if e.inverter_id not in held]:
+        kept.remove(executor)
+        executors.remove(executor)
+        await hub.forget_pn(executor.pn)
+    if kept or reads:
+        return False
+    await hub.stop()
+    return True

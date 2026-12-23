@@ -1,6 +1,7 @@
-"""A repair notice for an inverter whose Wi-Fi stick was never chosen.
+"""Repair notices for an inverter on a Wi-Fi stick: its stick was never chosen,
+or an event's value was left on it (`pi30_leaving.py`).
 
-Such an inverter is never read, and nothing else says so. A phone that pairs
+An inverter without its stick is never read, and nothing else says so. A phone that pairs
 over the LAN waits 30 s for the station, too short for a search and an answer,
 so there the stick is always chosen afterwards.
 """
@@ -56,6 +57,29 @@ async def async_update(hass: HomeAssistant, entry: ConfigEntry, inverters: list[
 @callback
 def async_clear(hass: HomeAssistant, entry: ConfigEntry) -> None:
     prefix = f"stick_not_chosen_{entry.entry_id}_"
+    for domain, issue_id in list(ir.async_get(hass).issues):
+        if domain == DOMAIN and issue_id.startswith(prefix):
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
+
+
+def async_value_left(hass: HomeAssistant, inverter_id: str, key: str, texts: dict) -> None:
+    """The owner has to set this value on the inverter: nothing here will."""
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"value_left_{inverter_id}_{key}",
+        is_fixable=False,
+        # Nobody finds it again after a restart.
+        is_persistent=True,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key="value_left",
+        translation_placeholders=texts,
+    )
+
+
+@callback
+def async_values_back(hass: HomeAssistant, inverter_id: str) -> None:
+    prefix = f"value_left_{inverter_id}_"
     for domain, issue_id in list(ir.async_get(hass).issues):
         if domain == DOMAIN and issue_id.startswith(prefix):
             ir.async_delete_issue(hass, DOMAIN, issue_id)

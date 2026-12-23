@@ -330,6 +330,10 @@
     "stick_not_chosen": {
       "title": "Виберіть Wi-Fi-стік для {inverter}",
       "description": "Svitgrid ще не читає дані {inverter}: під час підключення цього Home Assistant не вибрано його Wi-Fi-стік.\n\nВідкрийте інтеграцію Svitgrid, натисніть «Налаштувати», потім **Змінити інвертор** і виберіть {inverter}. Svitgrid знайде його Wi-Fi-стік у вашій мережі."
+    },
+    "value_left": {
+      "title": "Поверніть програму {program} на {inverter} вручну",
+      "description": "Правило або подія календаря Svitgrid змінили програму {program} на {inverter} на {events}. Ваше значення було {owners}, і Home Assistant уже не може його повернути.\n\nВідкрийте налаштування на екрані інвертора й перевірте програму {program}. Якщо там досі {events}, встановіть {owners}. Після цього проігноруйте це повідомлення."
     }
   }
 }

@@ -26,7 +26,7 @@ from homeassistant.helpers import aiohttp_client
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
-from . import stick_issues, stick_port
+from . import pi30_leaving, stick_issues, stick_port
 from .activity import ActivityTracker
 from .api_client import SvitgridApiClient, async_integration_version
 from .battery_maintenance import battery_maintenance_store
@@ -57,12 +57,7 @@ from .edge_entities import EdgeEntitiesCoordinator
 from .entry_reload import consume_listener_reload_skip
 from .executors import create_executor
 from .executors.edge_box import EdgeBoxExecutor
-from .executors.pi30_rule_executor import (
-    Pi30RuleExecutor,
-    check_deadlines_safely,
-    run_deadline_loop,
-    wall_clock_ms,
-)
+from .executors.pi30_rule_executor import Pi30RuleExecutor, run_deadline_loop
 from .executors.smg_settings_executor import EybondSmgSettingsExecutor
 from .executors.yaml_dispatcher import YamlDispatcher
 from .eybond_at.setup import is_eybond_harvest, start_eybond_hub
@@ -98,7 +93,6 @@ from .ocpp.setup import async_start_ocpp_host, lan_ip_source
 from .operations_journal import SOURCE_INVERTER, OperationsJournal, now_iso, record_safely
 from .outage_schedule import OutageSchedule, run_outage_schedule_loop
 from .panel import register_panel, remove_panel
-from .pi30_holds import pi30_hold_store
 from .preset_refresh import refresh_entry_inverters
 from .reading_sender import Cadence, run_sender_loop
 from .reading_store import ReadingStore, history_box_inverters, history_keeps_inverters
@@ -1637,7 +1631,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             entry.entry_id,
         )
 
-    if eybond_inverters:
+    # Also for a station that the cloud has closed: it reads nothing, and an event
+    # of before may still hold a setting (svitgrid D-3743).
+    held_only = await pi30_leaving.holds_to_keep(hass, entry, eybond_inverters, edge_inverter_ids)
+    pi30_executors: list[Pi30RuleExecutor] = []
+    if eybond_inverters or held_only:
         # One hub, N sessions, routed by the serial each collector reports.
         # Fail-open: a hub that cannot start leaves every other inverter
         # running rather than aborting setup.
@@ -1652,8 +1650,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 # diagnostics sensor, instead of looking like a healthy
                 # inverter that never reports.
                 activity=activity,
+                held_only=held_only,
             )
             readings_tasks.update(eybond_tasks)
+            pi30_leaving.note_places(hass, entry, eybond_inverters)
             # SMG II settings screen (Anenji/EASUN over an EyBond collector,
             # Task 5). One executor per inverter, added to the SAME dict
             # already handed to run_command_loop by reference above -- the
@@ -1680,28 +1680,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # writes, but a raw MEASURED 24 V table on a 48 V unit is simply
             # wrong, not merely unconfirmed, so writes to those six would be
             # refused as out-of-range rather than flagged unconfirmed).
-            pi30_executors: list[Pi30RuleExecutor] = []
             for inv in eybond_inverters:
-                if pn := inv["harvest_config"].get("collector_pn"):
+                if inv["harvest_config"].get("collector_pn"):
                     # A PI30 inverter has none of the SMG registers. Its
                     # settings-sync reads go through this executor too.
-                    executor = Pi30RuleExecutor(
-                        hub=eybond_hub,
-                        pn=pn,
-                        model_id=inv["harvest_config"].get("model_id") or "",
+                    executor = pi30_leaving.rule_executor(
+                        hass,
+                        eybond_hub,
+                        inv["inverter_id"],
+                        inv["harvest_config"],
                         on_read_back=functools.partial(
                             note_pi30_read_back, settings_snapshots, inv["inverter_id"]
                         ),
-                        inverter_id=inv["inverter_id"],
-                        holds=pi30_hold_store(hass),
-                        now_ms=wall_clock_ms,
                         on_deadline=functools.partial(
                             _journal_deadline, operations_journal, inv["inverter_id"]
                         ),
                     )
-                    # A deadline that passed while Home Assistant was off comes
-                    # before the first command.
-                    await check_deadlines_safely(executor)
                     pi30_executors.append(executor)
                     executors_by_inverter[inv["inverter_id"]] = executor
                     continue
@@ -1713,14 +1707,40 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         inv["harvest_config"].get("battery_nominal_voltage", 24)
                     ),
                 )
+            kept = [
+                pi30_leaving.rule_executor(
+                    hass,
+                    eybond_hub,
+                    inv["inverter_id"],
+                    inv["harvest_config"],
+                    on_deadline=functools.partial(
+                        _journal_deadline, operations_journal, inv["inverter_id"]
+                    ),
+                )
+                for inv in held_only
+            ]
+            pi30_executors += kept
             if pi30_executors:
                 # On an island too: a hold may be older than the island.
                 pi30_deadline_task = hass.async_create_background_task(
-                    run_deadline_loop(hass, pi30_executors), name="svitgrid_pi30_deadlines"
+                    run_deadline_loop(
+                        hass,
+                        pi30_executors,
+                        functools.partial(
+                            pi30_leaving.let_go,
+                            hass,
+                            eybond_hub,
+                            kept,
+                            pi30_executors,
+                            bool(eybond_inverters),
+                        ),
+                    ),
+                    name="svitgrid_pi30_deadlines",
                 )
         except Exception:  # never block setup -- fail-open
             _LOGGER.exception(
-                "EyBond hub failed to start for %d inverter(s)", len(eybond_inverters)
+                "EyBond hub failed to start for %d inverter(s)",
+                len(eybond_inverters) + len(held_only),
             )
         if lifecycle is not None and lifecycle.state == DEPROVISIONED:
             await _let_sticks_go()  # the cloud answered while the hub started
@@ -1777,6 +1797,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "settings_sync_task": settings_sync_task,
         "charge_cap_task": charge_cap_task,
         "pi30_deadline_task": pi30_deadline_task,
+        "pi30_executors": pi30_executors,
         "island_report_task": island_report_task,
         "outage_schedule_task": outage_schedule_task,
         "history_upload_task": history_upload_task,
@@ -1827,6 +1848,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await _stop_telegram_if_last(hass)
     if state is None:
         return True
+    await pi30_leaving.before_unload(hass, entry, state)
     for task in (state.get("readings_tasks") or {}).values():
         if task and not task.done():
             task.cancel()
@@ -2242,9 +2264,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     also clears the island Telegram state, and the station's island rules
     and household state go with it (svitgrid D-2328). An island history
     upload it left unfinished goes on, on its own key (svitgrid D-2341)."""
-    hass.async_create_task(stick_port.async_pass_on(hass, entry), "svitgrid_pass_port_on")
     stick_issues.async_clear(hass, entry)
     _remove_panel_if_last(hass, entry)
+    await pi30_leaving.after_removal(hass, entry)
+    hass.async_create_task(stick_port.async_pass_on(hass, entry), "svitgrid_pass_port_on")
     await _hand_over_history_upload(hass, entry)
     await _revoke_entry_island_keys(hass, entry)
     await _untrust_entry_signing_keys(hass, entry)

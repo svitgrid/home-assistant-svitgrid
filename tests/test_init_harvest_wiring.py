@@ -34,6 +34,11 @@ def _stub_store_side_effects():
         yield
 
 
+async def _journalled(hass, object_id):
+    journal = hass.data[DOMAIN]["operations_journal"]
+    return (await journal.async_list(object_id=object_id))["operations"]
+
+
 def _make_entry(harvest_config):
     from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -349,11 +354,14 @@ async def test_only_an_smg_inverter_gets_the_smg_settings(
         "ha-anenji": "EybondSmgSettingsExecutor",
         "ha-anern": "Pi30RuleExecutor",
     }
-    # It is looked at in the setup, before the first command can come.
-    hold, _ended = await holds.state("ha-anern", "max_charge_current")
+    # It is looked at from the start, and no command has to wait for that.
+    for _ in range(100):
+        hold, _ended = await holds.state("ha-anern", "max_charge_current")
+        if hold.reached and await _journalled(hass, "ha-anern"):
+            break
+        await asyncio.sleep(0.02)
     assert hold.reached and hold.rows == before.rows
-    journal = hass.data[DOMAIN]["operations_journal"]
-    row = (await journal.async_list(object_id="ha-anern"))["operations"][0]
+    row = (await _journalled(hass, "ha-anern"))[0]
     assert (row["command"], row["status"]) == ("restore_battery_charge_current", "failed")
     assert row["result"]["error"] == "pi30_stick_offline"
     deadlines = state["pi30_deadline_task"]

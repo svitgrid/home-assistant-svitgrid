@@ -449,6 +449,18 @@ class EybondAtHub:
         except TimeoutError:
             return False
 
+    async def forget_pn(self, pn: str) -> None:
+        """No longer look for the stick `pn`, and let it go."""
+        config = self._config
+        if pn not in config.expected_pns:
+            return
+        config.expected_pns = tuple(p for p in config.expected_pns if p != pn)
+        config.expected_collectors -= 1
+        self._last_address_by_serial.pop(pn, None)
+        session = self.session_for_pn(pn)
+        if session is not None:
+            await session.close("its inverter is no longer set up here")
+
     def _signal_change(self) -> None:
         self._changed.set()
 

@@ -114,6 +114,17 @@ class Step:
     modbus: bytes | None = None
 
 
+def on_screen(key: str, value: float) -> tuple[str, str]:
+    """The number of a program, and how the inverter's screen shows a value."""
+    program = _PROGRAMS[key]
+    for choice in program["choices"] or ():
+        if same(choice["code"], value):
+            return program["program"], choice["lcd"]
+    if key.endswith("Voltage"):
+        return program["program"], f"{value:g} V" if value else "FUL"
+    return program["program"], f"{value:g} A" if key.endswith("Current") else f"{value:g}"
+
+
 def same(a: float, b: float) -> bool:
     return abs(a - b) <= _EPS_V
 
