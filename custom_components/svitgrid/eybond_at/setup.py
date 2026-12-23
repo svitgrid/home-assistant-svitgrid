@@ -493,6 +493,7 @@ async def discover_collectors(
     lan_ip: str | None = None,
     model_id: str | None = None,
     misfits_out: list[Misfit] | None = None,
+    seen: set[str] | None = None,
 ) -> list[DiscoveredCollector] | list[DiscoveredStick]:
     """Find collectors on the LAN for a pairing form.
 
@@ -506,18 +507,27 @@ async def discover_collectors(
 
     `model_id` decides what fits: a model of `PI30_MODELS` takes sticks whose
     inverter has its battery, any other one takes SMG collectors. When nothing
-    does, `misfits_out` receives what was there instead.
+    does, `misfits_out` receives what was there instead. `seen` is what an
+    earlier search of the same form listed: this one is for another.
     """
     waiter = sleep or asyncio.sleep
-    exclude = exclude or set()
+    exclude, seen = exclude or set(), seen or set()
     # The address the user told us Home Assistant is on. Used only to tell a
     # real collector address from a NAT gateway in the picker label.
-    lan_ip = lan_ip or (harvest_config or {}).get("advertised_ip")
+    advertised_ip = (harvest_config or {}).get("advertised_ip")
+    lan_ip = lan_ip or advertised_ip or (running_hub.advertised_ip if running_hub else None)
     rated = PI30_MODELS.get(model_id or "")
 
-    def fitting(hub):
+    def fits(session) -> bool:
+        """Whether `session` ends the calls: it is what the form waits for."""
+        if session.route_id in exclude | seen:
+            return False
+        return not rated or rated_battery_volts(session.pi30_qpiri or "") in (None, rated)
+
+    async def fitting(hub):
         if not rated:
             return snapshot_collectors(hub, exclude=exclude, lan_ip=lan_ip)
+        await hub.ask_ratings(exclude)
         sticks = snapshot_sticks(hub, exclude=exclude, lan_ip=lan_ip)
         return [s for s in sticks if s.battery_volts in (None, rated)]
 
@@ -525,22 +535,29 @@ async def discover_collectors(
         since = hub.now
         await waiter(settle_s)
         # An Anenji is known within seconds, so one that is here ends the wait.
-        while hub.identifying and hub.now - since < limit_s and (rated or not fitting(hub)):
+        while (
+            hub.identifying
+            and hub.now - since < limit_s
+            and (rated or not any(c.serial not in seen for c in await fitting(hub)))
+        ):
             await waiter(_DISCOVERY_POLL_S)
-        found = fitting(hub)
+        found = await fitting(hub)
         if not found and misfits_out is not None:
             misfits_out.extend(_misfits(hub, since, model_id, exclude))
         return found
 
     if running_hub is not None:
-        if found := fitting(running_hub):
+        if not seen and (found := await fitting(running_hub)):
             return found
+        targets = harvest_config and harvest_config.get("announce_target", DEFAULT_ANNOUNCE_TARGET)
         # Everything that is set up may be here, and then the hub is silent.
-        with running_hub.pairing(pi30=bool(rated)):
+        with running_hub.pairing(
+            pi30=bool(rated), targets=targets, advertised_ip=advertised_ip, fits=fits
+        ):
             return await search(running_hub)
 
     config = link_config_from(harvest_config or {"protocol": EYBOND_PROTOCOL})
-    config.probe_pi30 = bool(rated)
+    config.probe_pi30, config.fits = bool(rated), fits
     hub = EybondAtHub(config)
     await hub.start()
     try:
@@ -649,6 +666,19 @@ def subnet_announce_targets(lan_ip: str | None) -> str:
         return ""
     network = ipaddress.ip_network(f"{lan_ip}/24", strict=False)
     return ",".join(str(host) for host in network.hosts() if str(host) != lan_ip)
+
+
+def announce_targets(*known: str | None, advertised_ip: str | None, container: bool) -> str:
+    """Where to look for a stick: the `known` addresses, and everywhere else.
+
+    An address alone finds neither another stick nor the same one after the
+    router gave it a new address. Everywhere is the broadcast, or each host of
+    the network where a container cannot send one.
+    """
+    everywhere = subnet_announce_targets(advertised_ip) if container else ""
+    lists = (*known, everywhere or DEFAULT_ANNOUNCE_TARGET)
+    targets = (t.strip() for each in lists for t in (each or "").split(","))
+    return ",".join(dict.fromkeys(t for t in targets if t))
 
 
 def network_advice(local_ip: str | None) -> str | None:

@@ -3,19 +3,22 @@
 The search opens a hub of its own, or looks through the running one.
 """
 
+import asyncio
+
 import pytest
 
 from custom_components.svitgrid.eybond_at import setup
 from custom_components.svitgrid.eybond_at.hub import RefusedStick
 from custom_components.svitgrid.eybond_at.setup import (
     EYBOND_PROTOCOL,
+    announce_targets,
     build_manual_config,
     discover_collectors,
     hub_config_from,
     with_shared_listener,
 )
 
-from .eybond_bench import SERIAL, AnenjiStick, Bench, run_bench
+from .eybond_bench import BROADCAST, SERIAL, AnenjiStick, Bench, run_bench
 from .eybond_pi30_stick import PN, Pi30Stick
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")
@@ -24,6 +27,7 @@ QPIRI = "230.0 27.0 230.0 50.0 27.0 {w} {w} {v} 46.0 44.0 56.4 54.0 2 30 060 0 1
 EVO_6200, EVO_4200 = "anern_evo_6200", "anern_evo_4200"
 ANENJI = "anenji_anj_6200"
 OTHER_SERIAL = "99000000000001"
+OTHER_PN = "E50000200000000002"
 
 
 def anern(name="anern", address="10.0.0.9", *, volts="48.0", **kw):
@@ -32,7 +36,7 @@ def anern(name="anern", address="10.0.0.9", *, volts="48.0", **kw):
     return stick
 
 
-def search(sticks, model_id, *, running=None, exclude=(), before=None):
+def search(sticks, model_id, *, running=None, exclude=(), before=None, network=None, seen=()):
     """`(found, misfits, seconds)` of one search.
 
     With `running` the search goes through that hub. Without it the search
@@ -51,6 +55,8 @@ def search(sticks, model_id, *, running=None, exclude=(), before=None):
             exclude=set(exclude),
             model_id=model_id,
             misfits_out=misfits,
+            harvest_config=network and {"protocol": EYBOND_PROTOCOL, **network},
+            seen=set(seen),
         )
         out.update(found=found, misfits=misfits, took=bench.now - started)
 
@@ -160,6 +166,8 @@ class TestWhatDoesNotFit:
 
 ONE_ANENJI = {"expected_collectors": 1, "expected_serials": (SERIAL,)}
 ONE_ANERN = {"expected_collectors": 1, "expected_pns": (PN,)}
+# Its own stick is away, so every other one is asked for its PN.
+LOST = {"expected_collectors": 1, "expected_pns": ("E50000200000000009",)}
 
 
 class TestARunningStation:
@@ -211,6 +219,148 @@ class TestARunningStation:
         found, _, took = search(sticks, ANENJI, running=ONE_ANENJI, exclude={SERIAL})
         assert [c.serial for c in found] == [OTHER_SERIAL]
         assert took == 0
+
+
+def wakes(stick, after=5.0):
+    """`before` of a search: `stick` hears no call until then."""
+    stick.powerless = True
+
+    def later(_bench):
+        asyncio.get_running_loop().call_later(after, setattr, stick, "powerless", False)
+
+    return later
+
+
+class TestAStickThatIsNotTheOne:
+    """It ends no call: the right one may not have heard the first."""
+
+    @pytest.mark.parametrize("volts", ["48.0", "24.0"], ids=["picked already", "another model"])
+    def test_before_the_first_inverter(self, volts):
+        other, right = anern(volts=volts), anern("right", "10.0.0.8", pn=OTHER_PN)
+        exclude = {PN} if volts == "48.0" else ()
+        found, _, _ = search([other, right], EVO_6200, exclude=exclude, before=wakes(right))
+        assert [s.pn for s in found] == [OTHER_PN]
+
+    def test_on_a_running_station(self):
+        other, right = anern(volts="24.0"), anern("right", "10.0.0.8", pn=OTHER_PN)
+        healthy = AnenjiStick(address="10.0.0.7")
+        other.powerless = True
+
+        def before(bench):
+            other.powerless = False
+            wakes(right)(bench)
+
+        right.powerless = True
+        found, _, _ = search(
+            [healthy, other, right], EVO_6200, running=ONE_ANENJI, exclude={SERIAL}, before=before
+        )
+        assert [s.pn for s in found] == [OTHER_PN]
+        assert healthy.dials <= 4
+
+    @pytest.mark.parametrize("running", [None, ONE_ANENJI, LOST], ids=["first", "running", "ready"])
+    def test_a_search_for_another_than_the_listed_ones(self, running):
+        listed, right = anern(), anern("right", "10.0.0.8", pn=OTHER_PN)
+        sticks = [listed, right] + (
+            [AnenjiStick(address="10.0.0.7")] if running is ONE_ANENJI else []
+        )
+        found, _, took = search(
+            sticks, EVO_6200, running=running, exclude={SERIAL}, before=wakes(right), seen={PN}
+        )
+        assert [s.pn for s in found] == [PN, OTHER_PN]
+        assert took >= 12
+
+
+class TestTheRatingOfOneThatWasHereBefore:
+    @pytest.mark.parametrize(("volts", "fits"), [("24.0", False), ("48.0", True)])
+    def test_it_is_asked_before_it_is_offered(self, volts, fits):
+        """It was identified while the station looked for its own."""
+        stick = anern(volts=volts)
+        found, misfits, _ = search([stick], EVO_6200, running=LOST)
+        assert [(s.pn, s.battery_volts) for s in found] == ([(PN, 48)] if fits else [])
+        assert [m.reason for m in misfits] == ([] if fits else ["battery"])
+
+
+class TestWhereASearchLooks:
+    STORED = ONE_ANENJI | {"announce_target": "10.0.0.8"}
+
+    @pytest.mark.parametrize(
+        "targets", [None, "10.0.0.8,255.255.255.255", "10.0.0.50,255.255.255.255"]
+    )
+    def test_everywhere_whatever_is_stored(self, targets):
+        """The stored address is the one of the stick that is here."""
+        healthy, new = AnenjiStick(address="10.0.0.8"), anern()
+        network = {"announce_target": targets} if targets else {"advertised_ip": "10.0.0.2"}
+        found, _, _ = search(
+            [healthy, new], EVO_6200, running=self.STORED, exclude={SERIAL}, network=network
+        )
+        assert [s.pn for s in found] == [PN]
+
+    def test_a_typed_address_is_called_without_the_healthy_one(self):
+        healthy, new = AnenjiStick(address="10.0.0.8"), anern()
+        dials = []
+        found, _, _ = search(
+            [healthy, new],
+            EVO_6200,
+            running=self.STORED,
+            exclude={SERIAL},
+            network={"announce_target": "10.0.0.8,10.0.0.9,255.255.255.255"},
+            before=lambda _bench: dials.append(healthy.dials),
+        )
+        assert [s.pn for s in found] == [PN]
+        assert healthy.dials == dials[0]
+
+    def test_a_router_address_is_not_shown(self):
+        """The hub knows the network, though this form was not told it."""
+        stick = anern(address="192.168.65.1")
+        stick.lan = "10.0.0.9"
+        running = ONE_ANENJI | {"announce_target": "10.0.0.9", "advertised_ip": "10.0.0.2"}
+        found, _, _ = search([stick], EVO_6200, running=running)
+        assert found[0].label == f"{PN} — 48 V"
+
+
+class TestTheTargets:
+    """What a pairing stores: the typed address, and everywhere else."""
+
+    def test_with_host_networking_it_is_the_broadcast(self):
+        wide = announce_targets(None, "10.0.0.9", advertised_ip="10.0.0.2", container=False)
+        assert wide == f"10.0.0.9,{BROADCAST}"
+        assert announce_targets(None, advertised_ip=None, container=False) == BROADCAST
+        assert announce_targets(wide, "10.0.0.9", advertised_ip=None, container=False) == wide
+
+    def test_in_a_container_it_is_every_host(self):
+        wide = announce_targets("10.0.1.9", advertised_ip="10.0.0.2", container=True).split(",")
+        assert wide[0] == "10.0.1.9" and len(wide) == 254 and BROADCAST not in wide
+
+    def test_both_sticks_are_called_after_a_restart(self):
+        """The first was found by broadcast, the second at a typed address."""
+        sticks = [AnenjiStick("a", "10.0.0.7"), AnenjiStick("b", serial=OTHER_SERIAL)]
+        target = announce_targets("10.0.0.9", advertised_ip="10.0.0.2", container=False)
+        both = {"expected_collectors": 2, "expected_serials": (SERIAL, OTHER_SERIAL)}
+
+        async def run(bench):
+            await bench.until(lambda: all(bench.hub.session_for(s) for s in both_serials), 30)
+            before = [s.dials for s in sticks]
+            await asyncio.sleep(1800)
+            assert [s.dials for s in sticks] == before
+
+        both_serials = both["expected_serials"]
+        run_bench(sticks, run, announce_target=target, **both)
+
+    @pytest.mark.parametrize("make", [AnenjiStick, anern])
+    def test_a_stick_with_a_new_address_is_found(self, make):
+        stick = make()
+        target = announce_targets("10.0.0.9", advertised_ip="10.0.0.2", container=False)
+        known = ONE_ANENJI if make is AnenjiStick else ONE_ANERN
+
+        async def run(bench):
+            here = lambda: any(s.route_id for s in bench.hub.sessions)  # noqa: E731
+            await bench.until(here, 60)
+            stick.connection.hang_up()
+            stick.address = stick.lan = "10.0.0.77"
+            await bench.until(lambda: not here(), 60)
+            await bench.until(here, 3600)
+
+        run_bench([stick], run, announce_target=target, **known)
 
 
 class TestTheStoredConfig:

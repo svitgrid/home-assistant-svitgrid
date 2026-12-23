@@ -155,8 +155,10 @@ class HubConfig:
     # The part numbers of the sticks with a PI30 inverter that we serve. With
     # none, and without `probe_pi30`, nothing here ever tries PI30.
     expected_pns: tuple[str, ...] = ()
-    # A pairing flow that looks for such a stick.
+    # A pairing flow that looks for such a stick, and whether a session is the
+    # one it looks for. Every PI30 stick is, when it does not say.
     probe_pi30: bool = False
+    fits: Callable[[CollectorSession], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -222,6 +224,9 @@ class EybondAtHub:
         self._next_announce = float("-inf")
         self._way = 0
         self._pi30_pairings = 1 if config.probe_pi30 else 0
+        self._pairing_targets: str | None = None
+        self._pairing_ip: str | None = None
+        self._pairing_fits: Callable[[CollectorSession], bool] | None = None
         self._pairings = 0
         self._pairing_calls_left = 0
         self._next_pairing_call = float("-inf")
@@ -284,12 +289,25 @@ class EybondAtHub:
         )
 
     @contextlib.contextmanager
-    def pairing(self, *, pi30: bool) -> Iterator[None]:
+    def pairing(
+        self,
+        *,
+        pi30: bool,
+        targets: str | None = None,
+        advertised_ip: str | None = None,
+        fits: Callable[[CollectorSession], bool] | None = None,
+    ) -> Iterator[None]:
         """Look for a collector that is not configured, while a flow waits.
 
         A station with every collector here is silent, so nothing new would
         ever dial in. With `pi30`, PI30 is tried on every unknown stick too.
+
+        `targets` and `advertised_ip` stand in for the stored ones: a new stick
+        is not at the address typed for an old one. One that `fits` ends the
+        calls.
         """
+        self._pairing_targets, self._pairing_ip = targets, advertised_ip
+        self._pairing_fits = fits
         self._pairings += 1
         self._pi30_pairings += pi30
         self._pairing_calls_left = self._config.pairing_calls
@@ -300,9 +318,15 @@ class EybondAtHub:
         finally:
             self._pairings -= 1
             self._pi30_pairings -= pi30
+            if not self._pairings:
+                self._pairing_targets = self._pairing_ip = self._pairing_fits = None
 
     def refused_since(self, at: float) -> list[RefusedStick]:
         return [r for r in self._refused if r.at >= at]
+
+    @property
+    def advertised_ip(self) -> str | None:
+        return self._config.advertised_ip
 
     @property
     def now(self) -> float:
@@ -315,7 +339,11 @@ class EybondAtHub:
             return False
         looked_for = self.pi30_sessions if self._pi30_pairings else self.unclaimed()
         # Another call would make the one that was just found redial.
-        return all(s.route_id in self._wanted for s in looked_for)
+        return not any(s.route_id not in self._wanted and self._fits(s) for s in looked_for)
+
+    def _fits(self, session: CollectorSession) -> bool:
+        fits = self._pairing_fits or self._config.fits
+        return fits is None or fits(session)
 
     @property
     def _wanted(self) -> tuple[str, ...]:
@@ -462,14 +490,14 @@ class EybondAtHub:
         pairing_call = self._pairing_call_due(now)
         if expected and here >= expected and not pairing_call:
             return  # everyone is here; announcing would only cause redials
-        if not expected and self._pi30_pairings and self.pi30_sessions:
+        if not expected and self._pi30_pairings and any(map(self._fits, self.pi30_sessions)):
             return  # found: a redial would cost a silent stick another 26 s
         if self._hold_for_identification():
             return
         if now < self._next_announce and not pairing_call:
             return
 
-        our_ip = self._config.advertised_ip or self._ip_provider()
+        our_ip = self._pairing_ip or self._config.advertised_ip or self._ip_provider()
         command = f"set>server={our_ip}:{self._actual_port};".encode()
 
         # Only addresses we can actually dial. On a NAT'd container every
@@ -488,17 +516,25 @@ class EybondAtHub:
         broadcast_needed = not expected or len(dialable) < expected or pairing_call
         targets = list(missing_known)
         configured_targets = [
-            a.strip() for a in self._config.announce_target.split(",") if a.strip()
+            a.strip()
+            for a in (self._pairing_targets or self._config.announce_target).split(",")
+            if a.strip()
         ]
         if pairing_call:
+            first = self._pairing_calls_left == self._config.pairing_calls
             self._pairing_calls_left -= 1
             # Half an interval early, as in `_back_off`.
             self._next_pairing_call = (
                 now + self._config.pairing_interval_s - self._config.announce_interval_s / 2
             )
-            configured_targets = (
-                self._sparing(configured_targets, connected, missing_known) or configured_targets
-            )
+            # The hosts that call nobody who is here, then the broadcast that a
+            # stick at no known address needs.
+            broadcasts = [a for a in configured_targets if a.endswith(".255")]
+            spared = self._sparing(configured_targets, connected, missing_known)
+            if broadcasts and not (first and spared):
+                targets, configured_targets = [], broadcasts
+            else:
+                configured_targets = spared or configured_targets
         elif broadcast_needed and self._must_spare(now):
             if now < self._next_sparing:
                 return
@@ -916,6 +952,23 @@ class EybondAtHub:
             session.pi30_qmn or "no model name",
         )
         await self._route(session, pn)
+
+    async def ask_ratings(self, skip: set[str]) -> None:
+        """Which model each stick is on, for a pairing flow.
+
+        One identified outside a pairing was never asked. Not on AT text, as in
+        `_identify_pi30`.
+        """
+        for session in self.pi30_sessions:
+            if (
+                session.pi30_qpiri is None
+                and session.framing is CollectorFraming.BINARY
+                and session.collector_pn not in skip
+            ):
+                try:
+                    session.pi30_qpiri = await session.pi30_command("QPIRI")
+                except TransactionFailed as err:
+                    self._diag(f"no QPIRI from {session.address}: {err}")
 
     async def _ask_pn(self, session: CollectorSession) -> None:
         if session.framing is CollectorFraming.BINARY:

@@ -350,8 +350,9 @@ class StubHub:
     identifying: bool = False
     now: float = 0.0
     pi30_sessions: tuple = ()
+    advertised_ip: str | None = None
 
-    def pairing(self, *, pi30):
+    def pairing(self, **_):
         return contextlib.nullcontext()
 
     def refused_since(self, _at):
