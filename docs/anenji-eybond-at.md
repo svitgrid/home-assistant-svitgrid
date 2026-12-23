@@ -365,5 +365,18 @@ Modbus. It shares the hub with the SMG II inverters.
   before the pairing is asked before it is listed.
 - **Readings.** `QPIGS` every 5 minutes (`pi30_reader.py`), decoded as the phone
   does. A failed `QPIGS` posts nothing.
+- **Settings.** `Pi30StickExecutor` reads and writes them, with the catalogue
+  and the refusal codes of the phone. They are read with the settings sync,
+  served on `/settings`, and copied to the cloud unless the station is an
+  island.
+- **A write** arrives only as a signed command on the home network. A rule, a
+  calendar event and a cloud command are refused. The setter leaves once. Its
+  result comes from a read-back, never from the ACK alone. A result that
+  nothing shows is `pi30_write_unconfirmed`.
+- **A repeated command id** gets the first answer for 5 minutes, also while the
+  first is still running. The answers are kept in memory, so a restart of Home
+  Assistant forgets them.
+- **A late reply.** A stick can label it with the newest transaction id. After a
+  command with no answer, a setter waits until the line was quiet for 8 seconds.
 - **The vendor relay** is not available for these sticks.
 - **Unproven.** No real Anern has been read through this integration yet.

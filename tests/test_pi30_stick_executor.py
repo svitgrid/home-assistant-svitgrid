@@ -109,6 +109,14 @@ class TestAWrite:
         failed(result, "pi30_not_kept", 1)
         assert stick.setters == ["PDa"]
 
+    def test_a_modbus_answer_is_not_a_success_either(self):
+        stick = AnernStick()
+        held = " ".join(stick.fields)
+        stick.on["QPIRI"] = lambda _c: held
+        result, stick, _ = write_once("chargerPriority", 0, stick)
+        assert result["error"] == "pi30_not_kept" and result["held"] is not None
+        assert stick.setters == ["CSO"]
+
     def test_a_nak_is_refused_with_no_read_back(self):
         stick = AnernStick()
         stick.on["PDa"] = lambda _c: "NAK"
@@ -236,14 +244,29 @@ class TestASetterWithNoGoodAnswer:
         result, stick, _ = write_once("buzzer", 0, stick)
         failed(result, "pi30_write_unconfirmed")
 
+    def test_nor_is_another_model_on_the_same_connection(self):
+        stick = AnernStick()
+
+        def swapped(command):
+            stick.fields = QPIRI_4200.split()
+            return stick.apply(command)
+
+        stick.on["POP"] = swapped
+        result, stick, _ = write_once("outputPriority", 2, stick)
+        failed(result, "pi30_write_unconfirmed")
+        assert stick.setters == ["POP02"]
+
 
 class TestTheLineBeforeTheSetter:
     def test_one_silence_is_asked_again(self):
         stick = AnernStick()
         silences = [None]
         stick.on["QPIRI"] = lambda _c: silences.pop() if silences else " ".join(stick.fields)
+        began = []
+        stick.on["QMN"] = lambda _c: (began.append(stick.bench.now), stick.replies["QMN"])[1]
         result, stick, _ = write_once("buzzer", 0, stick)
         assert result["ok"] and stick.setters == ["PDa"]
+        assert began[1] - began[0] > 8, "not before the late reply can no longer come"
 
     @pytest.mark.parametrize("command", ["QMN", "QPIRI"])
     @pytest.mark.parametrize(
@@ -296,6 +319,18 @@ class TestTheLineBeforeTheSetter:
             assert (await executor.write("buzzer", 1))["ok"]
 
         assert with_stick(run).setters == ["PDa", "PEa"]
+
+    def test_a_qid_that_came_damaged_once_is_still_learned(self):
+        stick = AnernStick()
+        damaged = [GARBLED]
+        stick.on["QID"] = lambda _c: damaged.pop() if damaged else stick.replies["QID"]
+
+        async def run(_bench, stick, executor):
+            assert (await executor.write("buzzer", 0))["ok"]
+            stick.replies["QID"] = "96332309100999"
+            failed(await executor.write("buzzer", 1), "pi30_identity_changed")
+
+        assert with_stick(run, stick).setters == ["PDa"]
 
     def test_an_inverter_with_no_qid(self):
         stick = AnernStick(qid=None)
@@ -361,6 +396,27 @@ class TestAStickThatIsAway:
             assert (await executor.write("buzzer", 0))["ok"]
 
         assert with_stick(run).setters == ["PDa"]
+
+    @pytest.mark.parametrize("asked_first", [True, False])
+    def test_a_write_that_queued_waits_less_for_the_stick(self, asked_first):
+        """Both waits come out of one budget, or the app gives up first."""
+
+        async def run(bench, stick, executor):
+            def leave(_command=None):
+                stick.powerless = True
+                stick.connection.hang_up()
+
+            if asked_first:
+                stick.on["QMN"] = leave
+            else:
+                asyncio.get_running_loop().call_later(38, leave)
+            await executor._lock.acquire()
+            asyncio.get_running_loop().call_later(40, executor._lock.release)
+            began = bench.now
+            failed(await executor.write("buzzer", 0), "pi30_stick_offline")
+            assert bench.now - began == pytest.approx(45, abs=1)
+
+        with_stick(run)
 
     @pytest.mark.parametrize("binary", [True, False])
     def test_the_app_never_gives_up_first(self, binary):
@@ -482,6 +538,22 @@ class TestASnapshot:
         (body,), stick = self.read(stick)
         assert "qmod" not in body and "qflag" in body
         assert stick.dials == 2
+
+    def test_another_inverter_that_comes_back_in_the_middle(self):
+        """Half of the settings would be those of the first."""
+        stick = AnernStick(binary=False)
+
+        async def run(_bench, stick, executor):
+            await executor.read_snapshot()
+
+            def swapped(_command):
+                stick.replies["QID"] = "96332309100999"
+
+            stick.on["QMOD"] = swapped
+            with pytest.raises(SnapshotFailed, match="another inverter"):
+                await executor.read_snapshot()
+
+        with_stick(run, stick)
 
     def test_no_stick(self):
         async def run(bench):

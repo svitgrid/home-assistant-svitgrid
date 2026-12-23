@@ -240,6 +240,23 @@ async def test_an_island_sends_nothing():
     assert api.sent == []
 
 
+async def test_an_island_that_still_has_a_key_sends_nothing():
+    api = Api()
+    hass, entry = station(Executor())
+    await settings_sync_tick(
+        hass,
+        api,
+        "key",
+        entry.data["inverters"],
+        {},
+        now_monotonic_fn=lambda: 1000,
+        cloud_ingest_enabled=False,
+        snapshots={},
+        eybond_hub=object(),
+    )
+    assert api.sent == []
+
+
 @pytest.mark.parametrize(
     "change",
     [

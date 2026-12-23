@@ -9,6 +9,11 @@
   minutes. The inverter tells no serial number, so the stick's PN stands for
   it, and an Anern and an Anenji can share one Home Assistant (svitgrid
   D-3743).
+- **The settings of an Anern can be read and changed from the app**, through
+  its Wi-Fi stick or through an ED board that Home Assistant has adopted. Each
+  change is sent once and then read back. When neither shows what happened, the
+  app says so, and nothing is sent again. Rules and calendar events do not
+  change an Anern.
 - **An inverter with a SmartESS Wi-Fi stick can be added to a station that
   already runs.** Svitgrid, Configure, "Add an inverter with a SmartESS Wi-Fi
   stick". While it looks for the new stick, a connected one may reconnect up
