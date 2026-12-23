@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import logging
 import socket
 import time
@@ -72,6 +73,32 @@ def default_local_ip() -> str:
         return "127.0.0.1"
     finally:
         sock.close()
+
+
+def subnet_announce_targets(lan_ip: str | None) -> str:
+    """Every host address in `lan_ip`'s /24, as the hub's target list.
+
+    This is broadcast, emulated for a container that cannot broadcast. On host
+    networking the announce goes to 255.255.255.255 and every collector on the
+    LAN hears it; behind Docker's NAT that packet never leaves, so we send the
+    same thing to each address instead. The blast radius is identical to the
+    broadcast it replaces -- which matters, because that is the thing being
+    argued for, not a new behaviour.
+
+    A /24 is assumed. The netmask is not knowable from inside the container,
+    and /24 covers essentially every home LAN; a collector outside it simply
+    is not found, which is the same outcome as today.
+    """
+    if not lan_ip:
+        return ""
+    try:
+        parsed = ipaddress.ip_address(lan_ip)
+    except ValueError:
+        return ""
+    if parsed.version != 4:
+        return ""
+    network = ipaddress.ip_network(f"{lan_ip}/24", strict=False)
+    return ",".join(str(host) for host in network.hosts() if str(host) != lan_ip)
 
 
 def is_dialable_peer(address: str, *, advertised_ip: str | None) -> bool:
@@ -122,6 +149,11 @@ class HubConfig:
     # heartbeat and 3 s for `QMN`; another one behind its address takes up to
     # 6 s of the line. Called sooner, it redials before it is ever asked.
     pi30_hold_s: float = 33.0
+    # In such a hold the hosts that are not connected are called on their own,
+    # this long after the last call. A form that looks for a stick has 45 s: one
+    # that is silent needs 27 s of them, and may miss two calls before.
+    held_call_s: float = 15.0
+    held_pairing_call_s: float = 7.5
     # On a station with a PI30 stick, some of ours are here and one that is
     # missing can only be found by a call that all of them hear, and redial
     # on. That call keeps the usual pace this long, then goes out this rarely.
@@ -223,6 +255,8 @@ class EybondAtHub:
         self._seen_serials: set[str] = set()
         self._seen_at: dict[str, float] = {}
         self._hold_since: float | None = None
+        # The same for each address, where PI30 is known.
+        self._address_held_since: dict[str, float] = {}
         self._backoff_passes = 0
         self._next_announce = float("-inf")
         self._way = 0
@@ -238,6 +272,7 @@ class EybondAtHub:
         self._named_strangers: set[str] = set()
         # When the announce was first held since it last went out.
         self._held_from: float | None = None
+        self._last_call = float("-inf")
         # Since when some of ours are here and others are not, and since when
         # none is. When a call to all of them last went out.
         self._partial_since: float | None = None
@@ -353,6 +388,12 @@ class EybondAtHub:
         if not (self._pairings and self._config.expected_collectors):
             return False  # with nobody configured the usual announce looks already
         if self._pairing_calls_left <= 0 or now < self._next_pairing_call:
+            return False
+        return self._still_looked_for()
+
+    def _still_looked_for(self) -> bool:
+        """Whether a pairing flow still waits for its collector."""
+        if not self._pairings:
             return False
         looked_for = self.pi30_sessions if self._pi30_pairings else self.unclaimed()
         # Another call would make the one that was just found redial.
@@ -505,11 +546,17 @@ class EybondAtHub:
         self._note_partial(here, expected)
         now = self._clock()
         pairing_call = self._pairing_call_due(now)
-        if expected and here >= expected and not pairing_call:
+        waited_for = self._knows_pi30 and self._still_looked_for()
+        all_here = expected and here >= expected and not pairing_call
+        if all_here and not waited_for:
             return  # everyone is here; announcing would only cause redials
         if not expected and self._pi30_pairings and any(map(self._fits, self.pi30_sessions)):
             return  # found: a redial would cost a silent stick another 26 s
-        if self._hold_for_identification():
+        held = self._hold_for_identification()
+        if held:
+            if not self._may_call_others(now):
+                return
+        elif all_here:
             return
         if now < self._next_announce and not pairing_call:
             return
@@ -530,14 +577,25 @@ class EybondAtHub:
         # met is still missing. Counting UNDIALABLE addresses here is what
         # switched the sweep off after one NAT'd connection, leaving a
         # collector that forgot us with nothing to find.
-        broadcast_needed = not expected or len(dialable) < expected or pairing_call
+        broadcast_needed = (
+            not expected or len(dialable) < expected or pairing_call or (held and waited_for)
+        )
         targets = list(missing_known)
         configured_targets = [
             a.strip()
             for a in (self._pairing_targets or self._config.announce_target).split(",")
             if a.strip()
         ]
-        if pairing_call:
+        if held:
+            # Nobody who is connected hears it, so it cuts no identification.
+            if broadcast_needed:
+                hosts = [a for a in configured_targets if not a.endswith(".255")]
+                if len(hosts) < len(configured_targets):
+                    hosts += subnet_announce_targets(our_ip).split(",")
+                hosts = [a for a in dict.fromkeys(hosts) if a]
+                targets.extend(self._sparing(hosts, connected, missing_known))
+                broadcast_needed = False
+        elif pairing_call:
             first = self._pairing_calls_left == self._config.pairing_calls
             self._pairing_calls_left -= 1
             # Half an interval early, as in `_back_off`.
@@ -573,8 +631,13 @@ class EybondAtHub:
             # unicast to all of them rather than making the user identify
             # which one is the collector.
             targets.extend(a for a in configured_targets if a not in targets)
-        elif now >= self._next_recovery_search and any(
-            self._recall_attempts.get(serial, 0) >= RECALLS_BEFORE_BROADCAST for serial in recalling
+        elif (
+            not held
+            and now >= self._next_recovery_search
+            and any(
+                self._recall_attempts.get(serial, 0) >= RECALLS_BEFORE_BROADCAST
+                for serial in recalling
+            )
         ):
             recovery_targets = [a for a in configured_targets if a.endswith(".255")]
             if not recovery_targets:
@@ -587,7 +650,8 @@ class EybondAtHub:
                 targets = recovery_targets
                 recovery_search = True
 
-        for target in self._one_way(targets):
+        self._last_call = now
+        for target in targets if held else self._one_way(targets):
             try:
                 self._udp.sendto(command, (target, self._config.announce_port))
             except OSError as err:
@@ -637,26 +701,66 @@ class EybondAtHub:
         Bounded, so one that never identifies cannot silence the announce.
         """
         now = self._clock()
-        asked = [s for s in self._sessions.values() if s.identifying and s.connected]
         if self._knows_pi30:
-            # One that failed can stay connected, and its heartbeats are no
-            # progress.
-            asked = [s for s in asked if self._in_identification(s)]
+            return self._hold_for_pi30(now)
+        asked = [s for s in self._sessions.values() if s.identifying and s.connected]
         holds = [hold for s in asked if now - self._progress(s) < (hold := self._hold_s(s))]
-        if not holds or self._held_too_long(now):
-            self._hold_since = self._held_from = None
+        if not holds:
+            self._hold_since = None
             return False
         if self._hold_since is None:
             self._hold_since = now
         answered = [
             s.last_answer_ms / 1000
-            for s in (asked if self._knows_pi30 else self._sessions.values())
+            for s in self._sessions.values()
             if s.identifying and s.last_answer_ms is not None
         ]
         if now - max([self._hold_since, *answered]) < max(holds):
             return True
-        self._hold_since = self._held_from = None
+        self._hold_since = None
         return False
+
+    def _hold_for_pi30(self, now: float) -> bool:
+        """Each address has its own time: a silent stick that comes late, in the
+        hold of a mute neighbour, needs all of it."""
+        self._hold_since = None  # an Anenji-only station may have left one
+        held = False
+        for session in self._sessions.values():
+            # One that failed can stay connected, and its heartbeats are no
+            # progress.
+            if not (session.identifying and session.connected and self._in_identification(session)):
+                continue
+            hold = self._hold_s(session)
+            if now - self._progress(session) >= hold:
+                continue
+            since = self._address_held_since.setdefault(session.address, now)
+            if session.last_answer_ms is not None:
+                since = max(since, session.last_answer_ms / 1000)
+            held = held or now - since < hold
+        if held and not self._held_too_long(now):
+            return True
+        self._held_from = None
+        self._address_held_since.clear()
+        return False
+
+    def _may_call_others(self, now: float) -> bool:
+        """Whether a pass may go out in a hold, to the hosts not connected.
+
+        A mute device can be a silent stick, so it holds the announce twice as
+        long as without PI30. It is back before the hold ends, and one that
+        missed a call would wait for it again and again.
+        """
+        if not self._knows_pi30:
+            return False
+        pace = self._config.held_call_s
+        if self._pi30_pairings:
+            pace = self._config.held_pairing_call_s
+        elif (since := self._partial_since) is not None and (
+            now - since >= self._config.partial_fast_for_s
+        ):
+            pace = self._config.partial_interval_s
+        # Half an interval early, as in `_back_off`.
+        return now - self._last_call >= pace - self._config.announce_interval_s / 2
 
     def _in_identification(self, session: CollectorSession) -> bool:
         return session in self._identify_tasks or session in self._to_identify.get(
@@ -668,8 +772,6 @@ class EybondAtHub:
 
         Four slow silent sticks behind one router need 68 s in all.
         """
-        if not self._knows_pi30:
-            return False
         if self._held_from is None:
             self._held_from = now
         return now - self._held_from >= 3 * self._config.pi30_hold_s
@@ -902,7 +1004,7 @@ class EybondAtHub:
             self._came_or_went(route_id)
         if self._knows_pi30:
             # One is done. The next one behind its address gets a whole hold.
-            self._hold_since = None
+            self._address_held_since.pop(session.address, None)
         self._signal_change()
 
     async def _try_pi30(self, session: CollectorSession) -> bool:

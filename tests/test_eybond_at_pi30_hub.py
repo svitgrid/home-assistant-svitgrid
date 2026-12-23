@@ -18,7 +18,7 @@ from custom_components.svitgrid.eybond_at.session import (
 )
 from custom_components.svitgrid.eybond_at.setup import EYBOND_PROTOCOL, hub_config_from
 
-from .eybond_bench import SERIAL, AnenjiStick, Connection, Stick, run_bench
+from .eybond_bench import BROADCAST, SERIAL, AnenjiStick, Connection, Stick, run_bench
 from .eybond_pi30_stick import PN, Pi30Stick, pi30_reply
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")
@@ -209,7 +209,11 @@ class TestWhenPi30IsTried:
                     answer(connection, data)
 
             anenji.received = answers_once
-            return run_bench([anenji], lambda _bench: asyncio.sleep(90), **config).tape
+            whole = run_bench([anenji], lambda _bench: asyncio.sleep(90), **config).tape
+            # The Anern that is missing is looked for at every other host.
+            hosts = [e for e in whole if e[1] == "announce" and e[2] != BROADCAST]
+            assert anenji.address not in {to for _, _, to in hosts}
+            return [e for e in whole if e not in hosts]
 
         assert tape(**BOTH) == tape(**ANENJI_ONLY)
 

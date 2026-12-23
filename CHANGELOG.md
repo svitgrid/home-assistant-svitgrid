@@ -45,6 +45,9 @@
   stick that works without a typed one, a typed address serves the search only,
   and a stick that can reach Home Assistant only at another address is not
   called back after it drops.
+- **A device that never answers no longer hides a stick beside it.** While
+  Home Assistant looks for an Anern, it waits up to 33 seconds for such a
+  device. It now calls the other hosts of the network in that time.
 - **The dialog can be closed after the code was used.** The station is created
   without the stick, instead of staying in the cloud with no integration.
 - When the preset cannot be fetched during a pairing, the bundled one is used,

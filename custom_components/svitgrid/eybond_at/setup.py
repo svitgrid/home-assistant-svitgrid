@@ -29,6 +29,7 @@ from .hub import (
     DEFAULT_LISTEN_PORT,
     EybondAtHub,
     HubConfig,
+    subnet_announce_targets,
 )
 from .pi30_reader import PI30_MODELS, rated_battery_volts
 from .register_map import OutputMode
@@ -647,32 +648,6 @@ def lan_ip_from_host_header(host: str | None) -> str | None:
         # The exact failure the Network settings form exists to prevent.
         return None
     return candidate
-
-
-def subnet_announce_targets(lan_ip: str | None) -> str:
-    """Every host address in `lan_ip`'s /24, as the hub's target list.
-
-    This is broadcast, emulated for a container that cannot broadcast. On host
-    networking the announce goes to 255.255.255.255 and every collector on the
-    LAN hears it; behind Docker's NAT that packet never leaves, so we send the
-    same thing to each address instead. The blast radius is identical to the
-    broadcast it replaces -- which matters, because that is the thing being
-    argued for, not a new behaviour.
-
-    A /24 is assumed. The netmask is not knowable from inside the container,
-    and /24 covers essentially every home LAN; a collector outside it simply
-    is not found, which is the same outcome as today.
-    """
-    if not lan_ip:
-        return ""
-    try:
-        parsed = ipaddress.ip_address(lan_ip)
-    except ValueError:
-        return ""
-    if parsed.version != 4:
-        return ""
-    network = ipaddress.ip_network(f"{lan_ip}/24", strict=False)
-    return ",".join(str(host) for host in network.hosts() if str(host) != lan_ip)
 
 
 def announce_targets(*known: str | None, advertised_ip: str | None, container: bool) -> str:
