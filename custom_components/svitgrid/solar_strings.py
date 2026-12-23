@@ -17,12 +17,15 @@ not checked.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
 from .edge_reading_pipeline import valid_mppt_channel
+
+_LOGGER = logging.getLogger(__name__)
 
 STORAGE_VERSION = 1
 STORAGE_KEY = "svitgrid_solar_strings"
@@ -82,6 +85,7 @@ class SolarStringsStore:
         self._load_lock = asyncio.Lock()
         self._inverters: dict[str, dict[str, Any]] = {}
         self._loaded = False
+        self.outage_logged = False
 
     def _data(self) -> dict[str, Any]:
         return {"inverters": self._inverters}
@@ -105,6 +109,7 @@ class SolarStringsStore:
         async with self._load_lock:
             if not self._loaded:
                 await self.load()
+                self.outage_logged = False
 
     async def flush(self) -> None:
         async with self._lock:
@@ -138,3 +143,16 @@ async def solar_strings_store(hass) -> SolarStringsStore:
         store = domain["solar_strings"] = SolarStringsStore(hass)
     await store.ensure_loaded()
     return store
+
+
+async def solar_strings_if_readable(hass) -> SolarStringsStore | None:
+    """The store, or None while its file cannot be read: for a caller that has
+    more to do than the strings. Each outage is logged once."""
+    try:
+        return await solar_strings_store(hass)
+    except Exception as err:  # noqa: BLE001
+        store = hass.data[DOMAIN]["solar_strings"]
+        if not store.outage_logged:
+            _LOGGER.warning("The stored solar strings cannot be read: %r", err)
+            store.outage_logged = True
+        return None

@@ -2064,8 +2064,8 @@ async def test_island_status_without_edge_boxes_lists_ha_inverters_only(hass: Ho
             "history_grant",
         ],
         "inverters": {
-            "inv-ha-1": {"host": "ha", "readSource": "native"},
-            "inv-ha-2": {"host": "ha", "readSource": "native"},
+            "inv-ha-1": {"host": "ha", "readSource": "native", "strings": []},
+            "inv-ha-2": {"host": "ha", "readSource": "native", "strings": []},
         },
     }
 
@@ -2106,7 +2106,7 @@ async def test_island_status_advertises_each_edge_inverters_writes(hass: HomeAss
     # An edge island evaluates the boxes' Zigbee devices for every inverter
     # (svitgrid D-2161), and every edge inverter switches the boxes' Zigbee
     # sockets (D-2158) and runs the two modes that only switch sockets (D-2159).
-    zigbee = {"conditionTypes": _ZIGBEE_CONDITION_TYPES}
+    zigbee = {"conditionTypes": _ZIGBEE_CONDITION_TYPES, "strings": []}
     sockets = _VOCAB["edgeActions"]
     socket_modes = _VOCAB["edgeModes"]
     assert body["inverters"] == {
@@ -4066,10 +4066,11 @@ async def test_island_status_advertises_inverter_temperature_it_has_read(hass: H
     assert advert["inv-hot"] == {
         "host": "ha",
         "readSource": "native",
+        "strings": [],
         "conditionTypes": ["inverter_temperature"],
     }
-    assert advert["inv-none"] == {"host": "ha", "readSource": "native"}
-    assert advert["inv-sentinel"] == {"host": "ha", "readSource": "native"}
+    assert advert["inv-none"] == {"host": "ha", "readSource": "native", "strings": []}
+    assert advert["inv-sentinel"] == {"host": "ha", "readSource": "native", "strings": []}
 
 
 async def test_island_status_advertises_bms_temperature_with_a_labelled_pack(
@@ -4102,7 +4103,7 @@ async def test_island_status_without_a_labelled_pack_advertises_no_bms_temperatu
 
     advert = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
 
-    assert advert["inv-1"] == {"host": "ha", "readSource": "native"}
+    assert advert["inv-1"] == {"host": "ha", "readSource": "native", "strings": []}
 
 
 async def test_an_edge_island_advertises_the_zigbee_conditions(hass: HomeAssistant, tmp_path):
@@ -4350,8 +4351,8 @@ async def test_island_status_advertises_read_source_lan_and_each_inverters_sourc
     body = _body(await SvitgridIslandStatusView().get(_Req(hass)))
 
     assert "read_source_lan" in body["capabilities"]
-    assert body["inverters"]["inv-1"] == {"host": "ha", "readSource": "native"}
-    assert body["inverters"]["inv-2"] == {"host": "ha", "readSource": "relay"}
+    assert body["inverters"]["inv-1"] == {"host": "ha", "readSource": "native", "strings": []}
+    assert body["inverters"]["inv-2"] == {"host": "ha", "readSource": "relay", "strings": []}
 
 
 async def test_the_read_source_view_is_registered(hass: HomeAssistant):

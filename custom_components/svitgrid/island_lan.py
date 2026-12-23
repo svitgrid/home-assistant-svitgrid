@@ -103,7 +103,12 @@ from .log_upload import UPLOAD_LOCK
 from .settings_read_plan import ANENJI_MODELS, ANERN_MODELS
 from .settings_sync import edge_control_settings, find_edge_settings_snapshot
 from .signing import compute_key_id, public_key_from_hex
-from .solar_strings import solar_strings_store, valid_name, valid_strings
+from .solar_strings import (
+    solar_strings_if_readable,
+    solar_strings_store,
+    valid_name,
+    valid_strings,
+)
 from .zigbee_devices import ZigbeeDeviceStore, device_id_for_ieee
 
 _LOGGER = logging.getLogger(__name__)
@@ -673,6 +678,10 @@ class SvitgridIslandStatusView(HomeAssistantView):
     Island key only: no HA session, no signature. `capabilities` tells the app
     which jobs go over the LAN; an integration older than this view answers
     404, and the app uses the cloud path.
+
+    Each inverter's `strings` are its solar strings as stored, `[]` with none,
+    so a phone can tell that they are not the cloud's any more. The key is
+    absent while the store cannot be read, as from an older integration.
     """
 
     url = "/api/svitgrid/island/status"
@@ -716,6 +725,11 @@ class SvitgridIslandStatusView(HomeAssistantView):
                     inverters[key].update(island_writes(adopted, snapshot))
             await _advertise_edge_srne_schedule(hass, box, inverters)
         await _advertise_condition_types(hass, entry, inverters, edge_island=bool(boxes))
+        strings = await solar_strings_if_readable(hass)
+        if strings is not None:
+            for inverter_id, advert in inverters.items():
+                layout = strings.layout(inverter_id)
+                advert["strings"] = layout["strings"] if layout is not None else []
         if inverters:
             body["inverters"] = inverters
         return web.json_response(body)
@@ -1230,7 +1244,8 @@ def _adopt_inverters(raw) -> list[dict] | None:
 async def _keep_adopted_strings(hass, raw: list[dict]) -> None:
     """Keep each inverter's `strings` as `/island/solar-strings` keeps them, so
     the first reading of the box is judged by the wired inputs. An inverter
-    sent without them keeps what it has; malformed ones never fail the adopt."""
+    sent without them keeps what it has. The box is kept already, so nothing
+    here fails the adopt."""
     for item in raw:
         if "strings" not in item:
             continue
@@ -1239,7 +1254,9 @@ async def _keep_adopted_strings(hass, raw: list[dict]) -> None:
         if strings is None or not name_ok:
             _LOGGER.warning("The solar strings of %s are malformed", item["inverterId"])
             continue
-        await (await solar_strings_store(hass)).async_set(item["inverterId"], strings, name)
+        store = await solar_strings_if_readable(hass)
+        if store is not None:
+            await store.async_set(item["inverterId"], strings, name)
 
 
 def _adopt_zigbee_devices(raw) -> tuple[list[dict], list[dict]]:

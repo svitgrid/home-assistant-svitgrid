@@ -1275,13 +1275,13 @@ def test_ingest_views_use_the_cloud_paths_and_are_registered():
 async def test_a_reading_is_judged_by_the_inputs_the_strings_name(monkeypatch, strings, stored):
     """One string, on PV3 (D-2535). Strings that cannot be read cost no reading."""
 
-    async def solar_strings_store(hass):
+    async def solar_strings_if_readable(hass):
         if isinstance(strings, OSError):
-            raise strings
+            return None
         layout = {"strings": strings, "inverterName": None} if strings else None
         return SimpleNamespace(layout=lambda inverter_id: layout)
 
-    monkeypatch.setattr(edge_api, "solar_strings_store", solar_strings_store)
+    monkeypatch.setattr(edge_api, "solar_strings_if_readable", solar_strings_if_readable)
     inverter = {"modelId": "deye_sg05lp1", "pvStrings": 1}
     reading = {
         "inverterId": "inv-1",

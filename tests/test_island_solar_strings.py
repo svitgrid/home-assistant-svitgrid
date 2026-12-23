@@ -22,11 +22,17 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.svitgrid.const import DOMAIN
 from custom_components.svitgrid.island_lan import (
     CAPABILITIES,
+    SvitgridEdgeAdoptView,
     SvitgridIslandSolarStringsView,
+    SvitgridIslandStatusView,
 )
 from custom_components.svitgrid.keystore import SvitgridKeystore
 from custom_components.svitgrid.signing import compute_key_id, generate_keypair, sign_payload
-from custom_components.svitgrid.solar_strings import SolarStringsStore, solar_strings_store
+from custom_components.svitgrid.solar_strings import (
+    SolarStringsStore,
+    solar_strings_if_readable,
+    solar_strings_store,
+)
 
 ISLAND_KEY = "p" * 43
 NOW_MS = 1_760_000_000_000
@@ -303,3 +309,74 @@ async def test_a_corrupt_stored_file_reads_as_no_layout(hass: HomeAssistant, has
 
     assert store.layout("inv-1") is None
     assert store.layout("inv-2") is None
+
+
+async def _status(hass, **kwargs):
+    return await SvitgridIslandStatusView().get(_Req(hass, **kwargs))
+
+
+async def test_the_status_tells_the_strings_as_stored(hass: HomeAssistant):
+    """Any phone can then see that they are not the cloud's any more."""
+    admin = _Admin()
+    await _station(hass, admin)
+    # None stored is an empty list. An older integration has no such key.
+    assert _body(await _status(hass))["inverters"]["inv-1"]["strings"] == []
+
+    strings = [{**TWO[0], "mpptChannel": 3}, {}, TWO[1]]
+    await _post(hass, admin.request(inverterId="inv-1", inverterName="Deye", strings=strings))
+    assert _body(await _status(hass))["inverters"]["inv-1"]["strings"] == strings
+
+    await _post(hass, admin.request(inverterId="inv-1", strings=[]))
+    assert _body(await _status(hass))["inverters"]["inv-1"]["strings"] == []
+
+
+async def test_the_strings_are_told_to_the_island_key_only(hass: HomeAssistant):
+    await _station(hass, _Admin())
+    for key in (None, "wrong"):
+        assert (await _status(hass, island_key=key)).status == 401
+
+
+@pytest.fixture
+def broken_store():
+    """The file cannot be read. `stop()` ends that."""
+    patcher = patch.object(SolarStringsStore, "load", side_effect=OSError("disk"))
+    patcher.start()
+    yield patcher
+    patcher.stop()
+
+
+async def test_an_adopt_answers_when_the_strings_cannot_be_kept(
+    hass: HomeAssistant, broken_store, caplog
+):
+    """The box is kept by then, and the answer carries its pairing code."""
+    admin = _Admin()
+    await _station(hass, admin)
+    inverter = {"inverterId": "inv-2", "modelId": "deye_sg05lp1", "strings": TWO}
+
+    resp = await SvitgridEdgeAdoptView().post(
+        _Req(hass, admin.request("edge_adopt", deviceId="EC-1", inverters=[inverter]))
+    )
+
+    assert resp.status == 200, _body(resp)
+    assert _body(resp)["pairCode"]
+    # What is stored is not known, which is not the same as none.
+    for _ in range(2):
+        adverts = _body(await _status(hass))["inverters"]
+        assert "strings" not in adverts["inv-1"]
+        assert "strings" not in adverts["inv-2"]
+    told = [r.levelname for r in caplog.records if "solar strings" in r.getMessage()]
+    assert told == ["WARNING"]
+
+    broken_store.stop()
+    assert _body(await _status(hass))["inverters"]["inv-2"]["strings"] == []
+
+
+async def test_each_outage_of_the_strings_is_logged_once(hass: HomeAssistant, caplog):
+    def told():
+        return len([r for r in caplog.records if "cannot be read" in r.getMessage()])
+
+    with patch.object(SolarStringsStore, "load", side_effect=OSError("disk")):
+        for _ in range(3):
+            assert await solar_strings_if_readable(hass) is None
+    assert told() == 1
+    assert (await solar_strings_if_readable(hass)).layout("inv-1") is None

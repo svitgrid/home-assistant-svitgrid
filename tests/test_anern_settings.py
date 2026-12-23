@@ -467,4 +467,5 @@ async def test_the_status_of_the_island_offers_no_rule(hass):
         "readSource": "native",
         "writableActions": [],
         "modes": [],
+        "strings": [],
     }

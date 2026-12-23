@@ -46,7 +46,7 @@ from .keystore import EdgeBoxEntry, KeystoreState
 from .settings_read_plan import onboarding_body, settings_snapshot_kind_for
 from .settings_sync import store_edge_settings_snapshot
 from .signing import compute_key_id, payload_sha256
-from .solar_strings import solar_strings_store
+from .solar_strings import solar_strings_if_readable
 from .zigbee_devices import device_id_for_ieee
 from .zigbee_devices import now_iso as zigbee_now_iso
 
@@ -702,11 +702,8 @@ async def _latest_grid_event(store, inverter_id: str) -> dict | None:
 async def _with_strings(hass, inverter_id: str, inverter: dict) -> dict:
     """The inverter with its `solarConfig.strings`, as on the cloud's document,
     when the app sent them (`solar_strings.py`)."""
-    try:
-        layout = (await solar_strings_store(hass)).layout(inverter_id)
-    except Exception:  # noqa: BLE001 - the reading counts without them
-        _LOGGER.warning("The solar strings of %s cannot be read", inverter_id, exc_info=True)
-        return inverter
+    store = await solar_strings_if_readable(hass)
+    layout = store.layout(inverter_id) if store is not None else None
     if layout is None:
         return inverter
     return {**inverter, "solarConfig": {"strings": layout["strings"]}}
