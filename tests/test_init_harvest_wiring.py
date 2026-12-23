@@ -303,6 +303,7 @@ async def test_only_an_smg_inverter_gets_the_smg_settings(hass, enable_custom_in
     inverters = [
         {**base, "inverter_id": "ha-anenji", "harvest_config": anenji},
         {**base, "inverter_id": "ha-anern", "harvest_config": anern},
+        {**base, "inverter_id": "ha-late", "preset_id": "anern-evo-6200-smartess-v1"},
     ]
     entry.add_to_hass(hass)
     hass.config_entries.async_update_entry(entry, data={**entry.data, "inverters": inverters})
@@ -330,3 +331,9 @@ async def test_only_an_smg_inverter_gets_the_smg_settings(hass, enable_custom_in
     assert set(hass.data[DOMAIN][entry.entry_id]["executors_by_inverter"]) == {"ha-anenji"}
     keys = [(c.kwargs["inverter_serial"], c.kwargs["collector_pn"]) for c in harvest.call_args_list]
     assert keys == [("99432604107106", None), (None, "E50000200000000001")]
+    # The one that was finished without its stick is asked about.
+    from homeassistant.helpers import issue_registry as ir
+
+    assert [i for d, i in ir.async_get(hass).issues if d == DOMAIN] == [
+        f"stick_not_chosen_{entry.entry_id}_ha-late"
+    ]

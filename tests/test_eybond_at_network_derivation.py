@@ -176,7 +176,7 @@ class TestTheFormIsSkippedWhenWeCanAnswerItOurselves:
             ctx.get.return_value = request
             result = await flow.async_step_eybond_collector()
 
-        assert result["step_id"] == "eybond_network"
+        assert result["step_id"] == "eybond_network_localhost"
 
     async def test_no_request_context_is_not_a_crash(self, hass):
         # Config flows can be resumed from a background task, where there is
@@ -198,4 +198,4 @@ class TestTheFormIsSkippedWhenWeCanAnswerItOurselves:
             ctx.get.return_value = None
             result = await flow.async_step_eybond_collector()
 
-        assert result["step_id"] == "eybond_network"
+        assert result["step_id"] == "eybond_network_container"

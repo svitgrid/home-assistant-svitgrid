@@ -27,6 +27,7 @@ from custom_components.svitgrid.eybond_at.setup import (
 )
 from custom_components.svitgrid.pairing_client import PairingClaimed, PairingRefused
 from tests.cloud_approval import approve_cloud_claims
+from tests.eybond_bench import BROADCAST
 from tests.flow_sleep import patch_flow_sleep
 
 CF = "custom_components.svitgrid.config_flow."
@@ -36,6 +37,7 @@ PN, OTHER_PN, SERIAL = "E50000200000000001", "E50000200000000002", "994326041071
 STICK = DiscoveredStick(PN, "10.0.0.9", 48)
 OTHER_STICK = DiscoveredStick(OTHER_PN, "10.0.0.8", 24)
 COLLECTOR = DiscoveredCollector(SERIAL, "10.0.0.7", 11, OutputMode(0), "fw")
+WAYS_OUT = ["eybond_search_again", "eybond_network", "eybond_later"]
 TOO_OLD = {"code": "ADDON_TOO_OLD", "error": "too old", "minAddonVersion": "0.40.0"}
 
 
@@ -46,7 +48,6 @@ def quiet(enable_custom_integrations):
 
     with (
         patch("custom_components.svitgrid.async_setup_entry", AsyncMock(return_value=True)),
-        patch(CF + "network_advice", return_value=None),
         patch(CF + "default_local_ip", return_value="10.0.0.2"),
         patch_flow_sleep(no_wait),
     ):
@@ -209,7 +210,8 @@ class TestPairing:
     async def test_the_address_of_the_second_one_is_added(self, hass, search):
         search.answers = [[], [STICK], [], [OTHER_STICK]]
         flow = await pair(hass, EVO_6200, EVO_4200)
-        assert flow["step_id"] == "eybond_network"
+        form = await answer(hass, flow, {"next_step_id": "eybond_network"})
+        assert form["step_id"] == "eybond_network_unheard"
         ours = {"advertised_ip": "10.0.0.2"}
         await answer(hass, flow, ours | {"collector_ip": "10.0.0.9"})
         await answer(hass, flow, {"collector_pn": PN})
@@ -217,9 +219,91 @@ class TestPairing:
         await answer(hass, flow, ours | {"collector_ip": "10.0.0.8"})
         await answer(hass, flow, {"collector_pn": OTHER_PN})
         config = hub_config_from([i["harvest_config"] for i in stored(hass)])
-        assert config.announce_target == "10.0.0.9,10.0.0.8"
+        assert config.announce_target == f"10.0.0.9,10.0.0.8,{BROADCAST}"
+        assert all(i["harvest_config"]["advertised_ip"] == "10.0.0.2" for i in stored(hass))
         assert config.expected_pns == (PN, OTHER_PN)
 
+    async def test_an_address_typed_for_the_second_keeps_the_first_reachable(self, hass, search):
+        """The first was found by broadcast, and its address was never typed."""
+        search.answers = [[STICK], [], [COLLECTOR]]
+        flow = await pair(hass, EVO_6200, ANENJI)
+        await answer(hass, flow, {"collector_pn": PN})
+        await answer(hass, flow, {"next_step_id": "eybond_network"})
+        await answer(hass, flow, {"advertised_ip": "10.0.0.2", "collector_ip": "10.0.0.7"})
+        assert search.calls[2]["harvest_config"]["announce_target"] == f"10.0.0.7,{BROADCAST}"
+        await answer(hass, flow, {"inverter_serial": SERIAL})
+        config = hub_config_from([i["harvest_config"] for i in stored(hass)])
+        assert config.announce_target == f"10.0.0.7,{BROADCAST}"
+
+    async def test_in_a_container_an_address_is_added_to_every_host(self, hass, search):
+        search.answers = [[STICK]]
+        with patch(CF + "default_local_ip", return_value="172.17.0.2"):
+            flow = await pair(hass, EVO_6200)
+            assert flow["step_id"] == "eybond_network_container"
+            await answer(hass, flow, {"advertised_ip": "10.0.0.2", "collector_ip": "10.0.5.9"})
+            await answer(hass, flow, {"collector_pn": PN})
+        config = stored(hass)[0]["harvest_config"]
+        targets = config["announce_target"].split(",")
+        assert targets[0] == "10.0.5.9" and len(targets) == 254 and "10.0.0.77" in targets
+
+    async def test_an_anenji_found_by_broadcast_stores_no_address(self, hass, search):
+        search.answers = [[COLLECTOR]]
+        flow = await pair(hass, ANENJI)
+        await answer(hass, flow, {"inverter_serial": SERIAL})
+        config = stored(hass)[0]["harvest_config"]
+        assert not {"announce_target", "advertised_ip"} & set(config)
+
+    @pytest.mark.parametrize("preset", [EVO_6200, ANENJI])
+    async def test_nothing_found_can_be_finished_later(self, hass, search, preset):
+        """The code is spent, and a form alone has no way out."""
+        search.answers = [[]]
+        flow = await pair(hass, preset)
+        menu = await answer(hass, flow)
+        assert menu["step_id"] == "eybond_nothing"
+        assert menu["menu_options"] == WAYS_OUT
+        result = await answer(hass, flow, {"next_step_id": "eybond_later"})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+
+    async def test_the_list_leads_on_when_mine_is_not_on_it(self, hass, search):
+        search.answers = [[STICK], [STICK, DiscoveredStick(OTHER_PN, "10.0.0.8", 48)]]
+        flow = await pair(hass, EVO_6200)
+        empty = await answer(hass, flow, {})
+        assert empty["errors"] == {"base": "no_collector_selected"}
+        again = await answer(hass, flow, {"other": "search_again"})
+        assert again["step_id"] == "eybond_collector"
+        assert [c["seen"] for c in search.calls] == [set(), {PN}]
+        await answer(hass, flow, {"other": "network"})
+        await answer(hass, flow, {"advertised_ip": "10.0.0.2", "collector_ip": "10.0.0.8"})
+        assert search.calls[2]["seen"] == {PN, OTHER_PN}
+
+    async def test_a_failed_lookup_uses_the_bundled_preset(self, hass, search):
+        search.answers = [[STICK]]
+        with patch(f"{__name__}.preset_of", side_effect=OSError("no internet")):
+            flow = await pair(hass, EVO_6200)
+        assert flow["step_id"] == "eybond_collector"
+        assert search.calls[0]["model_id"] == "anern_evo_6200"
+
+    @pytest.mark.parametrize("answers", [[[]], [[STICK]]], ids=["menu", "form"])
+    async def test_a_closed_dialog_keeps_the_station(self, hass, search, answers):
+        """The cloud has it already, and the code is spent."""
+        search.answers = answers
+        flow = await pair(hass, EVO_6200)
+        hass.config_entries.flow.async_abort(flow["flow_id"])
+        await hass.async_block_till_done()
+        assert [i["preset_id"] for i in stored(hass)] == [EVO_6200]
+        assert not hass.config_entries.flow.async_progress()
+
+    async def test_a_closed_dialog_keeps_the_stick_that_was_chosen(self, hass, search):
+        search.answers = [[STICK], []]
+        flow = await pair(hass, EVO_6200, EVO_4200)
+        await answer(hass, flow, {"collector_pn": PN})
+        hass.config_entries.flow.async_abort(flow["flow_id"])
+        await hass.async_block_till_done()
+        first, second = stored(hass)
+        assert first["harvest_config"]["collector_pn"] == PN
+        assert not second.get("harvest_config")
+
+    @pytest.mark.parametrize("preset", [EVO_6200, ANENJI])
     @pytest.mark.parametrize(
         ("misfit", "step"),
         [
@@ -229,10 +313,12 @@ class TestPairing:
             (Misfit("unknown", "10.0.0.9"), "eybond_unknown"),
         ],
     )
-    async def test_a_stick_that_does_not_fit_is_named(self, hass, search, misfit, step):
+    async def test_a_stick_that_does_not_fit_is_named(self, hass, search, misfit, step, preset):
         search.answers = [misfit, [STICK]]
-        flow = await pair(hass, EVO_6200)
+        flow = await pair(hass, preset)
         assert flow["step_id"] == step
+        menu = await answer(hass, flow)
+        assert menu["menu_options"] == WAYS_OUT
         again = await answer(hass, flow, {"next_step_id": "eybond_search_again"})
         assert again["step_id"] == "eybond_collector"
 
@@ -345,6 +431,37 @@ class TestARunningStation:
         assert (config["inverter_serial"], config["listen_port"]) == ("7", 8900)
         cloud.add_inverter.assert_not_awaited()
 
+    async def test_the_current_stick_can_stay(self, hass, search, station):
+        entry, search.answers = station(), [[], [COLLECTOR]]
+        before = dict(entry.data)
+        edit = ({"next_step_id": "edit_inverter"}, {"inverter_id": "ha-anenji"})
+        menu = await configure(hass, entry, *edit)
+        assert menu["menu_options"] == ["eybond_search_again", "eybond_network", "eybond_keep"]
+        kept = await configure(hass, entry, *edit, {"other": "keep"})
+        assert kept["type"] is FlowResultType.CREATE_ENTRY
+        assert dict(entry.data) == before
+
+    async def test_a_new_stick_is_looked_for_everywhere(self, hass, search, station, cloud):
+        """The stored address is that of the Anenji. The hub does not start
+        when the two differ, so the wide list is stored for both."""
+        entry = station()
+        inverter = entry.data["inverters"][0]
+        narrow = {"announce_target": "10.0.0.7", "advertised_ip": "10.0.0.2"}
+        config = inverter["harvest_config"] | narrow
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, "inverters": [inverter | {"harvest_config": config}]}
+        )
+        search.answers = [[STICK]]
+        await configure(hass, entry, *self.ADD)
+        assert entry.data["inverters"][0]["harvest_config"] == config
+        wide = f"10.0.0.7,{BROADCAST}"
+        assert search.calls[0]["harvest_config"]["announce_target"] == wide
+        search.answers = [[STICK]]
+        await configure(hass, entry, *self.ADD, {"collector_pn": PN})
+        old, new = (i["harvest_config"] for i in entry.data["inverters"])
+        assert old == config | {"announce_target": wide}
+        assert hub_config_from([old, new]).announce_target == wide
+
     async def test_one_finished_without_its_stick_gets_it_by_edit(self, hass, search, station):
         late = {"inverter_id": "ha-late", "preset_id": EVO_6200, "entity_map": {}}
         entry, search.answers = station(inverters=[late]), [[STICK]]
@@ -366,6 +483,14 @@ class TestARunningStation:
 def test_every_new_screen_has_its_text(path):
     base = pathlib.Path(config_flow.__file__).parent
     data = json.loads((base / path).read_text(encoding="utf-8"))
+    ways = {"search_again", "network", "later", "keep"}
+    assert set(data["selector"]["eybond_other"]["options"]) == ways
+    assert "{inverter}" in data["issues"]["stick_not_chosen"]["title"]
+    for section, last in (("config", "eybond_later"), ("options", "eybond_keep")):
+        assert data[section]["error"]["required"]
+        for step in ("wrong_battery", "wrong_stick", "no_pn", "unknown", "nothing"):
+            menu = data[section]["step"][f"eybond_{step}"]["menu_options"]
+            assert set(menu) == {"eybond_search_again", "eybond_network", last}
     steps = {
         "eybond_collector",
         "eybond_wrong_battery",

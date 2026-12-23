@@ -14,9 +14,29 @@
   stick". While it looks for the new stick, a connected one may reconnect up
   to three times.
 - **"Edit an inverter" changes the Wi-Fi stick**, after a stick was replaced
-  or when the pairing was finished without it.
+  or when the pairing was finished without it. It can also keep the current
+  one.
+- **A repair notice names an inverter whose Wi-Fi stick was never chosen**, for
+  example after a pairing over the home network, where the phone cannot wait
+  for the search. Until now such an inverter was silently never read.
+
+### Fixed
+- **A reading without a grid power is stored.** On an island, a PI30 inverter
+  (Edecoa, Daxtromn, Anern) that ran its load from the grid was refused with
+  "impossible deficit", because an unknown grid power counted as zero.
+- **An address typed for a Wi-Fi stick is one more place to look, not the only
+  one.** A second stick, or the same one after the router gave it a new
+  address, was never found again. The next pairing on a station stores the wide
+  search for the sticks that are there already.
+- **The dialog can be closed after the code was used.** The station is created
+  without the stick, instead of staying in the cloud with no integration.
+- When the preset cannot be fetched during a pairing, the bundled one is used,
+  so the stick is still asked about.
 
 ### Changed
+- When no stick answers, or none fits, the screen offers to search again, to
+  enter the addresses, and to finish now. The list of sticks offers the same.
+  The texts about the network are translated.
 - The search for a Wi-Fi stick shows its progress. It still takes 12 seconds,
   and waits up to 45 seconds only while a stick is being recognized. When a
   stick answers that does not fit the model, or does not tell its PN, the

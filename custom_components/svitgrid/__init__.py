@@ -25,6 +25,7 @@ from homeassistant.helpers import aiohttp_client
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
+from . import stick_issues
 from .activity import ActivityTracker
 from .api_client import SvitgridApiClient, async_integration_version
 from .battery_maintenance import battery_maintenance_store
@@ -836,6 +837,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # the `add_trusted_key` carrying our own key arrives on approval.
     activity.set_signing_key_approved(data.get("trusted_key_status", "approved") != "pending")
     inverters = _inverters_from_entry(entry)
+    await stick_issues.async_update(hass, entry, inverters)
     # Seed the keystore blob from entry data.
     # Purpose 1 (keystore-population fix, SP2): if entry.data["island_key"] is
     #   set (island pairing), write it into the keystore blob.  At config-flow
@@ -2116,6 +2118,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     also clears the island Telegram state, and the station's island rules
     and household state go with it (svitgrid D-2328). An island history
     upload it left unfinished goes on, on its own key (svitgrid D-2341)."""
+    stick_issues.async_clear(hass, entry)
     _remove_panel_if_last(hass, entry)
     await _hand_over_history_upload(hass, entry)
     await _revoke_entry_island_keys(hass, entry)

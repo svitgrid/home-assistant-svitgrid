@@ -361,7 +361,8 @@ Modbus. It shares the hub with the SMG II inverters.
 - **Which model.** `QPIRI` gives the rated battery voltage, 24 V for the
   EVO-4200 and 48 V for the EVO-6200, and the picker lists only what fits. A
   stick on AT text is not asked, because there an inverter that does not answer
-  costs the connection. It is listed without a voltage.
+  costs the connection. It is listed without a voltage. One that was identified
+  before the pairing is asked before it is listed.
 - **Readings.** `QPIGS` every 5 minutes (`pi30_reader.py`), decoded as the phone
   does. A failed `QPIGS` posts nothing.
 - **The vendor relay** is not available for these sticks.

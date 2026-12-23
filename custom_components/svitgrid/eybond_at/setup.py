@@ -681,37 +681,6 @@ def announce_targets(*known: str | None, advertised_ip: str | None, container: b
     return ",".join(dict.fromkeys(t for t in targets if t))
 
 
-def network_advice(local_ip: str | None) -> str | None:
-    """What to fix, or None when the network is already usable.
-
-    Returns the REMEDY, not just a description. Addresses alone do not make
-    this work: the collector opens a connection TO Home Assistant on TCP
-    {port}, and a container that does not expose that port cannot receive it
-    no matter what addresses are configured. A form that collected addresses
-    and stayed silent about the port would send a user away believing they
-    had finished.
-
-    Home Assistant cannot fix this itself. Publishing a port is a host-level
-    operation on the container, so the integration can only say what is
-    wrong.
-    """
-    if not looks_like_container_address(local_ip):
-        return None
-    return (
-        f"Home Assistant sees its own address as {local_ip}, which is a "
-        "container network. An inverter collector cannot reach that address, "
-        "and it needs to open a connection TO Home Assistant on TCP port "
-        f"{DEFAULT_LISTEN_PORT}.\n\n"
-        "The reliable fix is to run the container with host networking "
-        "(--network=host), which is what Home Assistant's own Docker "
-        "instructions use. Then this page will not appear again.\n\n"
-        "On Docker Desktop for Mac or Windows, host networking does not reach "
-        f"the local network. There, publish the port instead (-p "
-        f"{DEFAULT_LISTEN_PORT}:{DEFAULT_LISTEN_PORT}) and fill in the "
-        "addresses below."
-    )
-
-
 # ── Why there is no subnet scan here ──────────────────────────────────────
 # A UDP port-state probe DOES identify a collector -- a host with nothing on
 # 58899 replies ICMP port-unreachable, and a collector stays silent -- and it
@@ -727,93 +696,33 @@ def network_advice(local_ip: str | None) -> str | None:
 # asked for instead, with an explanation of why.
 
 
-def localhost_advice(host: str | None) -> str:
-    """Why the addresses could not be worked out, when the cause is the URL.
-
-    Home Assistant derives its own LAN address from the browser's Host header.
-    Open it at `localhost` and that header says `localhost`, which is
-    meaningless to an inverter -- so the derivation refuses and the form
-    appears. The old text explained Docker networking and never mentioned the
-    one thing the user could actually change.
-
-    Empty when the header was usable; there is nothing to explain then.
-    """
-    if not host:
-        return ""
-    name = host.split(":", 1)[0].strip().lower()
-    if name not in ("localhost", "127.0.0.1", "::1", "ip6-localhost"):
-        return ""
-    return (
-        f"You opened Home Assistant at {host}, so it cannot tell what address "
-        "this machine has on your network -- and that address is exactly what "
-        "the inverter's collector needs in order to connect back.\n\n"
-        "Open Home Assistant at its network address instead (for example "
-        "http://192.168.1.34:8123, using this machine's own address) and this "
-        "page will fill itself in.\n\n"
-        "Or enter the addresses below to continue here."
-    )
-
-
-def no_collectors_advice(
+def network_screen(
     local_ip: str | None,
     *,
+    failed: bool = False,
     announced_from: str | None = None,
-    swept_subnet: str | None = None,
-) -> str:
-    """What to check when discovery found nothing. Always returns advice.
+    refused_host: str | None = None,
+) -> tuple[str, dict[str, str]]:
+    """The step whose text says why the addresses are asked for, and its values.
 
-    `announced_from` and `swept_subnet` are set once the addresses have been
-    worked out and used. That case is NOT a networking problem and must not be
-    answered with networking advice: the announce went out from a real address
-    across a real subnet, so what is left is the device. Conflating the two is
-    what made "the collector dropped off WiFi" render as "go and fix your
-    Docker networking".
+    The texts give the remedy, not the symptom: a container has to publish the
+    port, or no address helps. Home Assistant cannot do that itself.
 
-    Detecting the CAUSE does not generalise. `looks_like_container_address`
-    catches Docker and Podman, and misses a VirtualBox NAT adapter
-    (10.0.2.15), a host-only adapter (192.168.56.x), a VLAN that does not
-    carry broadcast, a port 8899 already in use, and an inverter that is
-    simply switched off. Enumerating network isolation schemes is a losing
-    game.
-
-    So this reacts to the OUTCOME instead: nothing was found, here is
-    everything worth checking. A user staring at "no collectors found" has
-    nowhere to go; this at least names the usual causes.
+    When a search `failed`, the outcome decides and not the cause: a virtual
+    machine with NAT, a host-only adapter, a VLAN without broadcast, a port in
+    use and an inverter that is off all look the same from here. The one thing
+    known is whether the addresses were worked out. Then the network is fine
+    and the device is what is left, and networking advice misleads.
     """
-    if announced_from:
-        where = f" across {swept_subnet}" if swept_subnet else ""
-        return (
-            f"No collector answered. Home Assistant announced itself as "
-            f"{announced_from}{where} and listened on TCP port "
-            f"{DEFAULT_LISTEN_PORT}. The addresses are already known and "
-            "working, so there is nothing to correct below.\n\n"
-            "That leaves the inverter:\n"
-            "• It is powered on, and its WiFi collector has joined the "
-            "network.\n"
-            "• The collector answers a ping from another machine on the same "
-            "network.\n"
-            f"• It is on the same subnet{where and ' as' + where or ''} — a "
-            "collector on a different subnet or a guest WiFi network cannot "
-            "be reached.\n\n"
-            "If the collector's address is known and it is outside that "
-            "range, enter it below."
-        )
-
-    container = network_advice(local_ip)
-    if container:
-        return container
-    return (
-        f"No collector answered. Home Assistant is announcing from {local_ip} "
-        f"and listening on TCP port {DEFAULT_LISTEN_PORT}.\n\n"
-        "Worth checking:\n"
-        "• The inverter is powered on and its collector is on the same "
-        "network as Home Assistant.\n"
-        f"• Home Assistant can be reached at {local_ip} from that network. A "
-        "virtual machine using NAT, or a host-only adapter, is not reachable; "
-        "use a bridged adapter.\n"
-        "• The network carries broadcast between the two. If it does not, "
-        "enter the collector's address below to reach it directly.\n"
-        f"• Nothing else is already using port {DEFAULT_LISTEN_PORT} on this "
-        "machine.\n\n"
-        "You can enter the addresses below to skip discovery."
-    )
+    values = {"port": str(DEFAULT_LISTEN_PORT), "local_ip": local_ip or "?"}
+    if failed and announced_from:
+        subnet = f"{announced_from.rsplit('.', 1)[0]}.0/24"
+        return "eybond_network_silent", {**values, "announced": announced_from, "subnet": subnet}
+    # `Host: localhost`: the browser runs on the Home Assistant machine, and
+    # another URL is the one thing the owner can change.
+    name = (refused_host or "").split(":", 1)[0].strip().lower()
+    if not failed and name in ("localhost", "127.0.0.1"):
+        return "eybond_network_localhost", {**values, "host": refused_host}
+    if not announced_from and looks_like_container_address(local_ip):
+        return "eybond_network_container", values
+    return ("eybond_network_unheard" if failed else "eybond_network"), values
