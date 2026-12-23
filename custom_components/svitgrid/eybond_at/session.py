@@ -155,6 +155,10 @@ class _Waiter:
 # Nothing is sent this soon after a late or a cut answer.
 QUIET_MS = 500
 
+# How long after a silence the inverter's reply may still come. A stick can put
+# the id of a newer request on it (the ED board's longest wait for a reply).
+LATE_MS = 8_000
+
 
 class CollectorSession:
     """One accepted collector connection."""
@@ -212,6 +216,7 @@ class CollectorSession:
         self._answer_ms: int | None = None
         self.last_answer_ms: int | None = None
         self._quiet_until_ms = 0
+        self._late_until_ms = 0
         self._scheduler = TxnScheduler(txn_timeout_ms=self._max_timeout_ms)
         self._buf = b""
         self._pending: asyncio.Future | None = None
@@ -383,11 +388,25 @@ class CollectorSession:
         if not waiter.reply.done():
             waiter.reply.set_result(payload)
 
-    async def pi30_command(self, command: str, timeout_s: float | None = None) -> str:
+    @property
+    def late_s(self) -> float:
+        """How long the reply of an unanswered command can still come."""
+        return max(0, self._late_until_ms - self._now_ms()) / 1000
+
+    async def pi30_command(
+        self,
+        command: str,
+        timeout_s: float | None = None,
+        *,
+        turn_s: float | None = None,
+        after_late: bool = False,
+    ) -> str:
         """Send one PI30 command, once, and return the text of its reply.
 
-        `timeout_s` counts from the moment the command goes out. Raises
-        `Pi30Refused`, `Pi30Garbled`, `Pi30Unanswered` or `Pi30NotSent`.
+        `timeout_s` counts from the moment the command goes out, and `turn_s`
+        is the most that it waits to go out. With `after_late` it first waits
+        until no reply of an earlier command can come. Raises `Pi30Refused`, `Pi30Garbled`,
+        `Pi30Unanswered` or `Pi30NotSent`.
 
         On AT text nothing ties a reply to its command, so after silence or a
         damaged reply the connection ends: the real reply can still come, and
@@ -395,9 +414,13 @@ class CollectorSession:
         """
         request = frame_request(command)
         if self.framing is CollectorFraming.BINARY:
-            raw = await self.forward_rtu(request, timeout_s)
+            raw = await self.forward_rtu(
+                request, timeout_s, turn_s=turn_s, after_late=after_late
+            )
         else:
-            raw = await self._raw_turn(_Want.BARE, lambda _tid: request, timeout_s)
+            raw = await self._raw_turn(
+                _Want.BARE, lambda _tid: request, timeout_s, turn_s, after_late
+            )
         try:
             return parse_pi30(raw)
         except Pi30NakError as err:
@@ -407,14 +430,23 @@ class CollectorSession:
                 await self.close("a damaged answer to a bare PI30 command")
             raise Pi30Garbled(f"{command}: {err}") from err
 
-    async def forward_rtu(self, frame: bytes, timeout_s: float | None = None) -> bytes:
+    async def forward_rtu(
+        self,
+        frame: bytes,
+        timeout_s: float | None = None,
+        *,
+        turn_s: float | None = None,
+        after_late: bool = False,
+    ) -> bytes:
         """Pass `frame` to the inverter as it is, and return what came back.
 
-        Only the binary framing can carry it.
+        Only the binary framing can carry it. The waits are `pi30_command`'s.
         """
         if self.framing is not CollectorFraming.BINARY:
             raise Pi30NotSent("the AT framing forwards nothing")
-        return await self._raw_turn(_Want.FORWARD, lambda tid: build_forward(tid, frame), timeout_s)
+        return await self._raw_turn(
+            _Want.FORWARD, lambda tid: build_forward(tid, frame), timeout_s, turn_s, after_late
+        )
 
     async def probe_binary_heartbeat(self) -> None:
         """Ask a silent connection for a heartbeat. The answer sets `framing`."""
@@ -437,11 +469,33 @@ class CollectorSession:
         except Pi30NotSent as err:
             self._diag(f"heartbeat not sent: {err}")
 
+    async def _take_turn_within(self, turn_s: float | None, after_late: bool):
+        free = None
+        try:
+            async with asyncio.timeout(turn_s):
+                free = await self._take_turn()
+                # Inside the turn, so that no other command can go unanswered
+                # in the meantime.
+                while after_late and self.late_s and not self._closed:
+                    await asyncio.sleep(min(self.late_s, 0.5))
+            return free
+        except BaseException as err:
+            if free is not None:
+                free()
+            if isinstance(err, TimeoutError):
+                raise Pi30NotSent("the line stayed busy") from err
+            raise
+
     async def _raw_turn(
-        self, want: _Want, build: Callable[[int], bytes], timeout_s: float | None
+        self,
+        want: _Want,
+        build: Callable[[int], bytes],
+        timeout_s: float | None,
+        turn_s: float | None = None,
+        after_late: bool = False,
     ) -> bytes:
         """One request outside the scheduler, in turn with every other one."""
-        free = await self._take_turn()
+        free = await self._take_turn_within(turn_s, after_late)
         waiter = None
         try:
             await self._keep_quiet()
@@ -468,6 +522,8 @@ class CollectorSession:
             raise Pi30Unanswered("timed out waiting for the collector") from err
         finally:
             self._waiter = None
+            if want is _Want.FORWARD and waiter is not None and not _answered(waiter):
+                self._late_until_ms = self._now_ms() + LATE_MS
             free()
             # Also when the caller was cancelled: see `pi30_command`.
             if want is _Want.BARE and waiter is not None and not _answered(waiter):

@@ -276,6 +276,18 @@ class EybondAtHub:
         """
         return next((s for s in self.pi30_sessions if pn and s.collector_pn == pn), None)
 
+    def away_for(self, pn: str) -> float | None:
+        """Seconds since the stick `pn` was lost.
+
+        None while it is here, and when it was never here on this run.
+        """
+        if self.session_for_pn(pn) is not None:
+            return None
+        if any(s.collector_pn == pn and s.pi30_ready for s in self._sessions.values()):
+            return 0.0  # its connection has just closed
+        lost_at = self._seen_at.get(pn)
+        return None if lost_at is None else self._clock() - lost_at
+
     @property
     def pi30_sessions(self) -> list[CollectorSession]:
         """The sticks with a PI30 inverter that are ready, paired or not."""

@@ -790,3 +790,74 @@ class TestALongConnection:
 
 def test_the_bench_frames_a_reply_as_the_public_one():
     assert pi30_reply("PI30").hex() == "28504933309a0b0d"
+
+
+class TestALateReply:
+    """A real stick may put the id of the newest request on it."""
+
+    def test_a_command_can_wait_until_none_can_come(self):
+        stick = Pi30Stick()
+        stick.replies["QPIGS"] = None
+
+        async def run(bench, session):
+            assert session.late_s == 0
+            with pytest.raises(Pi30Unanswered):
+                await session.pi30_command("QPIGS")
+            assert session.late_s == 8
+            silent_at = bench.now
+            await session.pi30_command("QMN")
+            assert bench.now - silent_at < 1, "a reading does not wait"
+            await session.pi30_command("QMN", after_late=True)
+            assert 8 <= bench.now - silent_at < 9
+            assert session.late_s == 0
+
+        with_session(run, stick)
+
+    def test_a_cancelled_command_counts_as_unanswered(self):
+        stick = Pi30Stick()
+        stick.replies["QPIGS"] = None
+
+        async def run(_bench, session):
+            task = asyncio.create_task(session.pi30_command("QPIGS"))
+            await asyncio.sleep(1)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            assert session.late_s == 8
+
+        with_session(run, stick)
+
+    @pytest.mark.parametrize("busy", ["line", "late"])
+    def test_a_command_that_got_no_turn_never_left(self, busy):
+        stick = Pi30Stick()
+        stick.replies["QPIGS"] = None
+
+        async def run(bench, session):
+            reading = asyncio.create_task(session.pi30_command("QPIGS"))
+            await asyncio.sleep(0.1 if busy == "line" else 3.5)
+            asked_at = bench.now
+            with pytest.raises(Pi30NotSent):
+                await session.pi30_command("PEa", turn_s=2, after_late=True)
+            assert bench.now - asked_at < 2.1
+            await asyncio.gather(reading, return_exceptions=True)
+            assert "PEa" not in stick.asked
+            assert await session.pi30_command("QMN") == "VMII-NXPW5KW", "the turn was given back"
+
+        with_session(run, stick)
+
+
+class TestHowLongAStickIsAway:
+    def test_here_lost_and_never_here(self):
+        stick = Pi30Stick()
+        stick.redials = False
+
+        async def run(bench, session):
+            assert bench.hub.away_for(PN) is None
+            assert bench.hub.away_for("E5000099") is None
+            await asyncio.sleep(100)
+            await session.close("a silence")
+            assert bench.hub.away_for(PN) == 0
+            stick.powerless = True
+            await asyncio.sleep(10)
+            assert bench.hub.away_for(PN) == pytest.approx(10, abs=0.5)
+
+        with_session(run, stick)
