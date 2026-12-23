@@ -17,7 +17,8 @@ from custom_components.svitgrid.eybond_at.session import (
 )
 from custom_components.svitgrid.eybond_at.setup import EYBOND_PROTOCOL, hub_config_from
 
-from .eybond_bench import PN, SERIAL, AnenjiStick, Pi30Stick, pi30_reply, run_bench
+from .eybond_bench import SERIAL, AnenjiStick, run_bench
+from .eybond_pi30_stick import PN, Pi30Stick, pi30_reply
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")
 
