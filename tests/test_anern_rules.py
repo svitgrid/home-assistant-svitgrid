@@ -699,3 +699,36 @@ def test_each_family_answers_in_its_own_form():
     assert answer_of("restore_pi30_thresholds", over) == {"skipped": "superseded", "settings": v}
     error = {"ok": False, "error": "pi30_order", "partial": True}
     assert answer_of("set_pi30_thresholds", error) == {"error": "pi30_order", "partial": True}
+
+
+# ── voltages that are out of order ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("cut_off", "held", "wanted"),
+    [
+        (42, (50, 49), (48, 49)),
+        (42, (50, 49), (50, 56)),
+        (42, (50, 49), (48, 56)),
+        (46, (46, 54), (48, 54)),
+    ],
+)
+def test_no_event_starts_over_voltages_that_are_out_of_order(tmp_path, cut_off, held, wanted):
+    """A restore could not put them back, also when only one was written."""
+
+    async def scenario(_bench, stick, start, _clock):
+        stick.fields[8], stick.fields[22] = (f"{v:.1f}" for v in held)
+        stick.fields[9] = f"{cut_off:.1f}"
+        ok, answer = await start().dispatch_rule("cmd-1", *volts(*wanted))
+        assert (ok, answer["error"]) == (False, "pi30_order")
+        assert (await saved(tmp_path, VOLTS))[0] is None
+
+    assert station(tmp_path, scenario).setters == []
+
+
+def test_full_is_no_voltage_that_is_out_of_order():
+    fields = AnernStick().fields
+    fields[8], fields[22] = "46.0", "0.0"
+    unit = UnitView.of(" ".join(fields), None, None)
+    command = read_set(FAMILY_BY_NAME[VOLTS], volts(47, 56)[1], NOW, read_told=False)
+    assert plan_set(MODEL, command, None, unit).code == "pi30_not_offered"

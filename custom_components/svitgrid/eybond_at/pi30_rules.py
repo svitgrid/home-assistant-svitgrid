@@ -345,10 +345,15 @@ def plan_set(
         if key in _NO_WAY_BACK and rows[key].prior == 0:
             return SetRefused(_NO_WAY_BACK[key], key)
     if family is THRESHOLDS:
-        fresh = [k for k in writes if hold is None or _is_new(k, hold, unit.held(k))]
-        if key := _reading_out_of_order(fresh, unit):
-            return SetRefused("pi30_order", key)
-        rows = _later_choice_wins(rows, fresh if hold is not None else [], unit)
+        if hold is None:
+            # Also when only one is written: a restore could not put it back.
+            if writes and (key := _out_of_order(unit)):
+                return SetRefused("pi30_order", key)
+        else:
+            fresh = [k for k in writes if _is_new(k, hold, unit.held(k))]
+            if key := _reading_out_of_order(fresh, unit):
+                return SetRefused("pi30_order", key)
+            rows = _later_choice_wins(rows, fresh, unit)
         if not unit.held(TO_BATTERY) or values[TO_GRID] >= unit.held(TO_BATTERY):
             writes.reverse()
     return SetPlan(rows, tuple(writes))
@@ -364,6 +369,13 @@ def _owned(key: str, hold: Hold | None, held: float) -> Row:
     if hold is None:
         return Row(held, ())
     return Row(held, (), owner=True) if _is_new(key, hold, held) else hold.rows[key]
+
+
+def _out_of_order(unit: UnitView) -> str | None:
+    """The voltage on the inverter that breaks the order."""
+    if not in_order(unit.held(CUT_OFF), unit.held(TO_GRID), 0):
+        return TO_GRID
+    return None if _in_order_with(unit, {}) else TO_BATTERY
 
 
 def _reading_out_of_order(fresh: list[str], unit: UnitView) -> str | None:
