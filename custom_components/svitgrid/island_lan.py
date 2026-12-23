@@ -34,7 +34,8 @@ signed by a trusted admin key over the canonical JSON of `signedData`, exactly
 as `POST /api/svitgrid/events` is. `signedData` names its `action`, so a
 request signed for one endpoint is refused by the others, and carries a
 `nonce` and a `ts` (epoch milliseconds): a `ts` more than five minutes from
-this clock is `stale_request`, and a nonce seen before is `replayed`.
+this clock is `stale_request`, and a nonce seen before is `replayed`, also
+after a restart (`signed_requests.py`).
 
 The paths, fields, status codes and error codes are a contract shared with
 the Svitgrid app (true-island-contract.md, 2026-10-15). Do not change one to
@@ -47,7 +48,6 @@ import json
 import logging
 import os
 import time
-from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -56,6 +56,7 @@ from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntryState
 
+from . import signed_requests
 from .api_client import async_integration_version
 from .battery_maintenance import battery_maintenance_store, valid_settings
 from .bms_packs import valid_report as valid_bms_report
@@ -109,10 +110,6 @@ _LOGGER = logging.getLogger(__name__)
 
 # How far `ts` may be from this clock, either way.
 MAX_CLOCK_SKEW_MS = 5 * 60 * 1000
-# How many nonces are remembered. In memory only: a restart forgets them, and
-# the five-minute `ts` window bounds what a replay after a restart can reach.
-NONCE_MEMORY = 500
-_NONCES_KEY = "_island_lan_nonces"
 # The transition switch for signed LAN writes without a `nonce` and `ts`
 # (svitgrid D-2127). False: `/commands` and the event writes accept such a
 # request from an older app and log a warning. Set it True in the add-on
@@ -231,25 +228,6 @@ def _json_error(status: int, error: str, **extra) -> web.Response:
     )
 
 
-def _nonces(hass) -> OrderedDict[str, None]:
-    data = hass.data.setdefault(DOMAIN, {})
-    seen = data.get(_NONCES_KEY)
-    if not isinstance(seen, OrderedDict):
-        seen = data[_NONCES_KEY] = OrderedDict()
-    return seen
-
-
-def _remember_nonce(hass, nonce: str) -> bool:
-    """Record `nonce`. False when it was seen before."""
-    seen = _nonces(hass)
-    if nonce in seen:
-        return False
-    seen[nonce] = None
-    while len(seen) > NONCE_MEMORY:
-        seen.popitem(last=False)
-    return True
-
-
 async def _island_key_ok(request) -> bool:
     hass = request.app["hass"]
     keystore = hass.data.get(DOMAIN, {}).get("keystore")
@@ -294,13 +272,13 @@ async def signed_lan_request(request, action: str) -> tuple[dict | None, web.Res
 
     if signed.get("action") != action:
         return None, _json_error(400, "bad_request", detail=f"action must be {action}")
-    error = _freshness_error(hass, signed)
+    error = await _freshness_error(hass, signed)
     if error is not None:
         return None, error
     return signed, None
 
 
-def _freshness_error(hass, signed: Mapping) -> web.Response | None:
+async def _freshness_error(hass, signed: Mapping) -> web.Response | None:
     """Check the signed `nonce` and `ts`, and spend the nonce.
 
     None when both are well formed, `ts` is within the clock-skew window and
@@ -313,14 +291,26 @@ def _freshness_error(hass, signed: Mapping) -> web.Response | None:
         return _json_error(400, "bad_request", detail="nonce must be a string")
     if isinstance(ts, bool) or not isinstance(ts, int | float):
         return _json_error(400, "bad_request", detail="ts must be epoch milliseconds")
-    if abs(_now_ms() - ts) > MAX_CLOCK_SKEW_MS:
+    now_ms = _now_ms()
+    if abs(now_ms - ts) > MAX_CLOCK_SKEW_MS or signed_requests.stamped_before_loss(hass, ts):
         return _json_error(403, "stale_request")
-    if not _remember_nonce(hass, nonce):
-        return _json_error(403, "replayed")
-    return None
+    return await spend_error(hass, f"nonce:{nonce}", int(ts) + MAX_CLOCK_SKEW_MS)
 
 
-def signed_write_freshness_error(hass, signed: Mapping, route: str) -> web.Response | None:
+async def spend_error(hass, request_id: str, until_ms: int) -> web.Response | None:
+    """Take a request that is good until `until_ms`. The error response when it
+    was taken before, or when that cannot be stored: then it must not run."""
+    try:
+        new = await signed_requests.async_spend(
+            hass, request_id, until_ms=until_ms, now_ms=_now_ms()
+        )
+    except signed_requests.StoreUnavailable:
+        _LOGGER.exception("A signed request is refused: it cannot be marked as used")
+        return _json_error(503, "replay_store_unavailable")
+    return None if new else _json_error(403, "replayed")
+
+
+async def signed_write_freshness_error(hass, signed: Mapping, route: str) -> web.Response | None:
     """Refuse a replayed or stale signed LAN write (svitgrid D-2127).
 
     For `POST /api/svitgrid/commands` and the signed event writes
@@ -344,7 +334,7 @@ def signed_write_freshness_error(hass, signed: Mapping, route: str) -> web.Respo
             route,
         )
         return None
-    return _freshness_error(hass, signed)
+    return await _freshness_error(hass, signed)
 
 
 def _entries(hass) -> list:

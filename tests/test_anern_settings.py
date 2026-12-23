@@ -76,11 +76,13 @@ class Executor:
         self.answer = answer or {"ok": True, "settings": {"buzzer": 0}}
         self.snapshot, self.error = snapshot, error
         self.calls: list = []
+        self.began = asyncio.Event()
         self.may_end = asyncio.Event()
         self.may_end.set()
 
     async def dispatch(self, command, payload):
         self.calls.append((command, payload))
+        self.began.set()
         await self.may_end.wait()
         if self.error:
             raise self.error

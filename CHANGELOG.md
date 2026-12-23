@@ -37,6 +37,11 @@
   repairs it, as the Svitgrid cloud does (svitgrid D-4236).
 - **An impossible temperature is left out on an island**, as in the cloud: a
   Deye battery without a sensor read -100 °C (svitgrid D-4236).
+- **A signed local request cannot be sent again after a restart.** A copy of one
+  taken on the home network was accepted a second time when Home Assistant had
+  restarted in the minutes that the request was good for. Used requests are now
+  kept on disk. A command that the app repeats gets the first answer, also after
+  a restart (svitgrid D-4234).
 - **An address typed for a Wi-Fi stick is one more place to look, not the only
   one.** A second stick, or the same one after the router gave it a new
   address, was never found again. The next pairing on a station stores the wide

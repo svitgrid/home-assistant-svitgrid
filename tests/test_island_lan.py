@@ -27,7 +27,6 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.svitgrid.const import DOMAIN
 from custom_components.svitgrid.island_lan import (
-    NONCE_MEMORY,
     SvitgridIslandCloudCopyView,
     SvitgridIslandLeaveView,
     SvitgridIslandStatusView,
@@ -509,20 +508,16 @@ async def test_a_nonce_is_shared_across_the_endpoints(hass, reload_mock):
     assert _body(resp) == {"error": "replayed"}
 
 
-async def test_only_the_last_500_nonces_are_kept(hass, reload_mock):
+async def test_many_other_requests_do_not_free_a_nonce(hass, reload_mock):
     admin = _Admin()
     await _keystore(hass, admin)
     _entry(hass)
     first = admin.signed({"action": "leave_island", "nonce": "n-0", "ts": NOW_MS})
     assert (await SvitgridIslandLeaveView().post(_Req(hass, first))).status == 200
-    for i in range(1, NONCE_MEMORY + 1):
+    for i in range(1, 502):
         body = admin.signed({"action": "leave_island", "nonce": f"n-{i}", "ts": NOW_MS})
         assert (await SvitgridIslandLeaveView().post(_Req(hass, body))).status == 200
-    assert NONCE_MEMORY == 500
-    # n-0 has been forgotten; n-500 has not.
-    assert (await SvitgridIslandLeaveView().post(_Req(hass, first))).status == 200
-    last = admin.signed({"action": "leave_island", "nonce": f"n-{NONCE_MEMORY}", "ts": NOW_MS})
-    assert _body(await SvitgridIslandLeaveView().post(_Req(hass, last))) == {"error": "replayed"}
+    assert _body(await SvitgridIslandLeaveView().post(_Req(hass, first))) == {"error": "replayed"}
 
 
 async def test_an_unsigned_request_spends_no_nonce(hass, reload_mock):
