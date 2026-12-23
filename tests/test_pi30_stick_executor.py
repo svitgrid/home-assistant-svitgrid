@@ -266,7 +266,7 @@ class TestTheLineBeforeTheSetter:
         stick.on["QMN"] = lambda _c: (began.append(stick.bench.now), stick.replies["QMN"])[1]
         result, stick, _ = write_once("buzzer", 0, stick)
         assert result["ok"] and stick.setters == ["PDa"]
-        assert began[1] - began[0] > 8, "not before the late reply can no longer come"
+        assert began[-1] - began[-2] > 8, "not before the late reply can no longer come"
 
     @pytest.mark.parametrize("command", ["QMN", "QPIRI"])
     @pytest.mark.parametrize(
