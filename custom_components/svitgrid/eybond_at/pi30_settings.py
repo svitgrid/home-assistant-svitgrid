@@ -2,8 +2,8 @@
 
 Pure. The catalogue is the monorepo's `anern-evo-settings.json`, copied by
 `scripts/sync-pi30-fixtures.sh`, and the checks and their order are those of
-the phone's `pi30_write_plan.dart`. The add-on writes one setting at a time,
-when the owner asks, so the phone's holds and restores have no part here.
+the phone's `pi30_write_plan.dart`. One setting at a time: what a rule or an
+event may do with them is in `pi30_rules.py`.
 """
 
 from __future__ import annotations
@@ -134,6 +134,17 @@ def plan_write(model_id: str | None, key, value, unit: UnitView) -> Step | Refus
     return None if same(value, held) else _step(program, value)
 
 
+def refusal_of(model_id: str, key: str, value, unit: UnitView) -> str | None:
+    """Why `key` can't take `value`. The order of the voltages is not judged."""
+    return _refusal(_PROGRAMS[key], value, unit, model_id)
+
+
+def step_for(key: str, value: float) -> Step:
+    """The step that sets `key`, with no check: a value to give back may be
+    outside the bounds, because the inverter held it."""
+    return _step(_PROGRAMS[key], value)
+
+
 def _refusal(program: dict, value, unit: UnitView, model_id: str) -> str | None:
     access, read = program["access"], program["read"] or {}
     if access == "locked":
@@ -145,7 +156,7 @@ def _refusal(program: dict, value, unit: UnitView, model_id: str) -> str | None:
         return "pi30_needs_user_battery"
     if unit.held(program["key"]) is None:
         return "pi30_not_read"
-    if not _is_number(value):
+    if not is_number(value):
         return "pi30_out_of_range"
     if "flag" in program["write"]:
         return None if value in (0, 1) else "pi30_out_of_range"
@@ -159,7 +170,7 @@ def _refusal(program: dict, value, unit: UnitView, model_id: str) -> str | None:
     return None if bounds and _within(value, bounds) else "pi30_out_of_range"
 
 
-def _is_number(value) -> bool:
+def is_number(value) -> bool:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return False
     try:

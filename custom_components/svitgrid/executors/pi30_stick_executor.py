@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -91,6 +91,10 @@ class _Stop(Exception):
     """The command ends here, with this code."""
 
 
+class _Unreached(Exception):
+    """No try read the inverter, and no setter left. The text is the code."""
+
+
 class SnapshotFailed(Exception):
     """No settings could be read. Nothing partial is ever returned."""
 
@@ -103,6 +107,8 @@ class _Run:
     snapshot: bool = False
     leave_out: set[str] = field(default_factory=set)
     qid_garbled: bool = False
+    # A setter has left, so the command may not start again.
+    sent: bool = False
 
 
 def _now() -> float:
@@ -121,8 +127,8 @@ def _result(ok: bool, key, held: float | None = None, **more) -> dict[str, Any]:
 class Pi30StickExecutor(BaseExecutor):
     """One per inverter: its writes and its snapshots take turns here."""
 
-    # Only the owner, on the settings page, writes to an Anern. No rule,
-    # calendar event or cloud command does.
+    # `dispatch` takes only what the owner writes on the settings page. The
+    # cloud queue's rules have a way of their own (`Pi30RuleExecutor`).
     manual_only = True
     # A retry with the same command id gets the first answer, and sends nothing.
     repeats_answer = True
@@ -148,6 +154,8 @@ class Pi30StickExecutor(BaseExecutor):
         # Query to how many silences in a row, and when the last one was.
         self._silences: dict[str, tuple[int, float]] = {}
         self._qid_came_garbled = False
+        # What the last write read before its setter.
+        self._last_read: UnitView | None = None
 
     async def set_battery_charge(self, payload: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError("an Anern takes no battery charge command")
@@ -246,22 +254,20 @@ class Pi30StickExecutor(BaseExecutor):
     def _silent(self, command: str, times: int) -> bool:
         return self._silences.get(command, (0, 0))[0] >= times
 
+    def _leaves_qid_unanswered(self) -> bool:
+        return self._silent("QID", _SILENCES_TO_DROP if self._qid_came_garbled else 1)
+
     # ── a write ───────────────────────────────────────────────────────────
     async def write(self, key, value) -> dict[str, Any]:
         """Set `key` and return what the inverter holds. Never raises for the
         line or for the inverter: `error` has the code that the app knows."""
         run = _Run(ends_at=_now() + WRITE_S)
         waits_end = _now() + WAITS_S
-        self._writes_waiting += 1
-        try:
-            async with asyncio.timeout(WAITS_S):
-                await self._lock.acquire()
-        except TimeoutError:
+        if not await self._take_turn():
             return _result(False, key, error="bus_busy")
-        finally:
-            self._writes_waiting -= 1
         try:
             result = await self._write(key, value, run, waits_end)
+            await self._written(key, result)
         except _Stop as stop:
             result = _result(False, key, error=str(stop))
         finally:
@@ -274,9 +280,41 @@ class Pi30StickExecutor(BaseExecutor):
         )
         return result
 
+    async def _take_turn(self) -> bool:
+        """The lock, for a command that writes. False when it did not get it."""
+        self._writes_waiting += 1
+        try:
+            async with asyncio.timeout(WAITS_S):
+                await self._lock.acquire()
+        except TimeoutError:
+            return False
+        finally:
+            self._writes_waiting -= 1
+        return True
+
+    async def _written(self, key, result: dict[str, Any]) -> None:
+        """A write by the owner ended with `result`. Nobody else writes yet."""
+
     async def _write(self, key, value, run: _Run, waits_end: float) -> dict[str, Any]:
+        try:
+            return await self._over_tries(
+                lambda session: self._try_write(session, key, value, run), run, waits_end
+            )
+        except _Unreached as err:
+            return _result(False, key, error=str(err))
+
+    async def _over_tries(
+        self,
+        attempt: Callable[[Any], Awaitable[dict[str, Any]]],
+        run: _Run,
+        waits_end: float,
+        *,
+        wait_for_stick: bool = True,
+    ) -> dict[str, Any]:
+        """`attempt` on the stick's connection, again when a read was lost.
+        Raises `_Unreached` when no try got through."""
         session = self._session()
-        if session is None:
+        if session is None and wait_for_stick:
             away = self._hub.away_for(self._pn)
             if away is not None and away < RETURN_S:
                 until = min(_now() + RETURN_S - away, waits_end)
@@ -285,7 +323,7 @@ class Pi30StickExecutor(BaseExecutor):
         silent_on = None
         while session is not None:
             try:
-                return await self._try_write(session, key, value, run)
+                return await attempt(session)
             except _Lost as err:
                 lost = err
             tries += 1
@@ -298,10 +336,10 @@ class Pi30StickExecutor(BaseExecutor):
                 until = waits_end if dead else min(_now() + REDIAL_S, waits_end)
                 session = await self._other_session(session, until, run)
                 if session is None:
-                    return _result(False, key, error="pi30_stick_offline")
+                    raise _Unreached("pi30_stick_offline")
         else:
-            return _result(False, key, error="pi30_stick_offline")
-        return _result(False, key, error="pi30_not_read" if lost.garbled else "pi30_stick_offline")
+            raise _Unreached("pi30_stick_offline")
+        raise _Unreached("pi30_not_read" if lost.garbled else "pi30_stick_offline")
 
     async def _read_unit(self, session, run: _Run) -> tuple[UnitView, str]:
         qmn = await self._need(session, "QMN", run)
@@ -317,10 +355,11 @@ class Pi30StickExecutor(BaseExecutor):
         if self._qid is not None:
             if await self._need(session, "QID", run) != self._qid:
                 raise _Stop("pi30_identity_changed")
-        elif not self._silent("QID", _SILENCES_TO_DROP if self._qid_came_garbled else 1):
+        elif not self._leaves_qid_unanswered():
             # Kept before a retry, so that the retry checks the same inverter.
             self._qid = printable(await self._want(session, "QID", run) or "")
-        return UnitView.of(qpiri, qflag, session.framing), qpiri
+        self._last_read = UnitView.of(qpiri, qflag, session.framing)
+        return self._last_read, qpiri
 
     async def _try_write(self, session, key, value, run: _Run) -> dict[str, Any]:
         view, qpiri = await self._read_unit(session, run)
@@ -379,31 +418,44 @@ class Pi30StickExecutor(BaseExecutor):
         """Only the connection that took the setter can tell what it did."""
         seen = None
         for attempt in range(READ_BACKS):
-            await asyncio.sleep(READ_BACK_GAP_S if attempt else SETTLE_S)
-            reply_s = self._reply_s(session)
-            turn_s = run.ends_at - _now() - reply_s
-            if not session.connected or turn_s <= 0:
+            view, reply = await self._read_back(session, step, qpiri, run, attempt)
+            if reply is None:
                 break
-            try:
-                reply = await session.pi30_command(step.read_back, reply_s, turn_s=turn_s)
-            except TransactionFailed:
+            if view is None:
                 continue
-            # A late answer to the setter has another shape, and is not taken.
-            flags = step.read_back == "QFLAG"
-            view = UnitView.of(qpiri if flags else reply, reply if flags else None, session.framing)
-            held = view.held(step.key) if view and view.is_model(self._model_id) else None
-            if held is None:
-                continue
-            seen = held
+            held = seen = view.held(step.key)
             if same(held, step.value):
-                if self._on_read_back:
-                    self._on_read_back(step.read_back, reply.strip())
+                self._note_read_back(step, reply)
                 return _result(True, step.key, held)
             if answer == "ack":
                 return _result(False, step.key, held, error="pi30_not_kept")
         if answer == "garbled" and seen is not None and same(seen, before):
             return _result(False, step.key, seen, error="pi30_write_refused")
         return _result(False, step.key, error="pi30_write_unconfirmed")
+
+    def _note_read_back(self, step: Step, reply: str) -> None:
+        if self._on_read_back:
+            self._on_read_back(step.read_back, reply.strip())
+
+    async def _read_back(
+        self, session, step: Step, qpiri: str, run: _Run, attempt: int
+    ) -> tuple[UnitView | None, str | None]:
+        """One read after a setter: no view for a lost one, and no reply when
+        there is no line or no time for it."""
+        await asyncio.sleep(READ_BACK_GAP_S if attempt else SETTLE_S)
+        reply_s = self._reply_s(session)
+        turn_s = run.ends_at - _now() - reply_s
+        if not session.connected or turn_s <= 0:
+            return None, None
+        try:
+            reply = await session.pi30_command(step.read_back, reply_s, turn_s=turn_s)
+        except TransactionFailed:
+            return None, ""
+        # A late answer to the setter has another shape, and is not taken.
+        flags = step.read_back == "QFLAG"
+        view = UnitView.of(qpiri if flags else reply, reply if flags else None, session.framing)
+        known = view and view.is_model(self._model_id) and view.held(step.key) is not None
+        return (view if known else None), reply
 
     # ── a snapshot ────────────────────────────────────────────────────────
     async def read_snapshot(self) -> dict[str, str]:
