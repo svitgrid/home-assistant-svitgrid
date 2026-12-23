@@ -406,9 +406,14 @@ Modbus. It shares the hub with the SMG II inverters.
   runs on a station that the cloud has closed.
 - **A stick obeys the last call it hears**, and the owner may have moved it to a
   phone. So the hub calls such a stick for 10 minutes in all, restarts included:
-  from when the inverter left, or from the deadline on a closed station. A stick
-  that connects by itself is still served until 10 minutes after the later of
-  the two. Then the hold ends, with an error and the repair notice.
+  from when the inverter left, or from the deadline on a closed station. When the
+  calls end, it logs an error and raises the repair notice, once for each hold. A
+  stick that connects by itself is still served until 10 minutes after the later
+  of the two, and the notice clears itself when the values are back. Then the hold
+  ends.
+- **One hub has the port.** After a deletion the hub waits up to 60 seconds for
+  the stick. A new pairing or another setup stops it first (`end_removal`), and
+  takes the hold over when it has the same stick.
 - **An inverter that an ED board or another source reads now** gets no write
   from Home Assistant. If a value is still owed, it logs an error and raises the
   repair notice `value_left`. It does the same when the integration is removed

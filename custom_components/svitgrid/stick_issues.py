@@ -8,6 +8,8 @@ so there the stick is always chosen afterwards.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
@@ -62,12 +64,16 @@ def async_clear(hass: HomeAssistant, entry: ConfigEntry) -> None:
             ir.async_delete_issue(hass, DOMAIN, issue_id)
 
 
+@callback
 def async_value_left(hass: HomeAssistant, inverter_id: str, key: str, texts: dict) -> None:
-    """The owner has to set this value on the inverter: nothing here will."""
+    """The owner had better set this value on the inverter."""
+    issue_id = f"value_left_{inverter_id}_{key}"
+    # An older one that was ignored would keep this one hidden.
+    ir.async_delete_issue(hass, DOMAIN, issue_id)
     ir.async_create_issue(
         hass,
         DOMAIN,
-        f"value_left_{inverter_id}_{key}",
+        issue_id,
         is_fixable=False,
         # Nobody finds it again after a restart.
         is_persistent=True,
@@ -78,8 +84,6 @@ def async_value_left(hass: HomeAssistant, inverter_id: str, key: str, texts: dic
 
 
 @callback
-def async_values_back(hass: HomeAssistant, inverter_id: str) -> None:
-    prefix = f"value_left_{inverter_id}_"
-    for domain, issue_id in list(ir.async_get(hass).issues):
-        if domain == DOMAIN and issue_id.startswith(prefix):
-            ir.async_delete_issue(hass, DOMAIN, issue_id)
+def async_values_back(hass: HomeAssistant, inverter_id: str, keys: Iterable[str]) -> None:
+    for key in keys:
+        ir.async_delete_issue(hass, DOMAIN, f"value_left_{inverter_id}_{key}")

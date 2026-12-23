@@ -18,7 +18,8 @@
   another way, Home Assistant first gives back what a running rule changed. That
   takes a minute at most. If the stick is away, Home Assistant calls it for 10
   minutes in all, and then leaves it to your phone. If the values are still not
-  back, a repair notice names each program and your value.
+  back, a repair notice names each program and your value. The notice goes away by
+  itself if the stick returns before the hold ends and the values are given back.
 - **Before you go back to a version below 0.40.0**, wait until no rule or event
   holds a setting of an Anern. An older version does not give your values back.
 

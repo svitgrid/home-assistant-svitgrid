@@ -38,7 +38,7 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
 )
 
-from . import local_pairing
+from . import local_pairing, pi30_leaving
 from .api_client import AddInverterRefused, SvitgridApiClient, async_integration_version
 from .bundled_presets import list_bundled_presets, load_bundled_preset
 from .const import (
@@ -439,6 +439,7 @@ class EybondCollectorSteps:
     async def _eybond_search(self) -> None:
         misfits: list[Misfit] = []
         try:
+            await pi30_leaving.end_removal(self.hass)
             self._eybond_found = await discover_collectors(
                 self.hass,
                 running_hub=self._eybond_running_hub(),

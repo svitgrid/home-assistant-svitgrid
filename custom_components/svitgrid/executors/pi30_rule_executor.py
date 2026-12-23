@@ -142,6 +142,7 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         holds: Pi30HoldStore,
         now_ms: Callable[[], int | None],
         on_deadline: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
+        on_end: Callable[[Family, Hold | None], None] = lambda _family, _lost: None,
         **stick,
     ) -> None:
         super().__init__(**stick)
@@ -150,6 +151,9 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         # The wall clock, or None while it is not set.
         self._now_ms = now_ms
         self._on_deadline = on_deadline
+        # A hold has ended: with None the owner's values are back, and otherwise
+        # another inverter answers, and that hold is lost.
+        self._on_end = on_end
         self.tries: dict[str, Tries] = {}
         # By family: the hold and the error that was told last, and when.
         self._told_errors: dict[str, tuple[tuple, float]] = {}
@@ -379,6 +383,7 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         unit, qid = await self._read_for_rule(session, job.run, hold and hold.qid)
         if hold is not None and hold.qid and qid and hold.qid != qid:
             job.dropped = hold.cmd_id
+            self._on_end(family, hold)
             hold, ended = None, ended_with(ended, hold.cmd_id)
             await self._keep(family, hold, ended)
             if own_id in ended:
@@ -572,6 +577,7 @@ class Pi30RuleExecutor(Pi30StickExecutor):
                 raise _OtherUnit
         except _OtherUnit:
             if hold is not None:  # its values belong to the inverter that left
+                self._on_end(family, hold)
                 await self._keep(family, None, over)
             raise
         rows = hold.rows if hold is not None else told
@@ -610,6 +616,7 @@ class Pi30RuleExecutor(Pi30StickExecutor):
                 failure["settings"] = _settings(family, unit)
             return failure | {"partial": len(open_rows) < len(rows)}
         await self._keep(family, None, over)
+        self._on_end(family, None)
         parts = _done(family, unit)
         if not plan.steps:
             parts["skipped"] = "already_held" if plan.all_back else "superseded"
@@ -634,6 +641,9 @@ async def run_deadline_loop(
     stick that is not here yet at the start is tried a minute later."""
     while not hass.is_stopping:
         await asyncio.gather(*map(check_deadlines_safely, executors))
-        if is_over is not None and await is_over():
-            return
+        try:
+            if is_over is not None and await is_over():
+                return
+        except Exception:  # noqa: BLE001 - the deadlines go on
+            _LOGGER.exception("Whether the stick of an Anern may go could not be told")
         await asyncio.sleep(CHECK_S)

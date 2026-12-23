@@ -1633,6 +1633,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Also for a station that the cloud has closed: it reads nothing, and an event
     # of before may still hold a setting (svitgrid D-3743).
+    await pi30_leaving.end_removal(hass)
     held_only = await pi30_leaving.holds_to_keep(hass, entry, eybond_inverters, edge_inverter_ids)
     pi30_executors: list[Pi30RuleExecutor] = []
     if eybond_inverters or held_only:

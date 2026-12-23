@@ -25,7 +25,7 @@ from custom_components.svitgrid.pi30_holds import pi30_hold_store
 
 from .eybond_bench import run_bench
 from .eybond_pi30_stick import PN, AnernStick
-from .test_anern_rules import CURRENT, HOUR, MODEL, NOW, Clock, current, profile
+from .test_anern_rules import CURRENT, HOUR, MODEL, NOW, Clock, current, current_back, profile
 from .test_init_harvest_wiring import _make_entry, _stub_store_side_effects  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")
@@ -36,6 +36,11 @@ CONFIG = {"protocol": "eybond_at", "collector_pn": PN, "model_id": MODEL}
 def anern(inverter_id="i", **config):
     brand = {"brand": "Anern", "model": "EVO-6200"}
     return {"inverter_id": inverter_id, "harvest_config": CONFIG | config, **brand}
+
+
+def in_i(command):
+    name, payload = command
+    return name, payload | {"inverterId": "i"}
 
 
 def entry_of(*inverters, entry_id="e1", disabled_by=None):
@@ -58,6 +63,23 @@ class RunningClock(Clock):
         return self.now_ms + int(self.bench.now * 1000)
 
 
+class OnePort(EybondAtHub):
+    """There is one port for the sticks, as on a real host."""
+
+    taken_by: EybondAtHub | None = None
+
+    async def start(self):
+        if OnePort.taken_by is not None:
+            raise OSError("address already in use")
+        OnePort.taken_by = self
+        await super().start()
+
+    async def stop(self):
+        await super().stop()
+        if OnePort.taken_by is self:
+            OnePort.taken_by = None
+
+
 class Home:
     """Home Assistant with the part of the setup that Anerns need. `restart`
     and `reload` do what `__init__.py` does."""
@@ -66,6 +88,8 @@ class Home:
         self.bench, self.stick, self.path = bench, stick, path
         self.clock = RunningClock(bench)
         self.told: list[tuple] = []
+        # The notices that are there, by inverter and key.
+        self.notices: set[tuple] = set()
         self.is_stopping = False
         self.config = SimpleNamespace(path=lambda name: str(path / name))
         self.entries: list = []
@@ -91,7 +115,7 @@ class Home:
         return asyncio.ensure_future(coro)
 
     def make_hub(self, config, **_kw):
-        self.bench.hub = EybondAtHub(
+        self.bench.hub = OnePort(
             config,
             late_until_ms=self.bench.late_until_ms,
             ip_provider=lambda: "10.0.0.2",
@@ -101,6 +125,7 @@ class Home:
 
     async def setup(self, entry, *, closed=False):
         self.entries, self.closed = [entry], closed
+        await pi30_leaving.end_removal(self)
         on_board = {i for box in self.boxes.values() for i in box.inverter_ids}
         read = [] if closed else [i for i in entry.data["inverters"] if i["harvest_config"]]
         read = [i for i in read if i["inverter_id"] not in on_board]
@@ -172,6 +197,10 @@ def at_home(tmp_path, scenario, stick=None, *, events=None):
 
         def told(_hass, inverter_id, key, texts):
             home.told.append((inverter_id, key, texts["owners"], texts["events"]))
+            home.notices.add((inverter_id, key))
+
+        def back(_hass, inverter_id, keys):
+            home.notices -= {(inverter_id, key) for key in keys}
 
         async def no_reading(**_kw):
             return None
@@ -181,7 +210,8 @@ def at_home(tmp_path, scenario, stick=None, *, events=None):
             patch.object(eybond_setup, "run_eybond_harvest_loop", no_reading),
             patch.object(pi30_leaving, "wall_clock_ms", home.clock),
             patch.object(stick_issues, "async_value_left", told),
-            patch.object(stick_issues, "async_values_back"),
+            patch.object(stick_issues, "async_values_back", back),
+            patch.object(OnePort, "taken_by", None),
         ):
             (executor,) = await home.setup(entry_of(anern()))
             await home.here()
@@ -348,7 +378,7 @@ def test_an_inverter_that_something_else_reads_gets_no_write(tmp_path, caplog, t
     home = at_home(tmp_path, scenario)
     assert home.stick.setters == ["MCHGC080"]
     assert home.told == [("i", "maxChargeCurrent", "60 A", "80 A")]
-    (line,) = [r.getMessage() for r in caplog.records if "does not give it back" in r.getMessage()]
+    (line,) = [r.getMessage() for r in caplog.records if "could not give it back" in r.getMessage()]
     assert "60 A" in line and "80 A" in line and "Anern EVO-6200" in line
 
 
@@ -390,14 +420,18 @@ def test_a_stick_that_comes_by_itself_after_the_calls_gets_its_value(tmp_path):
         await home.power_cut()
         await home.unload(entry_of())
         await home.setup(entry_of())
-        await asyncio.sleep(LIMIT_S + 300)
+        await asyncio.sleep(LIMIT_S - 60)
+        assert home.told == []
+        await asyncio.sleep(360)
+        assert home.notices == {("i", "maxChargeCurrent")}, "told when the calls stop"
         home.stick.return_from_power_loss()  # it dials the last one it knew
         await home.here()
         await asyncio.sleep(70)
+        assert home.notices == set()
         assert home.stick.setters == ["MCHGC080", "MCHGC060"]
         assert home.state["pi30_deadline_task"].done()
 
-    assert at_home(tmp_path, scenario).told == []
+    assert len(at_home(tmp_path, scenario).told) == 1
 
 
 def test_the_limit_counts_across_restarts(tmp_path):
@@ -411,7 +445,7 @@ def test_the_limit_counts_across_restarts(tmp_path):
             await home.restart(entry_of())
         assert max(home.calls()) <= left + LIMIT_S + 1
         assert home.calls(left + LIMIT_S - 100)
-        assert set(await home.held()) == {"i"} and home.told == []
+        assert set(await home.held()) == {"i"} and len(home.told) == 1
         await asyncio.sleep(HOUR / 1000 + LIMIT_S)
         await home.restart(entry_of())
         assert await home.held() == {} and home.state == {}
@@ -546,6 +580,95 @@ def test_a_removed_integration_tells_what_it_could_not_give_back(tmp_path):
 
     home = at_home(tmp_path, scenario, events=(current(80), profile()))
     assert "MCHGC060" in home.stick.setters
+
+
+@pytest.mark.parametrize("same_stick", [True, False])
+def test_a_new_pairing_right_after_a_deletion_gets_the_port(tmp_path, same_stick):
+    async def scenario(home):
+        await home.power_cut()
+        await home.unload(entry_of(anern()))
+        home.entries = []
+        removal = asyncio.ensure_future(pi30_leaving.after_removal(home, entry_of(anern())))
+        await asyncio.sleep(10)
+        assert OnePort.taken_by is not None
+        began = home.bench.now
+        new = anern("i-2") if same_stick else NEIGHBOUR
+        served = await home.setup(entry_of(new, entry_id="e2"))
+        assert home.bench.now - began < 2
+        await removal
+        assert OnePort.taken_by is home.bench.hub, "the removal leaves the new hub alone"
+        home.stick.return_from_power_loss()
+        await home.here()
+        if same_stick:
+            assert (await served[0].read_snapshot())["protocol"] == "pi30"
+            home.clock.now_ms += HOUR
+        await asyncio.sleep(130)
+        assert home.stick.setters == ["MCHGC080", "MCHGC060"]
+        assert await home.held() == {} and home.notices == set()
+
+    at_home(tmp_path, scenario)
+
+
+def test_a_restore_of_the_cloud_clears_the_notice(tmp_path):
+    async def scenario(home):
+        await home.power_cut()
+        await home.unload(entry_of(anern(), disabled_by="user"))
+        assert home.notices == {("i", "maxChargeCurrent")}
+        home.forget_all()
+        (executor,) = await home.setup(entry_of(anern()))
+        home.stick.return_from_power_loss()
+        await home.here()
+        await executor.dispatch_rule("c", *in_i(current_back("another")))
+        assert home.notices, "it was no news about this hold"
+        ok, answer = await executor.dispatch_rule("c", *in_i(current_back("cmd-0")))
+        assert ok, answer
+        assert home.notices == set()
+
+    at_home(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("by", ["deadline", "rule"])
+def test_a_hold_that_another_inverter_ends_is_told(tmp_path, by):
+    stick = AnernStick()
+    stick.replies["QID"] = "11111111111111"
+
+    async def scenario(home):
+        home.stick.replies["QID"] = "22222222222222"
+        if by == "rule":
+            (executor,) = home.state["pi30_executors"]
+            await executor.dispatch_rule("cmd-9", *in_i(current(90)))
+        else:
+            home.clock.now_ms += HOUR
+            await asyncio.sleep(130)
+        assert home.told == [("i", "maxChargeCurrent", "60 A", "80 A")]
+
+    at_home(tmp_path, scenario, stick)
+
+
+def test_an_error_in_the_letting_go_ends_no_deadline(tmp_path, caplog):
+    async def scenario(home):
+        with patch.object(pi30_leaving, "let_go", AsyncMock(side_effect=RuntimeError("a bug"))):
+            await asyncio.sleep(70)
+            home.clock.now_ms += HOUR
+            await asyncio.sleep(70)
+        assert home.stick.setters == ["MCHGC080", "MCHGC060"]
+
+    at_home(tmp_path, scenario)
+    assert "a bug" in caplog.text
+
+
+def test_a_clock_that_is_set_late_still_calls_for_a_removed_inverter(tmp_path):
+    async def scenario(home):
+        await home.power_cut()
+        with patch.object(pi30_leaving, "wall_clock_ms", lambda: None):
+            await home.unload(entry_of())
+            await home.setup(entry_of())
+            await asyncio.sleep(130)
+        began = home.bench.now
+        await asyncio.sleep(130)
+        assert home.calls(began)
+
+    at_home(tmp_path, scenario)
 
 
 def test_the_holds_of_a_removed_entry_go_to_another_one(tmp_path):
@@ -683,8 +806,63 @@ async def test_a_removed_entry_calls_its_stick_and_raises_a_repair(
     }
     assert issue.is_persistent
     assert "Svitgrid was removed" in caplog.text
-    stick_issues.async_values_back(hass, "i")
+    stick_issues.async_values_back(hass, "i", ["maxChargeCurrent"])
     assert not ir.async_get(hass).issues
+
+
+async def test_a_setup_ends_the_hub_of_a_removal_first(
+    hass, enable_custom_integrations, quiet, order
+):
+    first = real_entry(hass)
+    assert await hass.config_entries.async_setup(first.entry_id)
+    await with_a_hold(hass)
+    order.clear()
+    with patch.object(pi30_leaving, "GIVE_BACK_S", 5):
+        removal = hass.async_create_task(hass.config_entries.async_remove(first.entry_id))
+        for _ in range(200):
+            if "start" in order:
+                break
+            await asyncio.sleep(0.01)
+        second = _make_entry(None)
+        second.add_to_hass(hass)
+        hass.config_entries.async_update_entry(
+            second, data={**second.data, "inverters": [{**anern("i-2"), "entity_map": {}}]}
+        )
+        assert await hass.config_entries.async_setup(second.entry_id)
+        await removal
+    assert order[-3:] == ["start", "stop", "start"]
+    assert set(await pi30_hold_store(hass).open_holds()) == {"i-2"}
+    await hass.config_entries.async_unload(second.entry_id)
+
+
+async def test_an_ignored_notice_does_not_hide_the_next_one(hass):
+    texts = {"inverter": "x", "program": "02", "owners": "60 A", "events": "80 A"}
+    issue_id = "value_left_i_maxChargeCurrent"
+    stick_issues.async_value_left(hass, "i", "maxChargeCurrent", texts)
+    ir.async_ignore_issue(hass, DOMAIN, issue_id, True)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id).dismissed_version
+    stick_issues.async_value_left(hass, "i", "maxChargeCurrent", texts | {"events": "90 A"})
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id).dismissed_version is None
+
+
+async def test_the_search_of_a_pairing_form_waits_for_the_port(hass):
+    from custom_components.svitgrid import config_flow
+
+    calls = []
+    flow = config_flow.SvitgridConfigFlow()
+    flow.hass = hass
+
+    async def note(name, answer=None):
+        calls.append(name)
+        return answer
+
+    with (
+        patch.object(pi30_leaving, "end_removal", lambda _h: note("port")),
+        patch.object(config_flow, "default_local_ip", lambda: "10.0.0.2"),
+        patch.object(config_flow, "discover_collectors", lambda *_a, **_k: note("search", [])),
+    ):
+        await flow._eybond_search()
+    assert calls == ["port", "search"]
 
 
 async def test_a_station_that_the_cloud_closed_starts_the_hub_for_a_hold(
