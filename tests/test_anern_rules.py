@@ -785,6 +785,26 @@ def test_no_event_starts_over_voltages_that_are_out_of_order(tmp_path, cut_off, 
     assert station(tmp_path, scenario).setters == []
 
 
+def test_a_hold_from_the_payload_is_renewed_over_voltages_out_of_order(tmp_path):
+    """It is no new hold: the order of what the inverter holds is not judged."""
+    name, payload = volts(48, 56)
+    payload |= {
+        "cmdId": "cmd-0",
+        "prev": {"backToGridVoltage": 46.0, "backToBatteryVoltage": 54.0},
+        "expectedBackToGridVoltage": 50.0,
+        "expectedBackToBatteryVoltage": 49.0,
+    }
+
+    async def scenario(_bench, stick, start, _clock):
+        stick.fields[8], stick.fields[22] = "50.0", "49.0"
+        ok, answer = await start().dispatch_rule("cmd-1", name, payload)
+        assert ok, answer
+        rows = (await saved(tmp_path, VOLTS))[0].rows
+        assert {key: row.prior for key, row in rows.items()} == payload["prev"]
+
+    assert len(station(tmp_path, scenario).setters) == 2
+
+
 def test_full_is_no_voltage_that_is_out_of_order():
     fields = AnernStick().fields
     fields[8], fields[22] = "46.0", "0.0"

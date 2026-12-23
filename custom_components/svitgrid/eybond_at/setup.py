@@ -18,6 +18,7 @@ endpoint from the device for callers that want to enable it automatically.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import logging
 from dataclasses import dataclass
@@ -507,6 +508,7 @@ async def discover_collectors(
     model_id: str | None = None,
     misfits_out: list[Misfit] | None = None,
     seen: set[str] | None = None,
+    port: contextlib.AbstractAsyncContextManager | None = None,
 ) -> list[DiscoveredCollector] | list[DiscoveredStick]:
     """Find collectors on the LAN for a pairing form.
 
@@ -521,7 +523,8 @@ async def discover_collectors(
     `model_id` decides what fits: a model of `PI30_MODELS` takes sticks whose
     inverter has its battery, any other one takes SMG collectors. When nothing
     does, `misfits_out` receives what was there instead. `seen` is what an
-    earlier search of the same form listed: this one is for another.
+    earlier search of the same form listed: this one is for another. `port` is
+    held while the temporary hub starts.
     """
     waiter = sleep or asyncio.sleep
     exclude, seen = exclude or set(), seen or set()
@@ -572,7 +575,8 @@ async def discover_collectors(
     config = link_config_from(harvest_config or {"protocol": EYBOND_PROTOCOL})
     config.probe_pi30, config.fits = bool(rated), fits
     hub = EybondAtHub(config)
-    await hub.start()
+    async with port or contextlib.nullcontext():
+        await hub.start()
     try:
         return await search(hub)
     finally:

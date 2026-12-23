@@ -412,8 +412,15 @@ Modbus. It shares the hub with the SMG II inverters.
   of the two, and the notice clears itself when the values are back. Then the hold
   ends.
 - **One hub has the port.** After a deletion the hub waits up to 60 seconds for
-  the stick. A new pairing or another setup stops it first (`end_removal`), and
-  takes the hold over when it has the same stick.
+  the stick. A new pairing or another setup stops it first, in 10 seconds at
+  most, and takes the hold over when it has the same stick. Each start of a hub
+  goes through `stick_port`, so two of them never compete. With no hold on record
+  nobody waits.
+- **A repair notice belongs to one hold**, by its command id. It goes away when
+  its value is back, or when a new event takes the hold over. A voltage that has
+  no room to go back keeps its notice. When another inverter answers on the
+  stick, the notice says that it is about the earlier one (`value_left_earlier`),
+  and nothing clears it.
 - **An inverter that an ED board or another source reads now** gets no write
   from Home Assistant. If a value is still owed, it logs an error and raises the
   repair notice `value_left`. It does the same when the integration is removed

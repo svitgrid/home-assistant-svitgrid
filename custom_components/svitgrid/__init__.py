@@ -1633,26 +1633,36 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Also for a station that the cloud has closed: it reads nothing, and an event
     # of before may still hold a setting (svitgrid D-3743).
-    await pi30_leaving.end_removal(hass)
-    held_only = await pi30_leaving.holds_to_keep(hass, entry, eybond_inverters, edge_inverter_ids)
+    eybond_tasks = None
+    async with pi30_leaving.stick_port(hass):
+        held_only = await pi30_leaving.holds_to_keep(
+            hass, entry, eybond_inverters, edge_inverter_ids
+        )
+        if eybond_inverters or held_only:
+            # One hub, N sessions, routed by the serial each collector reports.
+            # Fail-open: a hub that cannot start leaves every other inverter
+            # running rather than aborting setup.
+            try:
+                eybond_hub, eybond_tasks = await start_eybond_hub(
+                    hass=hass,
+                    inverters=eybond_inverters,
+                    store=store,
+                    cadence=cadence,
+                    lifecycle=lifecycle,
+                    # So a platform this add-on cannot decode says so on the
+                    # diagnostics sensor, instead of looking like a healthy
+                    # inverter that never reports.
+                    activity=activity,
+                    held_only=held_only,
+                )
+            except Exception:  # never block setup -- fail-open
+                _LOGGER.exception(
+                    "EyBond hub failed to start for %d inverter(s)",
+                    len(eybond_inverters) + len(held_only),
+                )
     pi30_executors: list[Pi30RuleExecutor] = []
-    if eybond_inverters or held_only:
-        # One hub, N sessions, routed by the serial each collector reports.
-        # Fail-open: a hub that cannot start leaves every other inverter
-        # running rather than aborting setup.
+    if eybond_tasks is not None:
         try:
-            eybond_hub, eybond_tasks = await start_eybond_hub(
-                hass=hass,
-                inverters=eybond_inverters,
-                store=store,
-                cadence=cadence,
-                lifecycle=lifecycle,
-                # So a platform this add-on cannot decode says so on the
-                # diagnostics sensor, instead of looking like a healthy
-                # inverter that never reports.
-                activity=activity,
-                held_only=held_only,
-            )
             readings_tasks.update(eybond_tasks)
             pi30_leaving.note_places(hass, entry, eybond_inverters)
             # SMG II settings screen (Anenji/EASUN over an EyBond collector,
@@ -1740,10 +1750,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     name="svitgrid_pi30_deadlines",
                 )
         except Exception:  # never block setup -- fail-open
-            _LOGGER.exception(
-                "EyBond hub failed to start for %d inverter(s)",
-                len(eybond_inverters) + len(held_only),
-            )
+            _LOGGER.exception("The commands of an EyBond inverter could not be set up")
         if lifecycle is not None and lifecycle.state == DEPROVISIONED:
             await _let_sticks_go()  # the cloud answered while the hub started
 

@@ -439,7 +439,6 @@ class EybondCollectorSteps:
     async def _eybond_search(self) -> None:
         misfits: list[Misfit] = []
         try:
-            await pi30_leaving.end_removal(self.hass)
             self._eybond_found = await discover_collectors(
                 self.hass,
                 running_hub=self._eybond_running_hub(),
@@ -448,6 +447,7 @@ class EybondCollectorSteps:
                 model_id=self._eybond_known_model_id(),
                 misfits_out=misfits,
                 seen=set(self._eybond_seen),
+                port=pi30_leaving.stick_port(self.hass),
             )
         except Exception:  # noqa: BLE001 -- discovery must not abort the flow
             _LOGGER.exception("EyBond discovery failed")

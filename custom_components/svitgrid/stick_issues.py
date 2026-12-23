@@ -65,25 +65,32 @@ def async_clear(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 @callback
-def async_value_left(hass: HomeAssistant, inverter_id: str, key: str, texts: dict) -> None:
-    """The owner had better set this value on the inverter."""
-    issue_id = f"value_left_{inverter_id}_{key}"
-    # An older one that was ignored would keep this one hidden.
-    ir.async_delete_issue(hass, DOMAIN, issue_id)
+def async_value_left(
+    hass: HomeAssistant, inverter_id: str, cmd_id: str, key: str, texts: dict, *, earlier: bool
+) -> None:
+    """The owner had better set this value on the inverter: on the `earlier`
+    one, when another inverter answers in its place. One notice for each hold,
+    so one that was ignored hides no other."""
     ir.async_create_issue(
         hass,
         DOMAIN,
-        issue_id,
+        _value_left_id(inverter_id, cmd_id, key),
         is_fixable=False,
         # Nobody finds it again after a restart.
         is_persistent=True,
         severity=ir.IssueSeverity.ERROR,
-        translation_key="value_left",
+        translation_key="value_left_earlier" if earlier else "value_left",
         translation_placeholders=texts,
     )
 
 
 @callback
-def async_values_back(hass: HomeAssistant, inverter_id: str, keys: Iterable[str]) -> None:
+def async_values_back(
+    hass: HomeAssistant, inverter_id: str, cmd_id: str, keys: Iterable[str]
+) -> None:
     for key in keys:
-        ir.async_delete_issue(hass, DOMAIN, f"value_left_{inverter_id}_{key}")
+        ir.async_delete_issue(hass, DOMAIN, _value_left_id(inverter_id, cmd_id, key))
+
+
+def _value_left_id(inverter_id: str, cmd_id: str, key: str) -> str:
+    return f"value_left_{inverter_id}_{cmd_id}_{key}"

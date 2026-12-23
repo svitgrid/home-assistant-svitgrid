@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -142,7 +142,8 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         holds: Pi30HoldStore,
         now_ms: Callable[[], int | None],
         on_deadline: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
-        on_end: Callable[[Family, Hold | None], None] = lambda _family, _lost: None,
+        on_back: Callable[[str, Iterable[str]], None] = lambda _cmd_id, _keys: None,
+        on_lost: Callable[[Family, Hold], None] = lambda _family, _hold: None,
         **stick,
     ) -> None:
         super().__init__(**stick)
@@ -151,9 +152,10 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         # The wall clock, or None while it is not set.
         self._now_ms = now_ms
         self._on_deadline = on_deadline
-        # A hold has ended: with None the owner's values are back, and otherwise
-        # another inverter answers, and that hold is lost.
-        self._on_end = on_end
+        # The hold of this command id owes nothing more for these keys.
+        self._on_back = on_back
+        # Another inverter answers, so nobody gives the values of this hold back.
+        self._on_lost = on_lost
         self.tries: dict[str, Tries] = {}
         # By family: the hold and the error that was told last, and when.
         self._told_errors: dict[str, tuple[tuple, float]] = {}
@@ -383,7 +385,7 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         unit, qid = await self._read_for_rule(session, job.run, hold and hold.qid)
         if hold is not None and hold.qid and qid and hold.qid != qid:
             job.dropped = hold.cmd_id
-            self._on_end(family, hold)
+            self._on_lost(family, hold)
             hold, ended = None, ended_with(ended, hold.cmd_id)
             await self._keep(family, hold, ended)
             if own_id in ended:
@@ -420,6 +422,8 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         after = Hold(own_id, command.revert_at_ms, rows, qid or (base.qid if base else None))
         over = base.cmd_id if base is not None and base.cmd_id != own_id else None
         await self._settle(family, after, ended_with(ended, over) if over else ended, job.run)
+        if hold is not None and over:  # its values are now for this event to give back
+            self._on_back(over, family.keys)
         skipped = {} if plan.steps else {"skipped": "already_held"}
         return _done(family, unit, prev=prev, **skipped)
 
@@ -577,7 +581,7 @@ class Pi30RuleExecutor(Pi30StickExecutor):
                 raise _OtherUnit
         except _OtherUnit:
             if hold is not None:  # its values belong to the inverter that left
-                self._on_end(family, hold)
+                self._on_lost(family, hold)
                 await self._keep(family, None, over)
             raise
         rows = hold.rows if hold is not None else told
@@ -616,7 +620,8 @@ class Pi30RuleExecutor(Pi30StickExecutor):
                 failure["settings"] = _settings(family, unit)
             return failure | {"partial": len(open_rows) < len(rows)}
         await self._keep(family, None, over)
-        self._on_end(family, None)
+        if over_id := hold.cmd_id if hold is not None else named:
+            self._on_back(over_id, [key for key in family.keys if key not in plan.left])
         parts = _done(family, unit)
         if not plan.steps:
             parts["skipped"] = "already_held" if plan.all_back else "superseded"

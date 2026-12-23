@@ -424,6 +424,10 @@
     "value_left": {
       "title": "Set program {program} on {inverter} yourself",
       "description": "A Svitgrid rule or calendar event changed program {program} on {inverter} to {events}. Your value was {owners}, and Home Assistant could not give it back.\n\nOpen the settings on the inverter's screen and check program {program}. If it still shows {events}, set it to {owners}. Then ignore this notice. If Home Assistant gives your value back later, the notice goes away by itself."
+    },
+    "value_left_earlier": {
+      "title": "Set program {program} on the earlier {inverter} yourself",
+      "description": "A Svitgrid rule or calendar event changed program {program} on {inverter} to {events}. This is the inverter that was here before: another one now answers in its place. Your value was {owners}, and Home Assistant could not give it back.\n\nOpen the settings on the screen of the earlier inverter and check program {program}. If it still shows {events}, set it to {owners}. Then ignore this notice."
     }
   }
 }
