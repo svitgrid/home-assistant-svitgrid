@@ -18,6 +18,7 @@ import pytest
 
 from custom_components.svitgrid import pi30_holds
 from custom_components.svitgrid.command_poller import process_command
+from custom_components.svitgrid.executors import pi30_rule_executor
 from custom_components.svitgrid.executors.edge_box import EdgeBoxExecutor
 from custom_components.svitgrid.executors.pi30_rule_executor import (
     CHECK_S,
@@ -148,20 +149,22 @@ class FakeRules(Pi30RuleExecutor):
         raise AssertionError("the owner's write came over the wrong way")
 
 
-async def from_the_cloud(executor, name, payload=None, *, signed_for="i", signed_name=None):
+async def from_the_cloud(
+    executor, name, payload=None, *, signed_for="i", signed_name=None, cmd_id="c"
+):
     admin, admin_public = generate_keypair()
     ours, _ = generate_keypair()
     payload = payload or {"inverterId": "i"}
     event = {
         "command": signed_name or name,
-        "commandId": "c",
+        "commandId": cmd_id,
         "inverterId": signed_for,
         "payload": payload,
     }
     api = AsyncMock()
     await process_command(
         command={
-            "commandId": "c",
+            "commandId": cmd_id,
             "command": name,
             "payload": payload,
             "signature": sign_payload(event, admin),
@@ -175,7 +178,7 @@ async def from_the_cloud(executor, name, payload=None, *, signed_for="i", signed
         our_signing_key_id="ours",
         executor_version="0.40.0",
         keystore=AsyncMock(),
-        executors_by_inverter={"i": executor},
+        executors_by_inverter={payload["inverterId"]: executor},
         envelope_enforce=False,
     )
     return api.ack_command.call_args.kwargs["body"]
@@ -489,6 +492,9 @@ async def test_a_damaged_record_is_named_in_the_log(tmp_path, caplog):
     assert await store.state(INVERTER, CURRENT) == (None, ())
     assert (await store.state("other", CURRENT))[0] == hold
     assert "is damaged" in caplog.text and broken in caplog.text
+    await store.save(INVERTER, CURRENT, hold, ())
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT * FROM damaged").fetchall() == [(INVERTER, CURRENT, broken)]
 
 
 async def test_a_reload_keeps_the_store(hass):
@@ -701,7 +707,60 @@ def test_each_family_answers_in_its_own_form():
     assert answer_of("set_pi30_thresholds", error) == {"error": "pi30_order", "partial": True}
 
 
-# ── voltages that are out of order ─────────────────────────────────────────
+# ── from the cloud queue to the stick ──────────────────────────────────────
+
+
+def grid_current(amps):
+    keys = {"inverterId": INVERTER, "setting": "maxAcChargeCurrent", "currentA": amps}
+    return "set_grid_charge_current", keys | {"revertAtMs": NOW + HOUR}
+
+
+@pytest.mark.parametrize("binary", [True, False])
+@pytest.mark.parametrize(
+    ("event", "back", "wire"),
+    [
+        (
+            profile(),
+            ("restore_priority_profile", {"prev": {"outputPriority": 1, "chargerPriority": 1}}),
+            ["POP02", "PCP02", "POP01", "PCP01"],
+        ),
+        (
+            volts(48, 56),
+            (
+                "restore_pi30_thresholds",
+                {"backToGridVoltage": 46, "backToBatteryVoltage": 54},
+            ),
+            ["PBCV48.0", "PBDV56.0", "PBDV54.0", "PBCV46.0"],
+        ),
+        (current(80), current_back("c-set"), ["MCHGC080", "MCHGC060"]),
+        (
+            grid_current(50),
+            (
+                "restore_grid_charge_current",
+                {"setting": "maxAcChargeCurrent", "currentA": 30, "expectedCurrentA": 50},
+            ),
+            ["MUCHGC050", "MUCHGC030"],
+        ),
+    ],
+    ids=["profile", "voltages", "battery current", "grid current"],
+)
+def test_a_signed_rule_goes_from_the_queue_to_the_stick(tmp_path, event, back, wire, binary):
+    async def scenario(_bench, stick, start, _clock):
+        executor = start()
+        before = [f.lstrip("0") for f in stick.fields]
+        for cmd_id, (name, payload) in (("c-set", event), ("c-back", back)):
+            payload = {"inverterId": INVERTER, "cmdId": "c-set"} | payload
+            if name == event[0]:
+                del payload["cmdId"]
+            ack = await from_the_cloud(executor, name, payload, signed_for=INVERTER, cmd_id=cmd_id)
+            assert ack["success"] is True and not ack.get("rejected"), ack
+            assert "error" not in ack["result"]
+        assert [f.lstrip("0") for f in stick.fields] == before
+
+    assert station(tmp_path, scenario, AnernStick(binary=binary)).setters == wire
+
+
+# ── the file and the reload ────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -732,3 +791,103 @@ def test_full_is_no_voltage_that_is_out_of_order():
     unit = UnitView.of(" ".join(fields), None, None)
     command = read_set(FAMILY_BY_NAME[VOLTS], volts(47, 56)[1], NOW, read_told=False)
     assert plan_set(MODEL, command, None, unit).code == "pi30_not_offered"
+
+
+async def test_a_reload_in_the_middle_of_a_save_leaves_disk_and_memory_alike(tmp_path):
+    path = tmp_path / "holds.db"
+    store = Pi30HoldStore(str(path))
+    await store.state(INVERTER, CURRENT)
+    hold = Hold("cmd-1", NOW, {"maxChargeCurrent": Row(60, (80,))})
+    began, real = asyncio.Event(), store._run
+
+    async def slow(work):
+        began.set()
+        await asyncio.sleep(0.05)
+        return await real(work)
+
+    store._run = slow
+    task = asyncio.ensure_future(store.save(INVERTER, CURRENT, hold, ()))
+    await began.wait()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert (await store.state(INVERTER, CURRENT))[0] == hold
+    assert (await Pi30HoldStore(str(path)).state(INVERTER, CURRENT))[0] == hold
+
+
+def test_a_choice_that_waits_for_the_file_survives_a_reload(tmp_path):
+    async def scenario(_bench, stick, start, clock):
+        await start().dispatch_rule("cmd-1", *current(80))
+        disk = BrokenDisk(tmp_path / "holds.db")
+        disk.fails = lambda _work: True
+        assert (await start(holds=disk).write("maxChargeCurrent", 80))["ok"]
+        disk.fails = lambda _work: False
+        disk._retry_at = 0
+        clock.now_ms += HOUR
+        parts = await start(holds=disk).check_deadline(CURRENT)
+        assert parts["skipped"] == "already_held", "80 A is the owner's now"
+
+    assert station(tmp_path, scenario).setters == ["MCHGC080"]
+
+
+def test_a_look_at_the_deadlines_changes_nothing_while_a_command_runs(tmp_path):
+    async def scenario(_bench, stick, start, clock):
+        await start().dispatch_rule("cmd-1", *current(80))
+        executor = start()
+        await executor.read_snapshot()
+        unit = UnitView.of(" ".join(stick.fields), None, None)
+        waiting = executor._holds.unread_choices.setdefault(INVERTER, {})
+        waiting["maxChargeCurrent"] = (70.0, unit, None)
+        await executor._lock.acquire()
+        clock.now_ms += HOUR
+        look = asyncio.ensure_future(executor.check_deadline(CURRENT))
+        await asyncio.sleep(1)
+        assert "maxChargeCurrent" in waiting, "the command that runs has the record"
+        look.cancel()
+
+    station(tmp_path, scenario)
+
+
+def test_the_error_of_each_hold_is_told_and_again_after_a_day(tmp_path, caplog, monkeypatch):
+    assert pi30_rule_executor.TELL_AGAIN_S == 86400
+    monkeypatch.setattr(pi30_rule_executor, "TELL_AGAIN_S", 300.0)
+    told = []
+
+    async def on_deadline(_command, parts):
+        told.append(parts.get("error"))
+
+    async def scenario(bench, stick, start, clock):
+        executor = start(on_deadline=on_deadline)
+        store = executor._holds
+        stick.powerless = True
+        stick.connection.hang_up()
+        await asyncio.sleep(1)
+        clock.now_ms += HOUR
+        for cmd_id in ("cmd-1", "cmd-2"):
+            hold = Hold(cmd_id, NOW, {"maxChargeCurrent": Row(60, (80,))})
+            await store.save(INVERTER, CURRENT, hold, ())
+            for _ in range(3):
+                await executor.check_deadlines()
+        assert told == ["pi30_stick_offline"] * 2
+        await asyncio.sleep(300)
+        await executor.check_deadlines()
+        assert len(told) == 3
+
+    station(tmp_path, scenario)
+    assert caplog.text.count("still not given back") == 1
+
+
+def test_a_fault_in_one_family_leaves_the_others_their_deadline(tmp_path):
+    async def scenario(_bench, stick, start, clock):
+        await start().dispatch_rule("cmd-1", *current(80))
+        executor, real = start(), Pi30RuleExecutor.check_deadline
+        clock.now_ms += HOUR
+
+        async def check(name):
+            if name != CURRENT:
+                raise RuntimeError("a bug")
+            return await real(executor, name)
+
+        executor.check_deadline = check
+        await executor.check_deadlines()
+
+    assert station(tmp_path, scenario).setters == ["MCHGC080", "MCHGC060"]

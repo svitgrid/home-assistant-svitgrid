@@ -267,7 +267,7 @@ class Pi30StickExecutor(BaseExecutor):
             return _result(False, key, error="bus_busy")
         try:
             result = await self._write(key, value, run, waits_end)
-            await self._written(key, result)
+            await self._after_owner_write(key, result)
         except _Stop as stop:
             result = _result(False, key, error=str(stop))
         finally:
@@ -292,7 +292,7 @@ class Pi30StickExecutor(BaseExecutor):
             self._writes_waiting -= 1
         return True
 
-    async def _written(self, key, result: dict[str, Any]) -> None:
+    async def _after_owner_write(self, key, result: dict[str, Any]) -> None:
         """A write by the owner ended with `result`. Nobody else writes yet."""
 
     async def _write(self, key, value, run: _Run, waits_end: float) -> dict[str, Any]:

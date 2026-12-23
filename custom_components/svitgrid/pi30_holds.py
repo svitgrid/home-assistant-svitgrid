@@ -31,7 +31,7 @@ from collections.abc import Callable
 from contextlib import closing
 
 from .const import DOMAIN, READINGS_DB_SUBDIR
-from .eybond_at.pi30_rules import Hold
+from .eybond_at.pi30_rules import Hold, ended_with
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,6 +66,11 @@ def _connect(path: str) -> sqlite3.Connection:
             "CREATE TABLE IF NOT EXISTS holds (inverter_id TEXT, family TEXT, "
             "record TEXT, ended TEXT, PRIMARY KEY (inverter_id, family))"
         )
+        conn.execute("CREATE TABLE IF NOT EXISTS places (inverter_id TEXT PRIMARY KEY, place TEXT)")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS damaged (inverter_id TEXT, family TEXT, record TEXT, "
+            "PRIMARY KEY (inverter_id, family, record))"
+        )
     except sqlite3.Error:
         conn.close()
         raise
@@ -84,6 +89,12 @@ class Pi30HoldStore:
         self._unsaved = False
         self._failing = False
         self._retry_at = 0.0
+        # By inverter: the stick and the listener that reach it, for a hold that
+        # outlives the inverter's setup. Saved beside a record.
+        self._places: dict[str, dict] = {}
+        # By inverter and key: what the owner wrote while the file could not be
+        # read. Here, so that a reload keeps it.
+        self.unread_choices: dict[str, dict[str, tuple]] = {}
 
     async def state(self, inverter_id: str, family: str) -> _State:
         """The record and the ended ids. Raises `HoldsUnavailable`."""
@@ -96,6 +107,10 @@ class Pi30HoldStore:
     ) -> None:
         """For a record that must be on the disk before the next step. Raises
         `HoldsUnavailable`, and nothing has changed then."""
+        # Not cut in half by a reload: the disk and the memory would differ.
+        await asyncio.shield(self._save(inverter_id, family, hold, ended))
+
+    async def _save(self, inverter_id, family, hold, ended) -> None:
         async with self._lock:
             memory = await self._loaded()
             await self._write(memory | {(inverter_id, family): (hold, ended)})
@@ -106,6 +121,9 @@ class Pi30HoldStore:
     ) -> None:
         """For what has already happened on the inverter. After `state` gave
         a record, this never fails."""
+        await asyncio.shield(self._keep(inverter_id, family, hold, ended))
+
+    async def _keep(self, inverter_id, family, hold, ended) -> None:
         async with self._lock:
             memory = await self._loaded()
             memory[inverter_id, family] = (hold, ended)
@@ -119,16 +137,64 @@ class Pi30HoldStore:
                 with contextlib.suppress(HoldsUnavailable):
                     await self._write(self._memory)
 
+    # ── the inverters ─────────────────────────────────────────────────────
+    def set_place(self, inverter_id: str, place: dict) -> None:
+        if self._places.get(inverter_id) != place:
+            self._places[inverter_id] = place
+            self._unsaved = self._unsaved or inverter_id in self._held(self._memory or {})
+
+    def place(self, inverter_id: str) -> dict | None:
+        return self._places.get(inverter_id)
+
+    async def open_holds(self) -> dict[str, dict[str, Hold]]:
+        """Each record, by inverter and family. Raises `HoldsUnavailable`. Makes
+        no file: most stations have no Anern."""
+        async with self._lock:
+            if self._memory is None and not await self._in_executor(
+                lambda: os.path.exists(self._path)
+            ):
+                return {}
+            return self._held(await self._loaded())
+
+    @staticmethod
+    def _held(memory: dict[_Key, _State]) -> dict[str, dict[str, Hold]]:
+        out: dict[str, dict[str, Hold]] = {}
+        for (inverter_id, family), (hold, _ended) in memory.items():
+            if hold is not None:
+                out.setdefault(inverter_id, {})[family] = hold
+        return out
+
+    async def drop(self, inverter_id: str) -> None:
+        """Nobody here gives these values back any more."""
+        for family, hold in (await self.open_holds()).get(inverter_id, {}).items():
+            _hold, ended = await self.state(inverter_id, family)
+            await self.keep(inverter_id, family, None, ended_with(ended, hold.cmd_id))
+
+    async def move(self, inverter_id: str, to: str) -> dict[str, Hold]:
+        """The same inverter was set up again, under the id `to`. Returns the
+        records for which `to` has one already: those are dropped."""
+        held, left = await self.open_holds(), {}
+        for family, hold in held.get(inverter_id, {}).items():
+            if family in held.get(to, {}):
+                left[family] = hold
+                continue
+            _hold, ended = await self.state(to, family)
+            await self.keep(to, family, hold, ended)
+        await self.drop(inverter_id)
+        return left
+
     # ── the file ──────────────────────────────────────────────────────────
     async def _loaded(self) -> dict[_Key, _State]:
         if self._memory is None:
             if self._failing and time.monotonic() < self._retry_at:
                 raise HoldsUnavailable(self._path)
-            self._memory = await self._run(self._read_all)
+            self._memory, places = await self._run(self._read_all)
+            self._places = places | self._places
         return self._memory
 
     async def _write(self, memory: dict[_Key, _State]) -> None:
         """All that changed, in one commit."""
+        places = dict(self._places)
 
         def work(conn: sqlite3.Connection) -> None:
             conn.executemany(
@@ -137,6 +203,10 @@ class Pi30HoldStore:
                     (*key, json.dumps(hold and hold.to_json()), json.dumps(ended))
                     for key, (hold, ended) in memory.items()
                 ],
+            )
+            conn.executemany(
+                "INSERT OR REPLACE INTO places VALUES (?, ?)",
+                [(i, json.dumps(places[i])) for i in self._held(memory) if i in places],
             )
 
         await self._run(work)
@@ -153,10 +223,7 @@ class Pi30HoldStore:
                         raise
 
         try:
-            if self._hass is not None:
-                result = await self._hass.async_add_executor_job(job)
-            else:
-                result = await asyncio.get_running_loop().run_in_executor(None, job)
+            result = await self._in_executor(job)
         except (sqlite3.Error, OSError) as err:
             if not self._failing:
                 _LOGGER.error(
@@ -170,6 +237,11 @@ class Pi30HoldStore:
             _LOGGER.info("%s can be used again", self._path)
         self._failing = False
         return result
+
+    async def _in_executor(self, job: Callable[[], object]):
+        if self._hass is not None:
+            return await self._hass.async_add_executor_job(job)
+        return await asyncio.get_running_loop().run_in_executor(None, job)
 
     def _moved_aside(self, err: Exception) -> bool:
         """Whether `err` was damage, and the file is out of the way."""
@@ -192,7 +264,7 @@ class Pi30HoldStore:
         return True
 
     @staticmethod
-    def _read_all(conn: sqlite3.Connection) -> dict[_Key, _State]:
+    def _read_all(conn: sqlite3.Connection) -> tuple[dict[_Key, _State], dict[str, dict]]:
         out: dict[_Key, _State] = {}
         for inverter_id, family, record, ended in conn.execute("SELECT * FROM holds"):
             try:
@@ -207,4 +279,13 @@ class Pi30HoldStore:
                     err,
                     record,
                 )
-        return out
+                with contextlib.suppress(sqlite3.Error):  # the next record replaces it
+                    conn.execute(
+                        "INSERT OR IGNORE INTO damaged VALUES (?, ?, ?)",
+                        (inverter_id, family, record),
+                    )
+        places = {}
+        for inverter_id, text in conn.execute("SELECT * FROM places"):
+            with contextlib.suppress(ValueError):
+                places[inverter_id] = json.loads(text)
+        return out, places

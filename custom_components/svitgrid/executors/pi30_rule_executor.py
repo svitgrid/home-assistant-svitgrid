@@ -67,6 +67,8 @@ _LOGGER = logging.getLogger(__name__)
 RULE_S = 180.0
 # How often the deadlines are looked at.
 CHECK_S = 60.0
+# How often an error that stays is told again.
+TELL_AGAIN_S = 86400.0
 # Before this the clock of Home Assistant was never set (2025-01-01).
 _CLOCK_SET_MS = 1735689600_000
 
@@ -143,15 +145,14 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         **stick,
     ) -> None:
         super().__init__(**stick)
-        self._inverter_id = inverter_id
+        self.inverter_id = inverter_id
         self._holds = holds
         # The wall clock, or None while it is not set.
         self._now_ms = now_ms
         self._on_deadline = on_deadline
         self.tries: dict[str, Tries] = {}
-        self._told_errors: dict[str, str | None] = {}
-        # What the owner wrote while the record could not be read.
-        self._owner_wrote: dict[str, tuple[float, UnitView]] = {}
+        # By family: the hold and the error that was told last, and when.
+        self._told_errors: dict[str, tuple[tuple, float]] = {}
 
     # ── the commands ──────────────────────────────────────────────────────
     async def dispatch_rule(
@@ -174,24 +175,58 @@ class Pi30RuleExecutor(Pi30StickExecutor):
     async def check_deadlines(self) -> None:
         """Give back what is due. Runs every minute, and once at the start."""
         for family in FAMILIES:
-            parts = await self.check_deadline(family.name)
-            if parts is None:
+            try:
+                hold, _ended = await self._holds.state(self.inverter_id, family.name)
+                parts = await self.check_deadline(family.name)
+                if parts is not None:
+                    await self._tell(family, hold.cmd_id if hold else None, parts)
+            except HoldsUnavailable:
                 continue
-            # A stick that stays away fails every minute, and is told once.
-            error = parts.get("error")
-            if error is not None and error == self._told_errors.get(family.name):
-                continue
-            self._told_errors[family.name] = error
-            self._log(f"the deadline of {family.name}", parts)
-            if self._on_deadline is not None:
-                await self._on_deadline(family.restore_command, parts)
+            except Exception:  # noqa: BLE001 - the other families have deadlines too
+                _LOGGER.exception("The deadline of %s could not be checked", family.name)
         await self._holds.flush()
+
+    async def _tell(self, family: Family, cmd_id: str | None, parts: dict[str, Any]) -> None:
+        # A stick that stays away fails every minute, and is told once a day.
+        what = (cmd_id, parts.get("error"))
+        if not parts["ok"]:
+            told, at = self._told_errors.get(family.name, (None, 0.0))
+            if told == what and _now() - at < TELL_AGAIN_S:
+                return
+            if told == what:
+                _LOGGER.error(
+                    "The owner's %s on stick %s is still not given back: %s",
+                    family.name,
+                    self.pn,
+                    what[1],
+                )
+        self._told_errors[family.name] = (what, _now())
+        self._log(f"the deadline of {family.name}", parts)
+        if self._on_deadline is not None:
+            await self._on_deadline(family.restore_command, parts)
+
+    async def give_back(self) -> None:
+        """Every value of the owner now, before this inverter leaves the setup.
+        What does not work stays on record, and is due."""
+        for family in FAMILIES:
+            try:
+                hold, _ended = await self._holds.state(self.inverter_id, family.name)
+                if hold is None:
+                    continue
+                parts = await self._in_turn(lambda f=family: self._deadline(f, at_once=True))
+                if parts is not None:
+                    await self._tell(family, hold.cmd_id, parts)
+            except HoldsUnavailable:
+                continue
+            except Exception:  # noqa: BLE001 - as above
+                _LOGGER.exception("The owner's %s could not be given back", family.name)
 
     async def check_deadline(self, family_name: str) -> dict[str, Any] | None:
         """The result of a try, or None when there was nothing to do."""
         family = FAMILY_BY_NAME[family_name]
         try:
-            hold, _ended = await self._state(family)
+            # Only a look: a command may be at work on this record.
+            hold, _ended = await self._holds.state(self.inverter_id, family.name)
         except HoldsUnavailable:
             return None
         if hold is None or not self._is_due(hold):
@@ -211,6 +246,10 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         finally:
             self._lock.release()
 
+    @property
+    def pn(self) -> str:
+        return self._pn
+
     def _log(self, what: str, parts: dict[str, Any]) -> None:
         _LOGGER.info(
             "%s on stick %s: %s",
@@ -221,17 +260,16 @@ class Pi30RuleExecutor(Pi30StickExecutor):
 
     # ── the record ────────────────────────────────────────────────────────
     async def _state(self, family: Family) -> tuple[Hold | None, tuple[str, ...]]:
-        hold, ended = await self._holds.state(self._inverter_id, family.name)
+        hold, ended = await self._holds.state(self.inverter_id, family.name)
         for key in family.keys:
-            if key in self._owner_wrote:
-                value, unit = self._owner_wrote.pop(key)
-                hold = await self._take_owner_write(family, hold, ended, key, value, unit)
+            if choice := self._holds.unread_choices.get(self.inverter_id, {}).pop(key, None):
+                hold = await self._take_owner_write(family, hold, ended, key, *choice)
         return hold, ended
 
     async def _keep(self, family: Family, hold: Hold | None, ended: tuple[str, ...]) -> None:
-        await self._holds.keep(self._inverter_id, family.name, hold, ended)
+        await self._holds.keep(self.inverter_id, family.name, hold, ended)
 
-    async def _written(self, key, result: dict[str, Any]) -> None:
+    async def _after_owner_write(self, key, result: dict[str, Any]) -> None:
         """The owner's own write, `already_held` included, moves the saved value."""
         family = family_of_key(key)
         if family is None or not result["ok"] or self._last_read is None:
@@ -239,18 +277,19 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         try:
             hold, ended = await self._state(family)
         except HoldsUnavailable:
-            self._owner_wrote[key] = (result["held"], self._last_read)
+            choices = self._holds.unread_choices.setdefault(self.inverter_id, {})
+            choices[key] = (result["held"], self._last_read, self._qid)
             return
         after = await self._take_owner_write(
-            family, hold, ended, key, result["held"], self._last_read
+            family, hold, ended, key, result["held"], self._last_read, self._qid
         )
         if after is not hold:
             result["windowCmdId"] = after.cmd_id
 
-    async def _take_owner_write(self, family, hold, ended, key, value, unit) -> Hold | None:
+    async def _take_owner_write(self, family, hold, ended, key, value, unit, qid) -> Hold | None:
         if hold is None or key not in hold.rows:
             return hold
-        if hold.qid and self._qid and hold.qid != self._qid:
+        if hold.qid and qid and hold.qid != qid:
             return hold  # the record is of the inverter that was here before
         hold = after_owner_write(hold, key, value, unit)
         await self._keep(family, hold, ended)
@@ -385,7 +424,7 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         if run.sent:
             await self._keep(family, hold, ended)
         else:
-            await self._holds.save(self._inverter_id, family.name, hold, ended)
+            await self._holds.save(self.inverter_id, family.name, hold, ended)
 
     def _again(self, command: SetCommand, hold: Hold, unit: UnitView) -> dict[str, Any]:
         """The same command id: an earlier answer got lost. An id runs once."""
@@ -428,7 +467,7 @@ class Pi30RuleExecutor(Pi30StickExecutor):
 
     async def _save(self, family, record: Hold, ended, run: _Run) -> None:
         try:
-            await self._holds.save(self._inverter_id, family.name, record, ended)
+            await self._holds.save(self.inverter_id, family.name, record, ended)
         except HoldsUnavailable as err:
             if not run.sent:
                 raise
@@ -497,17 +536,17 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         now_ms = self._now_ms()
         return hold.reached or now_ms is None or now_ms >= hold.revert_at_ms
 
-    async def _deadline(self, family: Family) -> dict[str, Any] | None:
+    async def _deadline(self, family: Family, *, at_once: bool = False) -> dict[str, Any] | None:
         hold, ended = await self._state(family)
-        if hold is None or not self._is_due(hold):
+        if hold is None or not (at_once or self._is_due(hold)):
             return None
-        if self._now_ms() is not None and not hold.reached:
+        if (at_once or self._now_ms() is not None) and not hold.reached:
             hold = replace(hold, reached=True)
             await self._keep(family, hold, ended)
         tries = self.tries.get(family.name)
         if tries is not None and tries.cmd_id != hold.cmd_id:
             tries = None
-        if tries is not None and tries.too_soon(_now()):
+        if tries is not None and tries.too_soon(_now()) and not at_once:
             return None
         run = _Run(ends_at=_now() + RULE_S)
         try:
@@ -586,8 +625,15 @@ async def check_deadlines_safely(executor: Pi30RuleExecutor) -> None:
         _LOGGER.exception("The deadlines of an Anern could not be checked")
 
 
-async def run_deadline_loop(hass, executors: list[Pi30RuleExecutor]) -> None:
-    """Gives back what a rule left on an Anern, with or without the cloud."""
+async def run_deadline_loop(
+    hass,
+    executors: list[Pi30RuleExecutor],
+    is_over: Callable[[], Awaitable[bool]] | None = None,
+) -> None:
+    """Gives back what a rule left on an Anern, with or without the cloud. A
+    stick that is not here yet at the start is tried a minute later."""
     while not hass.is_stopping:
-        await asyncio.sleep(CHECK_S)
         await asyncio.gather(*map(check_deadlines_safely, executors))
+        if is_over is not None and await is_over():
+            return
+        await asyncio.sleep(CHECK_S)
