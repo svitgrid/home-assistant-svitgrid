@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Copy the monorepo's PI30 fixtures into this repo's test fixtures (svitgrid
+# D-3743). Run after one of them changes there: the phone and the ED board are
+# held to the same files.
+set -euo pipefail
+INVERTER_PROTOCOL_DIR="${1:-$HOME/git/svitgrid/packages/inverter_protocol}"
+FIXTURES_DIR="$(cd "$(dirname "$0")/.." && pwd)/tests/fixtures"
+mkdir -p "$FIXTURES_DIR"
+
+for SRC_REL in \
+  fixtures/eybond_binary_pi30_captures.json \
+  test/protocol/pi30/fixtures/pi30-framing-vectors.json; do
+  SRC="$INVERTER_PROTOCOL_DIR/$SRC_REL"
+  DEST="$FIXTURES_DIR/$(basename "$SRC_REL")"
+  [ -f "$SRC" ] || { echo "source not found: $SRC" >&2; exit 1; }
+  cp "$SRC" "$DEST"
+  echo "vendored $SRC -> $DEST"
+done
