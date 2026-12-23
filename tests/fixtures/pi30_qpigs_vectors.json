@@ -1,0 +1,391 @@
+{
+ "note": "Shared by packages/inverter_protocol/test/protocol/pi30/pi30_qpigs_test.dart and devices/edge-connector-v2/test/test_pi30_qpigs.c. 'expected' is the exact reading JSON the board posts (build_batch_json in cloud_uploader_batch.c) minus inverterId and timestamp: the key set must match, numbers within 0.001. 'absent' lists keys that must not be posted (gridPower is never measured on PI30). expected null = the decoder refuses the frame. No public ECO-6200 QPIGS frame exists in the Task 1 fixtures (only QMOD and QPI), so every QPIGS entry is the measured EM-554A frame or synthetic. Known difference, the C decoder is frozen in D-3743 task 2: C reads numbers with strtof, which also accepts nan, inf, hex and exponents; Dart accepts plain decimals only, so a frame with such a token decodes in C and gives null in Dart. No vector covers it. A change to only this file does not make firmware-s3 affected in nx, so the nightly full run catches drift between the two decoders.",
+ "qpigs": [
+  {
+   "name": "em554a_off_grid_measured",
+   "source": "measured: Edecoa EM-554A read over RS-485 (evcc discussion #10479), the frame tools/rs485-mock/pi30_serial_mock.py serves as EM554A_QPIGS; off grid, on battery, 20 W load, 285 W PV",
+   "payload": "00.0 00.0 229.9 49.9 0068 0020 001 406 50.10 004 079 0037 0004 120.9 00.00 00000 00010110 00 00 00285 010",
+   "qmod": "B",
+   "expected": {
+    "pvPower": 285.0,
+    "pvPower1": 0.0,
+    "pvPower2": 0.0,
+    "batteryPower": 200.4,
+    "batteryVoltage": 50.1,
+    "loadPower": 20.0,
+    "gridFrequency": 0.0,
+    "pvChargePower": 285.0,
+    "batterySoc": 79.0,
+    "pvVoltage1": 120.9,
+    "pvCurrent1": 4.0,
+    "inverterTemperature": 37.0,
+    "batteryCurrent": 4.0,
+    "gridVoltage": 0.0,
+    "pi30AcCharging": false,
+    "pi30FloatCharging": false,
+    "pi30Mode": "B"
+   },
+   "absent": [
+    "gridPower"
+   ]
+  },
+  {
+   "name": "em554a_without_qmod",
+   "source": "measured: Edecoa EM-554A read over RS-485 (evcc discussion #10479), the frame tools/rs485-mock/pi30_serial_mock.py serves as EM554A_QPIGS; off grid, on battery, 20 W load, 285 W PV; QMOD not read",
+   "payload": "00.0 00.0 229.9 49.9 0068 0020 001 406 50.10 004 079 0037 0004 120.9 00.00 00000 00010110 00 00 00285 010",
+   "qmod": null,
+   "expected": {
+    "pvPower": 285.0,
+    "pvPower1": 0.0,
+    "pvPower2": 0.0,
+    "batteryPower": 200.4,
+    "batteryVoltage": 50.1,
+    "loadPower": 20.0,
+    "gridFrequency": 0.0,
+    "pvChargePower": 285.0,
+    "batterySoc": 79.0,
+    "pvVoltage1": 120.9,
+    "pvCurrent1": 4.0,
+    "inverterTemperature": 37.0,
+    "batteryCurrent": 4.0,
+    "pi30AcCharging": false,
+    "pi30FloatCharging": false
+   },
+   "absent": [
+    "gridPower",
+    "gridVoltage",
+    "pi30Mode"
+   ]
+  },
+  {
+   "name": "synthetic_discharge",
+   "source": "synthetic: on grid, night, 25 A discharge into a 1.2 kW load, built from the PI30 field order; checks the battery sign",
+   "payload": "230.1 50.0 230.0 50.0 1300 1200 021 380 51.20 000 064 0041 0000 000.0 00.00 00025 00010000 00 00 00000 000",
+   "qmod": "L",
+   "expected": {
+    "pvPower": 0.0,
+    "pvPower1": 0.0,
+    "pvPower2": 0.0,
+    "batteryPower": -1280.0,
+    "batteryVoltage": 51.2,
+    "loadPower": 1200.0,
+    "gridFrequency": 50.0,
+    "pvChargePower": 0.0,
+    "batterySoc": 64.0,
+    "inverterTemperature": 41.0,
+    "batteryCurrent": -25.0,
+    "gridVoltage": 230.1,
+    "pi30AcCharging": false,
+    "pi30FloatCharging": false,
+    "pi30Mode": "L"
+   },
+   "absent": [
+    "gridPower",
+    "pvCurrent1",
+    "pvVoltage1"
+   ]
+  },
+  {
+   "name": "synthetic_charge_and_discharge_net",
+   "source": "synthetic: charge 10 A and discharge 4 A together, not expected from a healthy unit; the net keeps batteryPower equal to V x I",
+   "payload": "230.0 50.0 230.0 50.0 0100 0100 002 380 52.00 010 080 0040 0000 000.0 00.00 00004 00010000 00 00 00000 000",
+   "qmod": "L",
+   "expected": {
+    "pvPower": 0.0,
+    "pvPower1": 0.0,
+    "pvPower2": 0.0,
+    "batteryPower": 312.0,
+    "batteryVoltage": 52.0,
+    "loadPower": 100.0,
+    "gridFrequency": 50.0,
+    "pvChargePower": 0.0,
+    "batterySoc": 80.0,
+    "inverterTemperature": 40.0,
+    "batteryCurrent": 6.0,
+    "gridVoltage": 230.0,
+    "pi30AcCharging": false,
+    "pi30FloatCharging": false,
+    "pi30Mode": "L"
+   },
+   "absent": [
+    "gridPower",
+    "pvCurrent1",
+    "pvVoltage1"
+   ]
+  },
+  {
+   "name": "synthetic_zero_soc",
+   "source": "synthetic: a pack at 0 % SOC is not a reading, batterySoc stays unset",
+   "payload": "230.0 50.0 230.0 50.0 0100 0100 002 380 44.00 000 000 0040 0000 000.0 00.00 00004 00010000 00 00 00000 000",
+   "qmod": "L",
+   "expected": {
+    "pvPower": 0.0,
+    "pvPower1": 0.0,
+    "pvPower2": 0.0,
+    "batteryPower": -176.0,
+    "batteryVoltage": 44.0,
+    "loadPower": 100.0,
+    "gridFrequency": 50.0,
+    "pvChargePower": 0.0,
+    "inverterTemperature": 40.0,
+    "batteryCurrent": -4.0,
+    "gridVoltage": 230.0,
+    "pi30AcCharging": false,
+    "pi30FloatCharging": false,
+    "pi30Mode": "L"
+   },
+   "absent": [
+    "batterySoc",
+    "gridPower",
+    "pvCurrent1",
+    "pvVoltage1"
+   ]
+  },
+  {
+   "name": "synthetic_ac_charging_b0",
+   "source": "synthetic: line mode, AC charger on (status b0, the last character), PV charging too",
+   "payload": "230.0 50.0 230.0 50.0 1240 1200 020 400 53.00 030 080 0040 0003 150.0 00.00 00000 00010111 00 00 00400 010",
+   "qmod": "L",
+   "expected": {
+    "pvPower": 400.0,
+    "pvPower1": 0.0,
+    "pvPower2": 0.0,
+    "batteryPower": 1590.0,
+    "batteryVoltage": 53.0,
+    "loadPower": 1200.0,
+    "gridFrequency": 50.0,
+    "pvChargePower": 400.0,
+    "batterySoc": 80.0,
+    "pvVoltage1": 150.0,
+    "pvCurrent1": 3.0,
+    "inverterTemperature": 40.0,
+    "batteryCurrent": 30.0,
+    "gridVoltage": 230.0,
+    "pi30AcCharging": true,
+    "pi30FloatCharging": false,
+    "pi30Mode": "L"
+   },
+   "absent": [
+    "gridPower"
+   ]
+  },
+  {
+   "name": "synthetic_only_b7_set",
+   "source": "synthetic: status b7 set and b0 clear; reading the bits in the wrong order would report AC charging",
+   "payload": "230.0 50.0 230.0 50.0 1240 1200 020 400 53.00 030 080 0040 0003 150.0 00.00 00000 10010110 00 00 00400 010",
+   "qmod": "L",
+   "expected": {
+    "pvPower": 400.0,
+    "pvPower1": 0.0,
+    "pvPower2": 0.0,
+    "batteryPower": 1590.0,
+    "batteryVoltage": 53.0,
+    "loadPower": 1200.0,
+    "gridFrequency": 50.0,
+    "pvChargePower": 400.0,
+    "batterySoc": 80.0,
+    "pvVoltage1": 150.0,
+    "pvCurrent1": 3.0,
+    "inverterTemperature": 40.0,
+    "batteryCurrent": 30.0,
+    "gridVoltage": 230.0,
+    "pi30AcCharging": false,
+    "pi30FloatCharging": false,
+    "pi30Mode": "L"
+   },
+   "absent": [
+    "gridPower"
+   ]
+  },
+  {
+   "name": "synthetic_float_charging_b10",
+   "source": "synthetic: device status 2 is 110, b10 set, the charger holds the pack at float",
+   "payload": "230.0 50.0 230.0 50.0 0200 0180 004 400 52.00 000 100 0035 0000 000.0 00.00 00000 00010101 00 00 00000 110",
+   "qmod": "L",
+   "expected": {
+    "pvPower": 0.0,
+    "pvPower1": 0.0,
+    "pvPower2": 0.0,
+    "batteryPower": 0.0,
+    "batteryVoltage": 52.0,
+    "loadPower": 180.0,
+    "gridFrequency": 50.0,
+    "pvChargePower": 0.0,
+    "batterySoc": 100.0,
+    "inverterTemperature": 35.0,
+    "gridVoltage": 230.0,
+    "pi30AcCharging": true,
+    "pi30FloatCharging": true,
+    "pi30Mode": "L"
+   },
+   "absent": [
+    "batteryCurrent",
+    "gridPower",
+    "pvCurrent1",
+    "pvVoltage1"
+   ]
+  },
+  {
+   "name": "synthetic_seven_bit_status",
+   "source": "synthetic: a 7-character status field drops pi30AcCharging only, the frame still decodes",
+   "payload": "230.0 50.0 230.0 50.0 1240 1200 020 400 53.00 030 080 0040 0003 150.0 00.00 00000 0010111 00 00 00400 010",
+   "qmod": "L",
+   "expected": {
+    "pvPower": 400.0,
+    "pvPower1": 0.0,
+    "pvPower2": 0.0,
+    "batteryPower": 1590.0,
+    "batteryVoltage": 53.0,
+    "loadPower": 1200.0,
+    "gridFrequency": 50.0,
+    "pvChargePower": 400.0,
+    "batterySoc": 80.0,
+    "pvVoltage1": 150.0,
+    "pvCurrent1": 3.0,
+    "inverterTemperature": 40.0,
+    "batteryCurrent": 30.0,
+    "gridVoltage": 230.0,
+    "pi30FloatCharging": false,
+    "pi30Mode": "L"
+   },
+   "absent": [
+    "gridPower",
+    "pi30AcCharging"
+   ]
+  },
+  {
+   "name": "synthetic_two_bit_status2",
+   "source": "synthetic: a 2-character device status 2 drops pi30FloatCharging only",
+   "payload": "230.0 50.0 230.0 50.0 0200 0180 004 400 52.00 000 100 0035 0000 000.0 00.00 00000 00010101 00 00 00000 11",
+   "qmod": "L",
+   "expected": {
+    "pvPower": 0.0,
+    "pvPower1": 0.0,
+    "pvPower2": 0.0,
+    "batteryPower": 0.0,
+    "batteryVoltage": 52.0,
+    "loadPower": 180.0,
+    "gridFrequency": 50.0,
+    "pvChargePower": 0.0,
+    "batterySoc": 100.0,
+    "inverterTemperature": 35.0,
+    "gridVoltage": 230.0,
+    "pi30AcCharging": true,
+    "pi30Mode": "L"
+   },
+   "absent": [
+    "batteryCurrent",
+    "gridPower",
+    "pi30FloatCharging",
+    "pvCurrent1",
+    "pvVoltage1"
+   ]
+  },
+  {
+   "name": "synthetic_extra_fields",
+   "source": "synthetic: the measured frame with three extra trailing fields; a longer frame still decodes",
+   "payload": "00.0 00.0 229.9 49.9 0068 0020 001 406 50.10 004 079 0037 0004 120.9 00.00 00000 00010110 00 00 00285 010 0 0 000",
+   "qmod": "B",
+   "expected": {
+    "pvPower": 285.0,
+    "pvPower1": 0.0,
+    "pvPower2": 0.0,
+    "batteryPower": 200.4,
+    "batteryVoltage": 50.1,
+    "loadPower": 20.0,
+    "gridFrequency": 0.0,
+    "pvChargePower": 285.0,
+    "batterySoc": 79.0,
+    "pvVoltage1": 120.9,
+    "pvCurrent1": 4.0,
+    "inverterTemperature": 37.0,
+    "batteryCurrent": 4.0,
+    "gridVoltage": 0.0,
+    "pi30AcCharging": false,
+    "pi30FloatCharging": false,
+    "pi30Mode": "B"
+   },
+   "absent": [
+    "gridPower"
+   ]
+  },
+  {
+   "name": "truncated_twenty_fields",
+   "source": "synthetic: the measured frame cut after field 19, so 20 fields; decodes to null in Dart and to -1 in C",
+   "payload": "00.0 00.0 229.9 49.9 0068 0020 001 406 50.10 004 079 0037 0004 120.9 00.00 00000 00010110 00 00 00285",
+   "qmod": "B",
+   "expected": null,
+   "absent": []
+  },
+  {
+   "name": "non_numeric_battery_voltage",
+   "source": "synthetic: battery voltage field 8 is 5O.10 with a letter O, a corrupt frame, not 5 V",
+   "payload": "00.0 00.0 229.9 49.9 0068 0020 001 406 5O.10 004 079 0037 0004 120.9 00.00 00000 00010110 00 00 00285 010",
+   "qmod": "B",
+   "expected": null,
+   "absent": []
+  }
+ ],
+ "qmod": [
+  {
+   "name": "eco6200_qmod_battery_mode",
+   "source": "public ECO-6200: pi30_payloads entry 'QMOD reply recorded on the live plant' in packages/inverter_protocol/fixtures/eybond_binary_pi30_captures.json, hex 2842e7c90d, payload B",
+   "payload": "B",
+   "mode": "B"
+  },
+  {
+   "name": "qmod_L",
+   "source": "synthetic: one upper-case mode letter",
+   "payload": "L",
+   "mode": "L"
+  },
+  {
+   "name": "qmod_P",
+   "source": "synthetic: one upper-case mode letter",
+   "payload": "P",
+   "mode": "P"
+  },
+  {
+   "name": "qmod_Y",
+   "source": "synthetic: one upper-case mode letter",
+   "payload": "Y",
+   "mode": "Y"
+  },
+  {
+   "name": "qmod_refused_0",
+   "source": "synthetic: not exactly one upper-case letter",
+   "payload": "",
+   "mode": null
+  },
+  {
+   "name": "qmod_refused_1",
+   "source": "synthetic: not exactly one upper-case letter",
+   "payload": "LL",
+   "mode": null
+  },
+  {
+   "name": "qmod_refused_2",
+   "source": "synthetic: not exactly one upper-case letter",
+   "payload": "l",
+   "mode": null
+  },
+  {
+   "name": "qmod_refused_3",
+   "source": "synthetic: not exactly one upper-case letter",
+   "payload": "1",
+   "mode": null
+  },
+  {
+   "name": "qmod_refused_4",
+   "source": "synthetic: not exactly one upper-case letter",
+   "payload": "NAK",
+   "mode": null
+  },
+  {
+   "name": "qmod_refused_5",
+   "source": "synthetic: not exactly one upper-case letter",
+   "payload": " L",
+   "mode": null
+  }
+ ]
+}

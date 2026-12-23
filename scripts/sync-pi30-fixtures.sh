@@ -8,7 +8,9 @@ FIXTURES_DIR="$(cd "$(dirname "$0")/.." && pwd)/tests/fixtures"
 mkdir -p "$FIXTURES_DIR"
 
 for SRC_REL in \
+  fixtures/anern_held_values.json \
   fixtures/eybond_binary_pi30_captures.json \
+  fixtures/pi30_qpigs_vectors.json \
   test/protocol/pi30/fixtures/pi30-framing-vectors.json; do
   SRC="$INVERTER_PROTOCOL_DIR/$SRC_REL"
   DEST="$FIXTURES_DIR/$(basename "$SRC_REL")"

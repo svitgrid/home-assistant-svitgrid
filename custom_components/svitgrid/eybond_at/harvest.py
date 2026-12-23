@@ -37,6 +37,7 @@ from ..readings_publisher import (
     gate_payload,
 )
 from .identity import UnknownPlatform
+from .pi30_reader import Pi30StickReader
 from .reader import EybondAtReader
 from .session import TransactionFailed
 
@@ -62,19 +63,19 @@ async def poll_once(*, reader, inverter_id: str, store) -> dict | None:
     values at all, and the gate is what stops a half-reading reaching the API.
     """
     reading = await reader.read()
-    if not reading.complete:
-        _LOGGER.debug(
-            "%s: reading incomplete, missing blocks %s", inverter_id, reading.missing_blocks
-        )
+    if reading is None:
+        return None
+    if missing_blocks := getattr(reading, "missing_blocks", ()):
+        _LOGGER.debug("%s: reading incomplete, missing blocks %s", inverter_id, missing_blocks)
     values: dict[str, Any] = dict(reading.values)
     payload = assemble_payload(inverter_id=inverter_id, fields=values)
-    measured_fields = set(payload)
+    measured_fields = set(payload) - getattr(reading, "not_measured", frozenset())
     payload, missing = gate_payload(payload)
     # A map can require more than the add-on's core: the Sumry/GES map also
     # needs grid power and load power before a reading is worth storing.
-    missing = sorted(
-        set(missing) | {f for f in reading.register_map.core_fields if f not in payload}
-    )
+    register_map = getattr(reading, "register_map", None)
+    core_fields = register_map.core_fields if register_map else ()
+    missing = sorted(set(missing) | {f for f in core_fields if f not in payload})
     if missing:
         _LOGGER.debug("%s: gated, missing required fields %s", inverter_id, missing)
         return None
@@ -102,7 +103,8 @@ async def run_eybond_harvest_loop(
     *,
     hass,
     hub,
-    inverter_serial: str | None,
+    inverter_serial: str | None = None,
+    collector_pn: str | None = None,
     store,
     cadence,
     inverter_id: str,
@@ -117,16 +119,20 @@ async def run_eybond_harvest_loop(
     from the shared cadence holder each tick so the sender can adjust it, and
     any exception falls back to the default interval rather than spinning.
 
+    `collector_pn` names the stick of a PI30 inverter, which has no serial.
+
     `sleep` is injectable so tests can drive many ticks quickly. The cadence
     clamp has a 5 s floor, which is right in production and far too slow for a
     test; overriding the WAIT keeps the clamp itself under test.
     """
+    route_id = collector_pn or inverter_serial
     _LOGGER.info(
-        "EyBond harvest loop started for inverter %s (serial %s)",
+        "EyBond harvest loop started for inverter %s (%s %s)",
         inverter_id,
-        inverter_serial or "unset",
+        "stick" if collector_pn else "serial",
+        route_id or "unset",
     )
-    make_reader = reader_factory or EybondAtReader
+    make_reader = reader_factory or (Pi30StickReader if collector_pn else EybondAtReader)
     current_session = None
     reader = None
     unknown_platform_logged = False
@@ -140,7 +146,11 @@ async def run_eybond_harvest_loop(
             # Routed by the serial the COLLECTOR reports at register 186 --
             # never connection order, never IP. Order is whatever the
             # collectors do after a power cut, and a DHCP lease moves.
-            session = hub.session_for(inverter_serial)
+            session = (
+                hub.session_for_pn(collector_pn)
+                if collector_pn
+                else hub.session_for(inverter_serial)
+            )
             if session is not current_session:
                 # A different session is a different connection, and possibly
                 # a different device. A fresh reader re-identifies rather than
@@ -157,9 +167,9 @@ async def run_eybond_harvest_loop(
                 # the first reading lands with onboarding instead of minutes
                 # after it.
                 _LOGGER.debug(
-                    "%s: serial %s not connected, waiting",
+                    "%s: %s not connected, waiting",
                     inverter_id,
-                    inverter_serial or "unset",
+                    route_id or "a collector with no serial",
                 )
                 if hasattr(hub, "wait_for_change"):
                     await hub.wait_for_change(min(next_sleep_s, _WAITING_FOR_COLLECTOR_S))
