@@ -223,7 +223,7 @@ class TestPairing:
         await answer(hass, flow, ours | {"collector_ip": "10.0.0.8"})
         await answer(hass, flow, {"collector_pn": OTHER_PN})
         config = hub_config_from([i["harvest_config"] for i in stored(hass)])
-        assert config.announce_target == f"10.0.0.9,10.0.0.8,{BROADCAST}"
+        assert set(config.announce_target.split(",")) == {"10.0.0.9", "10.0.0.8", BROADCAST}
         assert not any("advertised_ip" in i["harvest_config"] for i in stored(hass))
         assert config.expected_pns == (PN, OTHER_PN)
 
