@@ -223,8 +223,8 @@
   "options": {
     "step": {
       "init": {
-        "title": "Edit sensor mappings",
-        "description": "Change which Home Assistant sensor feeds each Svitgrid field. Clear a field to stop sending it. At least one must be set. Saving reloads the integration so changes take effect immediately.",
+        "title": "Manage inverters",
+        "description": "Add an inverter, change the Wi-Fi stick or the sensors of one, or remove one.",
         "data": {
           "batterySoc": "Battery state of charge (%)",
           "batteryPower": "Battery power (W — positive = charging)",
@@ -375,6 +375,13 @@
         "data": {
           "advertised_ip": "Home Assistant's address on your home network",
           "collector_ip": "Address of the Wi-Fi stick"
+        }
+      },
+      "edit_inverter": {
+        "title": "Edit an inverter",
+        "description": "Choose the inverter. If Svitgrid reads it through a Wi-Fi stick, it then looks for sticks on your network, and you choose the right one. For any other inverter you choose its Home Assistant sensors. Clear a sensor field to stop sending it, but keep at least one.",
+        "data": {
+          "inverter_id": "Inverter"
         }
       }
     },

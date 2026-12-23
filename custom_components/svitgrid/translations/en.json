@@ -224,7 +224,7 @@
     "step": {
       "init": {
         "title": "Manage inverters",
-        "description": "Add a new inverter, edit sensor mappings for an existing inverter, or remove one.",
+        "description": "Add an inverter, change the Wi-Fi stick or the sensors of one, or remove one.",
         "menu_options": {
           "add_inverter": "Add an inverter (sensors or Wi-Fi stick)",
           "add_collector_inverter": "Add an inverter with a SmartESS Wi-Fi stick",
@@ -282,8 +282,8 @@
         }
       },
       "edit_inverter": {
-        "title": "Edit sensor mappings",
-        "description": "Select the inverter to edit, then re-map its Home Assistant sensors. Clear a field to stop sending it. At least one must be set.",
+        "title": "Edit an inverter",
+        "description": "Choose the inverter. If Svitgrid reads it through a Wi-Fi stick, it then looks for sticks on your network, and you choose the right one. For any other inverter you choose its Home Assistant sensors. Clear a sensor field to stop sending it, but keep at least one.",
         "data": {
           "inverter_id": "Inverter",
           "batterySoc": "Battery state of charge (%)",

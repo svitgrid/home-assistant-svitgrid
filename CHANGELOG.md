@@ -57,6 +57,8 @@
 - When no stick answers, or none fits, the screen offers to search again, to
   enter the addresses, and to finish now. The list of sticks offers the same.
   The texts about the network are translated.
+- "Edit an inverter" says that it changes a Wi-Fi stick as well as sensors, and
+  it is in Ukrainian too.
 - "Add an inverter from Home Assistant sensors" is now called "Add an inverter
   (sensors or Wi-Fi stick)".
 - A Wi-Fi stick that is not one of yours is named in the log once, not each
