@@ -167,6 +167,14 @@ def js_round(x: float) -> int:
     return math.floor(x + 0.5)
 
 
+def js_sum(values) -> float:
+    """Added one by one: Python's `sum` corrects the float error on the way."""
+    total = 0
+    for v in values:
+        total += v
+    return total
+
+
 def _js_max(*values: float) -> float:
     """`Math.max`: NaN when any value is. Python's `max(0.0, nan)` is 0.0, which
     turns a power nobody measured into a measured zero."""
@@ -1005,7 +1013,7 @@ def _phases_prove_power(model_id: str, total_w: float, phases: Any, limit_w: flo
         return False
     if not all(_finite(v) for v in phases):
         return False
-    return total_w <= limit_w * 2 and abs(total_w - sum(phases)) <= (
+    return total_w <= limit_w * 2 and abs(total_w - js_sum(phases)) <= (
         _PHASE_PROOF_TOLERANCE * total_w
     )
 
@@ -1133,6 +1141,9 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
                 )
                 s["pvPower"] = without_phantom
                 corrected.append("pvPower")
+                # The string count can be wrong and the watts real, so the
+                # energy balance must not refuse the reading for them.
+                sources_incomplete = True
 
     strings = [
         s[f"pvPower{i}"]
@@ -1140,7 +1151,7 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
         if _is_num(s.get(f"pvPower{i}")) and s[f"pvPower{i}"] > 0
     ]
     if len(strings) >= 2:
-        string_sum = sum(strings)
+        string_sum = js_sum(strings)
         deficit = string_sum - sv("pvPower")
         if deficit > 500 and deficit > string_sum * 0.15:
             warnings.append(
@@ -1334,7 +1345,7 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
 
     pgp = s.get("phaseGridPowers")
     if isinstance(pgp, list) and len(pgp) >= 2 and all(_is_num(v) for v in pgp):
-        total = sum(pgp)
+        total = js_sum(pgp)
         # `sanitized.gridPower ?? 0`.
         grid_total = s["gridPower"] if _is_num(s.get("gridPower")) else 0
         tol = max(200, abs(grid_total))

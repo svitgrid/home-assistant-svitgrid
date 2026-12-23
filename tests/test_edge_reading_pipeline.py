@@ -456,3 +456,46 @@ def test_an_absent_grid_power_supplies_no_load_over_the_limit():
 def test_a_measured_grid_still_has_to_cover_the_load():
     _warnings, corrected, _s = _validated({"gridPower": 0})
     assert corrected == ["energyBalance"]
+
+
+@pytest.mark.parametrize(
+    ("total", "stored_pv"),
+    [
+        (3666, 3000),  # the sum of the strings: PV3 is taken out of it
+        (3000, None),  # a total without PV3: nothing is missing from it
+    ],
+)
+def test_pv_taken_out_of_the_total_gives_no_balance_verdict(total, stored_pv):
+    """PV3 can be real, and the owner's string count wrong: the load it feeds
+    must not cost the reading."""
+    reading = {
+        "inverterId": "inv-1",
+        "timestamp": "2026-10-07T12:00:00.000Z",
+        "pvPower": total,
+        "pvPower1": 1600,
+        "pvPower2": 1400,
+        "pvPower3": 666,
+        "batteryPower": 0,
+        "batteryVoltage": 52,
+        "batterySoc": 64,
+        "gridPower": 0,
+        "loadPower": 9000,
+    }
+    ctx = {"modelId": "deye_sg05lp1", "hasBattery": True, "pvStrings": 2}
+    result = pipeline.process(reading, ctx, None, now=_RECEIVED_AT)
+    if stored_pv is None:
+        assert result.store_data is None
+        assert "impossible" in result.warnings[-1]
+    else:
+        assert result.rejected is None
+        assert result.store_data["pvPower"] == stored_pv
+        assert result.store_data["loadPower"] == 9000
+        assert result.warnings[-1].startswith("energyBalance not evaluated")
+
+
+def test_a_total_from_the_strings_is_added_as_the_cloud_adds_it():
+    """Python's `sum` corrects the float error that JavaScript keeps."""
+    strings = [3777, 557.8, 0, 578.8, 178.6, 634]
+    data = {"pvPower": 103, **{f"pvPower{i}": v for i, v in enumerate(strings, 1)}}
+    _warnings, _corrected, sanitized = _validated(data)
+    assert sanitized["pvPower"] == 5726.200000000001

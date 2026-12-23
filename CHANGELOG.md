@@ -37,6 +37,9 @@
   repairs it, as the Svitgrid cloud does (svitgrid D-4236).
 - **An impossible temperature is left out on an island**, as in the cloud: a
   Deye battery without a sensor read -100 °C (svitgrid D-4236).
+- **A reading is stored when a PV string that is not set up gives power**, on an
+  island as in the cloud. Its power is still left out, but the reading is no
+  longer refused as an "impossible deficit" (svitgrid D-4236).
 - **A signed local request cannot be sent again after a restart.** A copy of one
   taken on the home network was accepted a second time when Home Assistant had
   restarted in the minutes that the request was good for. Used requests are now
