@@ -109,7 +109,7 @@ class TestIsItAHeartbeat:
 
     def test_the_pn_is_its_text(self):
         assert HEARTBEATS[0][8:] == b"E50000200000000001"
-        assert FC_HEARTBEAT == HEARTBEATS[0][7]
+        assert HEARTBEATS[0][7] == FC_HEARTBEAT
 
 
 def test_printable_text_is_kept_whole_or_not_at_all():

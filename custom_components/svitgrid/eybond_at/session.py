@@ -16,9 +16,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import Enum, auto
 
 from .at_codec import AtProtocolError, build_query, parse_response
-from .demux import Direction, split_frames
+from .demux import Direction, FrameKind, split_frames
 from .line_gate import LineGate
 from .modbus_rtu import (
     ModbusError,
@@ -29,9 +32,30 @@ from .modbus_rtu import (
     parse_read_response,
     parse_write_multiple_response,
 )
+from .pi30_line import (
+    FC_FORWARD,
+    FC_HEARTBEAT,
+    MAX_FRAME,
+    BinaryFrame,
+    BinaryFramingError,
+    CollectorFraming,
+    Heartbeat,
+    Pi30NakError,
+    Pi30ProtocolError,
+    build_forward,
+    build_heartbeat,
+    frame_request,
+    heartbeat_verdict,
+    printable,
+    take_binary_frame,
+)
+from .pi30_line import (
+    parse_response as parse_pi30,
+)
 from .scheduler import (
     DEFAULT_TXN_TIMEOUT_MS,
     MAX_TXN_TIMEOUT_MS,
+    TIMEOUT_REASON,
     ActionKind,
     SchedulerBusy,
     TxnScheduler,
@@ -51,6 +75,11 @@ _LOGGER = logging.getLogger(__name__)
 # but it costs one AT query per 20 s on an otherwise idle line, and it matches
 # what the vendor's own server does.
 HEARTBEAT_IDLE_MS = 20_000
+
+# A binary stick that sent no byte for this long, and left two heartbeats
+# unanswered, is gone. One that lost its power never closes the connection,
+# and is not called back while it counts as here. The ED board's rule.
+GONE_MS = 60_000
 
 
 class TransactionFailed(Exception):
@@ -90,6 +119,39 @@ class TransactionRefused(TransactionFailed):
         self.code = code
 
 
+class Pi30Refused(TransactionFailed):
+    """The inverter answered NAK. The only failure that means "refused"."""
+
+
+class Pi30Garbled(TransactionFailed):
+    """A reply came and is damaged. Whether a setter took effect is unknown."""
+
+
+class Pi30Unanswered(TransactionFailed):
+    """The command went out and got no reply. Its effect is unknown."""
+
+
+class Pi30NotSent(TransactionFailed):
+    """The command never left. The only failure after which a setter may be
+    sent again."""
+
+
+class _Want(Enum):
+    """What the request on the wire, outside the scheduler, waits for."""
+
+    FORWARD = auto()  # function 4 with our transaction id
+    HEARTBEAT = auto()  # function 1, any transaction id
+    PROBE = auto()  # a heartbeat, on a connection not yet binary
+    BARE = auto()  # bytes up to the first CR
+
+
+@dataclass
+class _Waiter:
+    want: _Want
+    tid: int
+    reply: asyncio.Future
+
+
 # Nothing is sent this soon after a late or a cut answer.
 QUIET_MS = 500
 
@@ -108,12 +170,26 @@ class CollectorSession:
         on_diag=None,
         max_timeout_ms: int | None = None,
         line: LineGate | None = None,
+        may_be_pi30: Callable[[], bool] = lambda: False,
     ) -> None:
         self.address = address
         self.slave_id = slave_id
         # Set once the identity block has been read. The hub routes on it, so
         # a session stays unclaimed until then.
         self.identity = None
+        # Found out on each connection, and only when the hub looks for PI30.
+        self.framing = CollectorFraming.AT
+        # The stick's own part number. Routes a PI30 connection, once ready.
+        self.collector_pn: str | None = None
+        self.pi30_qmn: str | None = None
+        self.pi30_ready = False
+        # It answered nothing, and stayed open for the hub to try PI30.
+        self.kept_after_silence = False
+        self.spoke_modbus = False
+        self.spoke_at = False
+        self._may_be_pi30 = may_be_pi30
+        self._waiter: _Waiter | None = None
+        self._tid = 0
 
         self._writer = writer
         self._clock = clock
@@ -138,6 +214,9 @@ class CollectorSession:
         self._lock = asyncio.Lock()
         self._closed = False
         self._last_activity_ms = int(clock() * 1000)
+        self._last_rx_ms = self._partial_since_ms = self._last_activity_ms
+        self._heartbeat_ms = 0
+        self._unheard = 0
 
         self._upstream_writer: asyncio.StreamWriter | None = None
         self._upstream_buf = b""
@@ -155,6 +234,21 @@ class CollectorSession:
     @property
     def serial(self) -> str | None:
         return self.identity.serial if self.identity else None
+
+    @property
+    def route_id(self) -> str | None:
+        """What the hub routes on: the inverter's serial, or the stick's PN."""
+        return self.collector_pn if self.pi30_ready else self.serial
+
+    @property
+    def identifying(self) -> bool:
+        return self.identity is None and not self.pi30_ready
+
+    @property
+    def relays(self) -> bool:
+        """Whether the vendor cloud may be relayed. It would put its requests
+        between a bare PI30 command and the reply, which carry no id."""
+        return self.framing is CollectorFraming.AT and not self.kept_after_silence
 
     @property
     def answer_timeout_ms(self) -> int:
@@ -179,21 +273,231 @@ class CollectorSession:
     # ── inbound ───────────────────────────────────────────────────────────
     async def feed(self, data: bytes) -> bool:
         """Feed bytes from the collector. Returns False when the session died."""
-        self._last_activity_ms = self._now_ms()
+        self._last_activity_ms = self._last_rx_ms = self._now_ms()
+        self._unheard = 0
+        if not self._buf:
+            self._partial_since_ms = self._last_rx_ms
         self._buf += data
+        if self._waiter is not None and self._waiter.want is _Want.PROBE:
+            return await self._feed_probe(self._waiter)
+        if self.framing is CollectorFraming.BINARY:
+            return await self._feed_binary()
+        if self._waiter is not None:
+            self._feed_bare(self._waiter)
+            return True
         try:
             frames, self._buf = split_frames(self._buf, Direction.RESPONSE)
         except ModbusError as err:
+            verdict = self._heartbeat_verdict()
+            if verdict is Heartbeat.YES:
+                return await self._become_binary()
+            if verdict is Heartbeat.NEED_MORE:
+                return True
             await self.close(f"framing error: {err}")
             return False
         for frame in frames:
+            if frame.kind is FrameKind.AT:
+                self.spoke_at = True
+            else:
+                self.spoke_modbus = True
             actions = self._scheduler.on_collector_frame(frame, self._now_ms())
             if await self._apply(actions):
                 return False
         return True
 
+    # ── PI30 and the binary framing ───────────────────────────────────────
+    def _heartbeat_verdict(self) -> Heartbeat:
+        """Whether bytes that framed as nothing are a binary stick's greeting."""
+        if self.identity or self.spoke_modbus or self.spoke_at or not self._may_be_pi30():
+            return Heartbeat.NO
+        return heartbeat_verdict(self._buf, self.slave_id)
+
+    async def _become_binary(self) -> bool:
+        reason = "the collector speaks the binary framing"
+        self._diag(reason)
+        self.framing = CollectorFraming.BINARY
+        # The Modbus read on the wire: a binary stick does not answer it.
+        self._scheduler.reset()
+        self._fail(reason)
+        return await self._feed_binary()
+
+    async def _feed_binary(self) -> bool:
+        while not self._closed:
+            try:
+                frame, self._buf = take_binary_frame(self._buf)
+            except BinaryFramingError as err:
+                await self.close(f"framing error: {err}")
+                return False
+            if frame is None:
+                return True
+            self._partial_since_ms = self._last_rx_ms
+            self._on_binary_frame(frame)
+        return False
+
+    def _on_binary_frame(self, frame: BinaryFrame) -> None:
+        # One connection keeps one identity.
+        if frame.function == FC_HEARTBEAT and not self.pi30_ready:
+            pn = printable(frame.payload.decode("latin-1"), 64)
+            self.collector_pn = pn or self.collector_pn
+        waiter = self._waiter
+        if waiter is not None and (
+            (waiter.want is _Want.HEARTBEAT and frame.function == FC_HEARTBEAT)
+            or (
+                waiter.want is _Want.FORWARD
+                and frame.function == FC_FORWARD
+                and frame.tid == waiter.tid
+            )
+        ):
+            self._answer(waiter, frame.payload)
+        elif frame.function != FC_HEARTBEAT:
+            self._diag(f"dropped a binary frame that answers nothing asked, tid {frame.tid}")
+
+    async def _feed_probe(self, waiter: _Waiter) -> bool:
+        verdict = heartbeat_verdict(self._buf, self.slave_id)
+        if verdict is Heartbeat.NO:
+            self._buf = b""
+            if not waiter.reply.done():
+                waiter.reply.set_exception(Pi30Garbled("not a binary heartbeat"))
+            return True
+        if verdict is Heartbeat.NEED_MORE or take_binary_frame(self._buf)[0] is None:
+            return True
+        self._diag("the collector answered a binary heartbeat")
+        self.framing = CollectorFraming.BINARY
+        waiter.want = _Want.HEARTBEAT
+        return await self._feed_binary()
+
+    def _feed_bare(self, waiter: _Waiter) -> None:
+        # The checksum is stuffed so that neither of its bytes is a CR.
+        end = self._buf.find(b"\r") + 1
+        if not end and len(self._buf) < MAX_FRAME:
+            return
+        self._answer(waiter, self._buf[:end] if end else self._buf)
+        self._buf = b""
+
+    @staticmethod
+    def _answer(waiter: _Waiter, payload: bytes) -> None:
+        if not waiter.reply.done():
+            waiter.reply.set_result(payload)
+
+    async def pi30_command(self, command: str, timeout_s: float | None = None) -> str:
+        """Send one PI30 command, once, and return the text of its reply.
+
+        `timeout_s` counts from the moment the command goes out. Raises
+        `Pi30Refused`, `Pi30Garbled`, `Pi30Unanswered` or `Pi30NotSent`.
+
+        On AT text nothing ties a reply to its command, so after silence or a
+        damaged reply the connection ends: the real reply can still come, and
+        would be taken for the next command's.
+        """
+        request = frame_request(command)
+        if self.framing is CollectorFraming.BINARY:
+            raw = await self.forward_rtu(request, timeout_s)
+        else:
+            raw = await self._raw_turn(_Want.BARE, lambda _tid: request, timeout_s)
+        try:
+            return parse_pi30(raw)
+        except Pi30NakError as err:
+            raise Pi30Refused(f"{command}: {err}") from err
+        except Pi30ProtocolError as err:
+            if self.framing is CollectorFraming.AT:
+                await self.close("a damaged answer to a bare PI30 command")
+            raise Pi30Garbled(f"{command}: {err}") from err
+
+    async def forward_rtu(self, frame: bytes, timeout_s: float | None = None) -> bytes:
+        """Pass `frame` to the inverter as it is, and return what came back.
+
+        Only the binary framing can carry it.
+        """
+        if self.framing is not CollectorFraming.BINARY:
+            raise Pi30NotSent("the AT framing forwards nothing")
+        return await self._raw_turn(_Want.FORWARD, lambda tid: build_forward(tid, frame), timeout_s)
+
+    async def probe_binary_heartbeat(self) -> None:
+        """Ask a silent connection for a heartbeat. The answer sets `framing`."""
+        with contextlib.suppress(TransactionFailed):
+            await self._raw_turn(_Want.PROBE, build_heartbeat, self._min_timeout_ms / 1000)
+
+    async def binary_heartbeat(self) -> None:
+        """One heartbeat. The answer brings the PN, and shows a stick is there."""
+        try:
+            await self._raw_turn(_Want.HEARTBEAT, build_heartbeat, None)
+        except Pi30Unanswered as err:
+            self._diag(f"heartbeat failed: {err}")
+            self._unheard += 1
+            if (
+                self.pi30_ready
+                and self._unheard >= 2
+                and self._now_ms() - self._last_rx_ms >= GONE_MS
+            ):
+                await self.close("the stick sent nothing for a minute")
+        except Pi30NotSent as err:
+            self._diag(f"heartbeat not sent: {err}")
+
+    async def _raw_turn(
+        self, want: _Want, build: Callable[[int], bytes], timeout_s: float | None
+    ) -> bytes:
+        """One request outside the scheduler, in turn with every other one."""
+        free = await self._take_turn()
+        waiter = None
+        try:
+            await self._keep_quiet()
+            if self._closed:
+                raise Pi30NotSent("collector disconnected")
+            self._tid = self._tid % 0xFFFF + 1
+            waiter = _Waiter(want, self._tid, asyncio.get_running_loop().create_future())
+            waiter.reply.add_done_callback(lambda f: f.cancelled() or f.exception())
+            self._waiter = waiter
+            if want in (_Want.PROBE, _Want.BARE):
+                # Bytes from before the request answer nothing in it.
+                self._buf = b""
+            if want is _Want.HEARTBEAT:
+                self._heartbeat_ms = self._now_ms()
+            await self._write(build(self._tid))
+            reply = await asyncio.wait_for(
+                waiter.reply,
+                self.answer_timeout_ms / 1000 if timeout_s is None else timeout_s,
+            )
+            self.last_answer_ms = self._now_ms()
+            return reply
+        except TimeoutError as err:
+            await self._end_a_stuck_frame()
+            raise Pi30Unanswered("timed out waiting for the collector") from err
+        finally:
+            self._waiter = None
+            free()
+            # Also when the caller was cancelled: see `pi30_command`.
+            if want is _Want.BARE and waiter is not None and not _answered(waiter):
+                await self.close("no answer to a bare PI30 command")
+
+    async def _end_a_stuck_frame(self) -> None:
+        """A header that promised more than came takes in every later reply."""
+        if (
+            self.framing is CollectorFraming.BINARY
+            and self._buf
+            and self._now_ms() - self._partial_since_ms >= self._min_timeout_ms
+        ):
+            await self.close(f"framing error: cut after {self._buf[:24].hex()}")
+
+    def _keep_for_pi30(self, reason: str | None) -> bool:
+        """The first silence of a connection that may be PI30 does not end it."""
+        if (
+            reason != TIMEOUT_REASON
+            or self.kept_after_silence
+            or self.identity is not None
+            or self.spoke_modbus
+            or not self._may_be_pi30()
+        ):
+            return False
+        self._diag("answered nothing; kept open to try PI30")
+        self.kept_after_silence = True
+        self._scheduler.reset()
+        self._buf = b""
+        return True
+
     async def feed_upstream(self, data: bytes) -> bool:
         """Feed bytes from the vendor cloud, bound for the collector."""
+        if not self.relays:
+            return False
         self._upstream_buf += data
         try:
             frames, self._upstream_buf = split_frames(self._upstream_buf, Direction.REQUEST)
@@ -229,6 +533,11 @@ class CollectorSession:
         because a reconnect re-identifies and reads, but every reading costs a
         fresh handshake and the log fills with disconnects.
         """
+        if self.framing is CollectorFraming.BINARY:
+            await self._binary_heartbeat_if_due(idle_ms)
+            return
+        if self.kept_after_silence and not self.pi30_ready:
+            return  # the hub is asking it for PI30
         # The line is in use, or somebody is about to use it: not idle.
         if self._closed or self._wire or self._lock.locked():
             return
@@ -238,6 +547,19 @@ class CollectorSession:
             await self.at_query("HTBT")
         except TransactionFailed as err:
             self._diag(f"heartbeat failed: {err}")
+
+    async def _binary_heartbeat_if_due(self, idle_ms: int) -> None:
+        """After an idle time, or when the stick said nothing while we asked.
+
+        Polls to a silent inverter keep the line busy and say nothing about
+        the stick, so the heartbeat then waits for its turn between them.
+        """
+        if self._closed or not self.pi30_ready:
+            return
+        now = self._now_ms()
+        unheard_for = now - max(self._last_rx_ms, self._heartbeat_ms)
+        if now - self._last_activity_ms >= idle_ms or unheard_for >= idle_ms:
+            await self.binary_heartbeat()
 
     # ── outbound ──────────────────────────────────────────────────────────
     async def _apply(self, actions) -> bool:
@@ -252,6 +574,8 @@ class CollectorSession:
             elif action.kind is ActionKind.FAIL_OURS:
                 self._fail(action.reason or "transaction failed")
             elif action.kind is ActionKind.DROP_COLLECTOR:
+                if self._keep_for_pi30(action.reason):
+                    continue
                 await self.close(action.reason or "desynchronised")
                 return True
         return False
@@ -321,7 +645,8 @@ class CollectorSession:
         except TimeoutError as err:
             raise TransactionFailed("timed out waiting for the collector") from err
 
-    async def _in_turn(self, payload: bytes) -> bytes:
+    async def _take_turn(self) -> Callable[..., None]:
+        """Wait for the line. Returns what gives it back."""
         await self._lock.acquire()
         try:
             end_turn = await self._line.acquire(lambda: self.line_grace_ms / 1000)
@@ -333,13 +658,22 @@ class CollectorSession:
             end_turn()
             self._lock.release()
 
+        return free
+
+    async def _keep_quiet(self) -> None:
+        quiet_ms = self._quiet_until_ms - self._now_ms()
+        if quiet_ms > 0 and not self._closed:
+            await asyncio.sleep(quiet_ms / 1000)
+
+    async def _in_turn(self, payload: bytes) -> bytes:
+        free = await self._take_turn()
         sent = False
         try:
-            quiet_ms = self._quiet_until_ms - self._now_ms()
-            if quiet_ms > 0 and not self._closed:
-                await asyncio.sleep(quiet_ms / 1000)
+            await self._keep_quiet()
             if self._closed:
                 raise TransactionFailed("collector disconnected")
+            if self.framing is CollectorFraming.BINARY:
+                raise TransactionFailed("the collector speaks the binary framing")
             loop = asyncio.get_running_loop()
             pending = self._pending = loop.create_future()
             # Nobody waits for it once the caller has given up.
@@ -441,6 +775,8 @@ class CollectorSession:
             if action.kind is ActionKind.FAIL_OURS:
                 self._fail(action.reason or reason)
         self._fail(reason)
+        if self._waiter is not None and not self._waiter.reply.done():
+            self._waiter.reply.set_exception(Pi30Unanswered(f"collector disconnected: {reason}"))
         self._buf = b""
         if self._upstream_task:
             self._upstream_task.cancel()
@@ -450,3 +786,7 @@ class CollectorSession:
                     writer.close()
                     await writer.wait_closed()
         self._upstream_writer = None
+
+
+def _answered(waiter: _Waiter) -> bool:
+    return waiter.reply.done() and not waiter.reply.cancelled() and not waiter.reply.exception()

@@ -24,6 +24,9 @@ The collector says so. Every connection is identified before it is used:
     AT+DTUPN?    -> collector part number, e.g. I20000282044487591
     register 186 -> inverter serial, e.g. 99432604107106
 
+A PI30 inverter behind the same kind of stick has no serial to give. The
+stick's own part number routes it (svitgrid D-3743); see `_try_pi30`.
+
 An inverter's `harvest_config` records the serial it belongs to, and the hub
 routes on that. A connection whose serial matches no configured inverter is
 kept and reported — it is almost certainly a collector the user has not paired
@@ -40,12 +43,13 @@ import contextlib
 import logging
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
-from .at_codec import PREFIX
+from .at_codec import PREFIX, AtResponse
 from .identity import identify
 from .line_gate import LineGate
+from .pi30_line import CollectorFraming, printable
 from .session import CollectorSession, TransactionFailed
 
 _LOGGER = logging.getLogger(__name__)
@@ -112,6 +116,11 @@ class HubConfig:
     # How long a collector that identifies holds the announce, counted from
     # its connection and from each answer.
     identify_hold_s: float = 15.0
+    # The same for one that may be tried for PI30. A silent stick is asked
+    # after the 20 s of the first Modbus read, then has 3 s for the binary
+    # heartbeat and 3 s for `QMN`; another one behind its address takes up to
+    # 6 s of the line. Called sooner, it redials before it is ever asked.
+    pi30_hold_s: float = 33.0
     # The longest gap between announces to collectors that were here before.
     announce_backoff_max_s: float = 60.0
     # A collector that was here this recently is called at twice the interval
@@ -132,6 +141,15 @@ class HubConfig:
     # frees. Empty means "unknown" -- discovery, and older entries that carry
     # no serial -- and then the raw count applies as before.
     expected_serials: tuple[str, ...] = ()
+    # The part numbers of the sticks with a PI30 inverter that we serve. With
+    # none, and without `probe_pi30`, nothing here ever tries PI30.
+    expected_pns: tuple[str, ...] = ()
+    # A pairing flow that looks for such a stick.
+    probe_pi30: bool = False
+
+
+class _NotPi30(Exception):
+    """Why a connection asked for PI30 is closed."""
 
 
 class EybondAtHub:
@@ -176,6 +194,7 @@ class EybondAtHub:
         self._backoff_passes = 0
         self._next_announce = float("-inf")
         self._way = 0
+        self._pi30_pairings = 1 if config.probe_pi30 else 0
 
     # ── properties ────────────────────────────────────────────────────────
     @property
@@ -204,6 +223,61 @@ class EybondAtHub:
             if session.serial == serial:
                 return session
         return None
+
+    def session_for_pn(self, pn: str | None) -> CollectorSession | None:
+        """The connection of the stick `pn`, with a PI30 inverter behind it.
+
+        It is this connection and no later one: when the stick redials, every
+        command on it fails, so a write never crosses to another inverter.
+        """
+        return next((s for s in self.pi30_sessions if pn and s.collector_pn == pn), None)
+
+    @property
+    def pi30_sessions(self) -> list[CollectorSession]:
+        """The sticks with a PI30 inverter that are ready, paired or not."""
+        return [s for s in self._sessions.values() if s.pi30_ready and s.connected]
+
+    @property
+    def identifying(self) -> bool:
+        """Whether a connection is still being asked what it is, or waits to be."""
+        return bool(self._identify_tasks) or any(
+            s.connected for queue in self._to_identify.values() for s in queue
+        )
+
+    @contextlib.contextmanager
+    def pairing_pi30(self) -> Iterator[None]:
+        """Try PI30 on every unknown stick for as long as a pairing flow looks."""
+        self._pi30_pairings += 1
+        try:
+            yield
+        finally:
+            self._pi30_pairings -= 1
+
+    @property
+    def _wanted(self) -> tuple[str, ...]:
+        return (*self._config.expected_serials, *self._config.expected_pns)
+
+    def _may_try_pi30(self, session: CollectorSession) -> bool:
+        """Whether `session` is asked for PI30 when Modbus gets it nowhere.
+
+        While a pairing flow looks for one, or a configured one is missing. A
+        configured one that dials again counts: it lost its power, and the
+        connection it left behind still looks alive.
+        """
+        if not self._pi30_pairings and not self._config.expected_pns:
+            return False
+        if session.spoke_modbus:
+            return False
+        if self._pi30_pairings:
+            return True
+        order = self._accepted_order
+        for pn in self._config.expected_pns:
+            here = self.session_for_pn(pn)
+            if here is None or (
+                here.address == session.address and order.get(here, 0) < order.get(session, 0)
+            ):
+                return True
+        return False
 
     async def wait_for_change(self, limit_s: float) -> bool:
         """Block until a session is identified or lost, or `timeout` elapses.
@@ -307,15 +381,17 @@ class EybondAtHub:
 
         expected = self._config.expected_collectors
         connected = {s.address for s in self._sessions.values()}
-        wanted = self._config.expected_serials
+        wanted = self._wanted
         if wanted:
             # A session counts only once it has identified itself AS one of
             # ours. Mid-identification it may yet turn out to be someone else's.
-            here = sum(1 for s in self._sessions.values() if s.serial in wanted)
+            here = sum(1 for s in self._sessions.values() if s.route_id in wanted)
         else:
             here = len(self._sessions)
         if expected and here >= expected:
             return  # everyone is here; announcing would only cause redials
+        if not expected and self._pi30_pairings and self.pi30_sessions:
+            return  # found: a redial would cost a silent stick another 26 s
         if self._hold_for_identification():
             return
         now = self._clock()
@@ -349,7 +425,7 @@ class EybondAtHub:
             for serial, address in self._last_address_by_serial.items()
             if (not wanted or serial in wanted)
             and address in missing_known
-            and self.session_for(serial) is None
+            and not self._is_here(serial)
         }
         recovery_search = False
         if broadcast_needed:
@@ -421,11 +497,13 @@ class EybondAtHub:
         it again: a collector slower than the announce interval never finished.
         Bounded, so one that never identifies cannot silence the announce.
         """
-        now, hold = self._clock(), self._config.identify_hold_s
-        progress = [
-            self._progress(s) for s in self._sessions.values() if s.identity is None and s.connected
+        now = self._clock()
+        holds = [
+            hold
+            for s in self._sessions.values()
+            if s.identifying and s.connected and now - self._progress(s) < (hold := self._hold_s(s))
         ]
-        if not progress or now - max(progress) >= hold:
+        if not holds:
             self._hold_since = None
             return False
         if self._hold_since is None:
@@ -433,12 +511,20 @@ class EybondAtHub:
         answered = [
             s.last_answer_ms / 1000
             for s in self._sessions.values()
-            if s.identity is None and s.last_answer_ms is not None
+            if s.identifying and s.last_answer_ms is not None
         ]
-        if now - max([self._hold_since, *answered]) < hold:
+        if now - max([self._hold_since, *answered]) < max(holds):
             return True
         self._hold_since = None
         return False
+
+    def _hold_s(self, session: CollectorSession) -> float:
+        if self._may_try_pi30(session):
+            return self._config.pi30_hold_s
+        return self._config.identify_hold_s
+
+    def _is_here(self, route_id: str) -> bool:
+        return any(s.route_id == route_id for s in self._sessions.values())
 
     def _progress(self, session: CollectorSession) -> float:
         if session.last_answer_ms is not None:
@@ -451,7 +537,7 @@ class EybondAtHub:
         Only while every missing collector was here before. One never seen is
         still being found, and pairing looks for nothing else.
         """
-        missing = [s for s in self._config.expected_serials if self.session_for(s) is None]
+        missing = [s for s in self._wanted if not self._is_here(s)]
         if not missing or any(s not in self._seen_serials for s in missing):
             self._backoff_passes = 0
             self._next_announce = float("-inf")
@@ -501,6 +587,7 @@ class EybondAtHub:
             clock=self._clock,
             on_diag=self._on_diag,
             line=self._lines.setdefault(address, LineGate(self._config.request_pause_s)),
+            may_be_pi30=lambda: self._may_try_pi30(session),
         )
         self._sessions[key] = session
         self._accepted(session)
@@ -520,10 +607,9 @@ class EybondAtHub:
                     await identify_task
             await session.close("collector disconnected")
             # A session that a newer one replaced is gone from the table already.
-            if self._sessions.pop(key, None) is not None and session.serial in (
-                self._config.expected_serials or ()
-            ):
-                self._came_or_went(session.serial)
+            route_id = session.route_id
+            if self._sessions.pop(key, None) is not None and route_id in self._wanted:
+                self._came_or_went(route_id)
             self._accepted_order.pop(session, None)
             self._accepted_at.pop(session, None)
             if self._identifying.get(address) is session:
@@ -587,16 +673,12 @@ class EybondAtHub:
                 identity.protocol_number,
                 identity.firmware or "unknown",
             )
-            await self._drop_stale_duplicates(session)
-            wanted = self._config.expected_serials
-            if session.connected and (not wanted or identity.serial in wanted):
-                self._last_address_by_serial[identity.serial] = session.address
-                self._seen_serials.add(identity.serial)
-                self._came_or_went(identity.serial)
-            self._signal_change()
+            await self._route(session, identity.serial)
         except asyncio.CancelledError:
             raise
         except TransactionFailed as err:
+            if await self._try_pi30(session):
+                return
             # A collector that cannot be identified stays connected and simply
             # routes nowhere. Raising here would surface as an unhandled
             # background-task exception and tell the user nothing useful.
@@ -604,8 +686,98 @@ class EybondAtHub:
         except Exception:
             _LOGGER.exception("identify failed for collector %s", session.address)
 
+    async def _route(self, session: CollectorSession, route_id: str) -> None:
+        await self._drop_stale_duplicates(session)
+        wanted = self._wanted
+        if session.connected and (not wanted or route_id in wanted):
+            self._last_address_by_serial[route_id] = session.address
+            self._seen_serials.add(route_id)
+            self._came_or_went(route_id)
+        if self._pi30_pairings or self._config.expected_pns:
+            # One is done. The next one behind its address gets a whole hold.
+            self._hold_since = None
+        self._signal_change()
+
+    async def _try_pi30(self, session: CollectorSession) -> bool:
+        """Ask a connection that is no SMG for PI30. True when that settled it.
+
+        The phone's order (`hub.dart`). A stick that greeted with a binary
+        heartbeat is binary already. One that answered nothing at all gets one
+        binary heartbeat, then one bare `QMN`. What cannot be named is closed
+        with a reason: nothing may read a stick that was guessed.
+        """
+        if not session.connected:
+            return False
+        try:
+            qmn = None
+            if session.framing is CollectorFraming.AT:
+                if not session.kept_after_silence:
+                    if self._may_try_pi30(session):
+                        await session.close("sent bytes that are neither Modbus nor PI30")
+                    return False
+                if not session.spoke_at:
+                    await session.probe_binary_heartbeat()
+            if session.framing is CollectorFraming.AT:
+                try:
+                    qmn = await session.pi30_command("QMN", self._config.txn_timeout_ms / 1000)
+                except TransactionFailed as err:
+                    raise _NotPi30("answered neither Modbus nor PI30") from err
+            await self._identify_pi30(session, qmn)
+        except _NotPi30 as err:
+            _LOGGER.warning("collector %s: %s", session.address, err)
+            await session.close(str(err))
+        except Exception:
+            _LOGGER.exception("PI30 identification failed for collector %s", session.address)
+            await session.close("PI30 identification failed")
+        return True
+
+    async def _identify_pi30(self, session: CollectorSession, qmn: str | None) -> None:
+        try:
+            qpi = await session.pi30_command("QPI")
+        except TransactionFailed as err:
+            raise _NotPi30(f"the inverter did not answer QPI: {err}") from err
+        # PI16 has QPIGS too, with its fields in other places: read as PI30 it
+        # gives plausible, wrong numbers.
+        if qpi != "PI30":
+            seen = printable(qpi) or "an unreadable text"
+            raise _NotPi30(f"not a PI30 inverter: QPI answered {seen}")
+        if qmn is None:
+            try:
+                qmn = await session.pi30_command("QMN")
+            except TransactionFailed as err:
+                self._diag(f"no QMN from {session.address}: {err}")
+        session.pi30_qmn = printable(qmn or "")
+        if session.collector_pn is None:
+            await self._ask_pn(session)
+        pn = session.collector_pn
+        if pn is None:
+            raise _NotPi30("a PI30 inverter behind a stick that did not tell its PN")
+        if not session.connected:
+            raise _NotPi30("it left while it was being identified")
+        session.pi30_ready = True
+        _LOGGER.info(
+            "collector %s is stick %s with a PI30 inverter (%s framing, %s)",
+            session.address,
+            pn,
+            session.framing.value,
+            session.pi30_qmn or "no model name",
+        )
+        await self._route(session, pn)
+
+    async def _ask_pn(self, session: CollectorSession) -> None:
+        if session.framing is CollectorFraming.BINARY:
+            await session.binary_heartbeat()
+            return
+        try:
+            value = await session.at_query("DTUPN")
+        except TransactionFailed as err:
+            self._diag(f"no AT+DTUPN from {session.address}: {err}")
+            return
+        if not AtResponse(command="DTUPN", value=value).is_unsupported:
+            session.collector_pn = printable(value, 64)
+
     async def _drop_stale_duplicates(self, session: CollectorSession) -> None:
-        """Close any OTHER session reporting the same inverter serial.
+        """Close any OTHER session reporting the same inverter serial, or PN.
 
         A collector that redials before we noticed the old socket die leaves
         two connections claiming one inverter. Keeping both would let two
@@ -617,7 +789,7 @@ class EybondAtHub:
         change under DHCP.
         """
         for key, other in list(self._sessions.items()):
-            if other is session or other.serial != session.serial:
+            if other is session or other.route_id != session.route_id:
                 continue
             # The newest connection is identified first, so the one that just
             # finished can be the older of the two.
@@ -626,7 +798,7 @@ class EybondAtHub:
                 return
             _LOGGER.info(
                 "inverter %s redialled from %s; dropping the older session",
-                session.serial,
+                session.route_id,
                 session.address,
             )
             await other.close("superseded by a newer connection")
@@ -652,7 +824,7 @@ class EybondAtHub:
         inverters down with it.
         """
         backoff = self._config.upstream_backoff_initial_s
-        while session.connected:
+        while session.connected and session.relays:
             try:
                 reader, writer = await asyncio.open_connection(
                     self._config.upstream_host, self._config.upstream_port

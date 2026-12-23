@@ -52,6 +52,7 @@ from .modbus_rtu import EXCEPTION_MASK
 DEFAULT_TXN_TIMEOUT_MS = 3000
 MAX_TXN_TIMEOUT_MS = 20000
 DEFAULT_MAX_QUEUED = 16
+TIMEOUT_REASON = "transaction timeout"
 
 
 class State(Enum):
@@ -153,8 +154,8 @@ class TxnScheduler:
         if self._state is State.OURS_PENDING:
             # Fail the waiter explicitly, or the poller blocks on a future that
             # nothing will ever resolve.
-            actions.append(Action(kind=ActionKind.FAIL_OURS, reason="transaction timeout"))
-        return actions + self._desync("transaction timeout")
+            actions.append(Action(kind=ActionKind.FAIL_OURS, reason=TIMEOUT_REASON))
+        return actions + self._desync(TIMEOUT_REASON)
 
     def abandon_ours(self, reason: str, now_ms: int) -> list[Action]:
         """Give up on the outstanding own request and free the line.

@@ -242,6 +242,7 @@ def hub_config_from(harvest_configs: list[dict]) -> HubConfig:
     base.expected_serials = tuple(
         s for s in (hc.get("inverter_serial") for hc in harvest_configs) if s
     )
+    base.expected_pns = tuple(s for s in (hc.get("collector_pn") for hc in harvest_configs) if s)
     return base
 
 
