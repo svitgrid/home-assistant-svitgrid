@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.40.0 — unreleased
+
+### Added
+- **Rules and calendar events can change an Anern EVO-4200 or EVO-6200** on its
+  SmartESS Wi-Fi stick, on a station that uses the Svitgrid cloud. A rule can
+  set the priorities, the two charge currents, and the voltages at which the
+  inverter goes to the grid and back to the battery (svitgrid D-3743).
+- **Your own values come back on time without the internet.** They are saved on
+  disk before a rule changes anything, and Home Assistant gives them back when
+  the rule ends, also after a restart. When the stick is away at that moment,
+  the values are kept and given back when it returns. A value that you choose
+  in the app or on the inverter while a rule runs stays. When the values cannot
+  be saved, for example on a full disk, the rule does not run.
+
+  On a station that works without the cloud, and on an Anern behind an ED
+  board that Home Assistant has adopted, rules still do not change it.
+
+### Fixed
+- **Home Assistant's log is no longer filled when the stored solar strings
+  cannot be read.** The file was tried again, with a traceback, at every
+  reading. It is now left alone for a minute after a failure.
+
 ## 0.39.0 — unreleased
 
 ### Added
