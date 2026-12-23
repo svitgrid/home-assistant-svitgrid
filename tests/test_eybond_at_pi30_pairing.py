@@ -199,7 +199,7 @@ class TestARunningStation:
         """A redial that was cut is refused once, and the next one is fine."""
 
         def refuse(bench):
-            bench.hub._refused.append(RefusedStick("10.0.0.9", bench.now + 1))
+            bench.hub._refused.append(RefusedStick("10.0.0.9", bench.hub.now + 1))
 
         _, misfits, _ = search(
             [AnenjiStick()], EVO_6200, running=ONE_ANENJI, exclude={SERIAL}, before=refuse
