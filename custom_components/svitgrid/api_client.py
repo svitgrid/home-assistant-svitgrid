@@ -37,6 +37,11 @@ async def async_integration_version(hass: Any) -> str | None:
     return await hass.async_add_executor_job(_integration_version)
 
 
+def version_header(integration_version: str | None) -> dict[str, str]:
+    """How a call says which build it is. The cloud takes silence for an old one."""
+    return {"x-integration-version": integration_version} if integration_version else {}
+
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -46,6 +51,16 @@ class SvitgridApiError(Exception):
 
 class BootstrapFailed(SvitgridApiError):
     """Generic bootstrap failure (5xx or unexpected response)."""
+
+
+class AddInverterRefused(SvitgridApiError):
+    """The cloud answered, and will not add this inverter."""
+
+    def __init__(self, status: int, code: str | None, message: str, detail: dict) -> None:
+        super().__init__(f"add_inverter refused (HTTP {status}, {code}): {message}")
+        self.code = code
+        self.message = message
+        self.detail = detail
 
 
 class DeviceNotFound(SvitgridApiError):
@@ -219,9 +234,11 @@ class SvitgridApiClient:
         # what it does not authorize while the poll's `envelopeEnforce` is
         # true, as the board and the phone do. The API stamps
         # `envelopeCapable` from this header.
-        headers = {"x-api-key": api_key, "X-Envelope-Enforced": "1"}
-        if integration_version:
-            headers["x-integration-version"] = integration_version
+        headers = {
+            "x-api-key": api_key,
+            "X-Envelope-Enforced": "1",
+            **version_header(integration_version),
+        }
         # svitgrid D-3732: an OCPP charger's URL names this address; the API
         # stores it as the host's `lanIp`, as it does for an edge board.
         if lan_ip:
@@ -620,6 +637,7 @@ class SvitgridApiClient:
         api_key: str,
         preset_id: str | None = None,
         inverter: dict[str, Any] | None = None,
+        integration_version: str | None = None,
     ) -> dict[str, Any]:
         """POST /api/v1/ha/inverters — register an additional inverter under
         this add-on's edge device. Exactly one of preset_id / inverter.
@@ -629,8 +647,17 @@ class SvitgridApiClient:
             raise SvitgridApiError("add_inverter requires exactly one of preset_id or inverter")
         body: dict[str, Any] = {"presetId": preset_id} if preset_id else {"inverter": inverter}
         url = f"{self._base}/api/v1/ha/inverters"
-        async with self._session.post(url, headers={"x-api-key": api_key}, json=body) as resp:
+        headers = {"x-api-key": api_key, **version_header(integration_version)}
+        async with self._session.post(url, headers=headers, json=body) as resp:
             if resp.status >= 400:
+                try:
+                    detail = await resp.json()
+                except Exception:  # noqa: BLE001 -- not JSON, so no reason given
+                    detail = None
+                if resp.status < 500 and isinstance(detail, dict):
+                    raise AddInverterRefused(
+                        resp.status, detail.get("code"), str(detail.get("error") or ""), detail
+                    )
                 raise SvitgridApiError(
                     f"add_inverter failed: HTTP {resp.status}: {await _err(resp)}"
                 )

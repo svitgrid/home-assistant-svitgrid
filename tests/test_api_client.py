@@ -16,6 +16,7 @@ _MANIFEST_PATH = _REPO_ROOT / "custom_components" / "svitgrid" / "manifest.json"
 _MANIFEST_VERSION = json.loads(_MANIFEST_PATH.read_text())["version"]
 
 from custom_components.svitgrid.api_client import (
+    AddInverterRefused,
     BootstrapFailed,
     BootstrapWindowExpired,
     CommandAckFailed,
@@ -443,6 +444,21 @@ class TestAddInverter:
         client = SvitgridApiClient(session, api_base="https://api.example")
         with pytest.raises(SvitgridApiError):
             await client.add_inverter(api_key="k", preset_id="p")
+
+    async def test_it_says_which_build_this_is(self):
+        session, _ = _mock_session_with_response(200, {"inverterId": "ha-x"})
+        client = SvitgridApiClient(session, api_base="https://api.example")
+        await client.add_inverter(api_key="k", preset_id="p", integration_version="0.39.0")
+        assert session.post.call_args.kwargs["headers"]["x-integration-version"] == "0.39.0"
+
+    async def test_a_refusal_carries_its_reason(self):
+        body = {"code": "ADDON_TOO_OLD", "error": "too old", "minAddonVersion": "0.39.0"}
+        session, _ = _mock_session_with_response(422, body)
+        client = SvitgridApiClient(session, api_base="https://api.example")
+        with pytest.raises(AddInverterRefused) as err:
+            await client.add_inverter(api_key="k", preset_id="p")
+        assert (err.value.code, err.value.message) == ("ADDON_TOO_OLD", "too old")
+        assert err.value.detail["minAddonVersion"] == "0.39.0"
 
     async def test_neither_preset_nor_inverter_raises_before_request(self):
         session, _ = _mock_session_with_response(200, {})
