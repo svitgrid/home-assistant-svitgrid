@@ -30,6 +30,8 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from .api_client import DeviceEvicted
+
 _LOGGER = logging.getLogger(__name__)
 
 FETCH_INTERVAL_S = 300
@@ -91,10 +93,13 @@ class OutageSchedule:
 async def fetch_once(
     holder: OutageSchedule, api_client: Any, api_key: str, *, now_s: float
 ) -> None:
-    """Ask the cloud once. Keeps a good answer; any failure keeps the last one."""
+    """Ask the cloud once. Keeps a good answer; any failure keeps the last one.
+    Raises `DeviceEvicted` when the key was revoked."""
     holder.attempted_at = now_s
     try:
         body = await api_client.get_island_outage_schedule(api_key)
+    except DeviceEvicted:
+        raise
     except Exception as err:  # noqa: BLE001
         _LOGGER.info("Outage schedule not fetched, keeping the last one: %s", err)
         return
@@ -118,14 +123,22 @@ async def run_outage_schedule_loop(
     api_key: str,
     now: Callable[[], float] = time.time,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    on_revoked: Callable[[], Awaitable[Any]] | None = None,
 ) -> None:
-    """Fetch the schedule once every interval, from the saved time on."""
+    """Fetch the schedule once every interval, from the saved time on. Ends after
+    `on_revoked`, which is awaited when the key was revoked. Without it, such an
+    answer is a failure like another."""
     await holder.load()
     while True:
         last = holder.attempted_at
         await sleep(seconds_until_due(None if last is None else {"fetchedAt": last}, now()))
         try:
             await fetch_once(holder, api_client, api_key, now_s=now())
+        except DeviceEvicted as err:
+            _LOGGER.info("Outage schedule not fetched, the key was revoked: %s", err)
+            if on_revoked is not None:
+                await on_revoked()
+                return
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Outage schedule fetch failed")
             holder.attempted_at = now()

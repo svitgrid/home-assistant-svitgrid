@@ -330,9 +330,12 @@ class SvitgridApiClient:
         `{region, group, factual}`, `factual` holding only the household's
         group. Sends no readings. Raises on any non-2xx, including the 404 of
         an API that predates the route, so the caller keeps the last answer.
+        `DeviceEvicted` on a 410: the key was revoked.
         """
         url = f"{self._base}/api/v1/island-outage-schedule"
         async with self._session.get(url, headers={"x-api-key": api_key}) as resp:
+            if resp.status == 410:
+                raise DeviceEvicted(await _err(resp))
             if resp.status >= 400:
                 raise SvitgridApiError(
                     f"island outage schedule failed: status={resp.status} body={await _err(resp)}"

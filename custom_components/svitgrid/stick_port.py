@@ -36,5 +36,7 @@ def _waits_for_a_hub(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     lifecycle = state.get("lifecycle")
     if lifecycle is None or lifecycle.state == DEPROVISIONED or state.get("eybond_hub"):
         return False
+    if state.get("sticks_closed"):
+        return False
     inverters = entry.data.get("inverters") or []
     return any(is_eybond_harvest(inverter.get("harvest_config")) for inverter in inverters)

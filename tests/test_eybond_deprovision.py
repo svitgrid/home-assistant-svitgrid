@@ -28,6 +28,7 @@ from custom_components.svitgrid.api_client import (
 from custom_components.svitgrid.const import DOMAIN
 from custom_components.svitgrid.eybond_at import setup as eybond_setup
 from custom_components.svitgrid.eybond_at.session import CollectorSession
+from custom_components.svitgrid.keystore import SvitgridKeystore
 from custom_components.svitgrid.lifecycle import DEPROVISIONED
 from custom_components.svitgrid.signing import generate_keypair, serialize_private_key
 
@@ -407,3 +408,135 @@ async def test_one_of_two_inverters_is_deleted(station):
     config = station.hub(entry)._config
     assert (config.expected_collectors, config.expected_serials) == (1, ("99432604107106",))
     assert station.client.ack_command.await_args.kwargs["body"]["success"] is True
+
+
+# ── a true island ──────────────────────────────────────────────────────────
+
+REFUSAL = {"error": "Device key revoked", "nextReportAfterSec": 3600, "stop": False}
+
+
+@pytest.fixture
+async def island(station):
+    """Paired with the cloud, and the cloud copy is off: no poll and no upload.
+    Another inverter of it is read over the LAN."""
+    client, hass = station.client, station.hass
+    client.report_island_status = AsyncMock(return_value=(200, {"accepted": 1}))
+    client.get_island_outage_schedule = AsyncMock(side_effect=OSError("offline"))
+    client.get_register_spec = AsyncMock(return_value=None)
+    station.keys = SvitgridKeystore(hass)
+    await station.keys.save(
+        api_key="k", public_key_hex="04" + "b" * 128, private_key_pem="pem",
+        signing_key_id="s", trusted_key_ids=[], trusted_public_keys_hex={},
+    )  # fmt: skip
+    await station.keys.async_add_island_key("phone-1", "i" * 43, label="p", paired_at="2026")
+    station.lan_reads = []
+
+    async def read_over_lan(**kw):
+        station.lan_reads.append(kw["inverter_id"])
+        await asyncio.Event().wait()
+
+    async def make(stick, **data):
+        made = station.entry(stick, cloud_ingest_enabled=False, **data)
+        deye = {
+            **made.data["inverters"][0],
+            "inverter_id": "deye",
+            "harvest_config": {
+                "protocol": "solarman_v5", "ip": "127.0.0.1", "port": 1, "slave_id": 1,
+                "model_id": "deye_sg04lp3", "logger_serial": "1234567890",
+            },
+        }  # fmt: skip
+        hass.config_entries.async_update_entry(
+            made, data={**made.data, "inverters": [*made.data["inverters"], deye]}
+        )
+        return made
+
+    station.island = make
+    with (
+        patch(ROOT + "run_direct_harvest_loop", read_over_lan),
+        patch(ROOT + "run_settings_sync_loop", AsyncMock()),  # it would dial the Deye
+        patch(ROOT + "island_report.build_report", AsyncMock(return_value=[{"inverterId": "x"}])),
+    ):
+        yield station
+
+
+def _refused_report(client):
+    client.report_island_status.return_value = (410, REFUSAL)
+
+
+def _refused_schedule(client):
+    client.report_island_status.return_value = (200, {"nextReportAfterSec": 3600, "stop": True})
+    client.get_island_outage_schedule.side_effect = DeviceEvicted("Device key revoked")
+
+
+@pytest.mark.parametrize("stick", [ANENJI, ANERN], ids=["anenji", "anern"])
+@pytest.mark.parametrize("refuse", [_refused_report, _refused_schedule])
+async def test_a_true_island_whose_key_is_revoked_lets_its_stick_go(island, stick, refuse):
+    reloaded = island.reload_for_real()
+    refuse(island.client)
+    entry = await island.island(stick)
+    await island.start(entry)
+    await until(lambda: reloaded == ["e1"] and entry.entry_id in island.hass.data[DOMAIN])
+    await until(lambda: "sticks_closed" in island.state(entry))
+    assert island.hub(entry) is None and not await island.is_called()
+    # The rest of the island goes on.
+    state = island.state(entry)
+    assert island.lan_reads == ["deye", "deye"] and state["lifecycle"].active
+    assert set(await island.keys.async_get_island_keys()) == {"i" * 43}
+    assert state["scheduler_task"] is not None and not state["scheduler_task"].done()
+    assert "re-pair" in state["activity"].diagnostics_line()
+    # Also after a restart, and the cloud is not asked any more.
+    island.client.report_island_status.reset_mock()
+    island.client.get_island_outage_schedule.reset_mock()
+    await async_unload_entry(island.hass, entry)
+    assert await island.start(entry) is None and not await island.is_called()
+    island.client.report_island_status.assert_not_called()
+    island.client.get_island_outage_schedule.assert_not_called()
+    assert reloaded == ["e1"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 429, 500])
+async def test_another_answer_leaves_a_true_island_alone(island, status):
+    reloaded = island.reload_for_real()
+    island.client.report_island_status.return_value = (status, REFUSAL)
+    entry = await island.island(ANENJI)
+    hub = await island.start(entry)
+    await until(lambda: island.client.report_island_status.await_count)
+    await asyncio.sleep(0.05)
+    assert island.hub(entry) is hub and reloaded == [] and await island.is_called()
+
+
+async def test_an_island_without_a_cloud_pairing_is_never_asked(island):
+    _refused_report(island.client)
+    entry = await island.island(ANENJI, local_only=True, api_key=None)
+    hub = await island.start(entry)
+    await asyncio.sleep(0.05)
+    assert island.hub(entry) is hub and await island.is_called()
+    island.client.report_island_status.assert_not_called()
+    island.client.get_island_outage_schedule.assert_not_called()
+
+
+async def test_a_new_pairing_of_a_closed_island_reads_the_stick(island):
+    """Its device is another one, so the old answer does not count for it."""
+    island.reload_for_real()
+    _refused_report(island.client)
+    old = await island.island(ANENJI)
+    await island.start(old)
+    await until(lambda: island.hub(old) is None and old.entry_id in island.hass.data[DOMAIN])
+    await until(lambda: "sticks_closed" in island.state(old))
+    island.client.report_island_status.return_value = (200, {"accepted": 1})
+    new = await island.island(ANENJI, device="ed-2", entry_id="e2", api_key="new-key")
+    assert await island.start(new) is not None
+    assert await island.is_called()
+
+
+async def test_a_true_island_without_a_stick_stays_as_it_is(island):
+    reloaded = island.reload_for_real()
+    _refused_report(island.client)
+    entry = await island.island(ANENJI)
+    deye = entry.data["inverters"][1]
+    island.hass.config_entries.async_update_entry(entry, data={**entry.data, "inverters": [deye]})
+    await island.start(entry)
+    await until(lambda: island.client.report_island_status.await_count)
+    await asyncio.sleep(0.05)
+    assert reloaded == [] and island.lan_reads == ["deye"]
+    assert "re-pair" not in island.state(entry)["activity"].diagnostics_line()

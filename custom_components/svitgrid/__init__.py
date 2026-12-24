@@ -1163,6 +1163,36 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _LOGGER.exception("entity_map preset refresh failed")
 
     eybond_inverters: list[dict] = []
+    # A true island neither polls nor uploads, so it hears of its removal from the
+    # cloud in the answer to its report or to the fetch of the outage schedule.
+    # The phone reads the Wi-Fi sticks from then on, so they are let go. The rest
+    # of the island needs no cloud and goes on: the other inverters, the calendar,
+    # the phones' keys and the history (svitgrid D-3743).
+    has_stick = any(is_eybond_harvest(inv.get("harvest_config")) for inv in inverters)
+    reports = loops_active and true_island and not local_only and bool(api_key)
+    sticks_closed = reports and has_stick and await store.key_revoked()
+    if sticks_closed:
+        activity.set_lifecycle(DEPROVISIONED, "the cloud key was revoked")
+        _LOGGER.warning(
+            "The station or its Home Assistant integration was removed in the Svitgrid app. "
+            "The inverters on a Wi-Fi stick are not read here any more. Pair again to read them"
+        )
+
+    async def _key_revoked() -> None:
+        nonlocal sticks_closed
+        if sticks_closed:
+            return  # both loops can hear of it
+        sticks_closed = True
+        await store.note_key_revoked()
+
+        async def _reload_without_sticks() -> None:
+            await hass.config_entries.async_reload(entry.entry_id)
+            await stick_port.async_pass_on(hass, entry)
+
+        # A task of its own: the reload ends the loop that calls this.
+        hass.async_create_task(_reload_without_sticks(), "svitgrid_let_sticks_go")
+
+    on_revoked = _key_revoked if has_stick else None
     # "Read now" per direct-harvest inverter (button, panel, app poll_now).
     read_now_triggers: dict[str, ReadNowTrigger] = {}
     # Last successful settings read per inverter, filled by the settings-sync
@@ -1205,6 +1235,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 # below); a second reader would collide with the box.
                 continue
             if is_eybond_harvest(harvest_config):
+                if sticks_closed:
+                    continue
                 # EyBond/SmartESS collectors share ONE listener: they dial us,
                 # and a listener per inverter would collide on port 8899. They
                 # are collected here and started together after the loop.
@@ -1550,7 +1582,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # count a station whose readings never leave this install. Only a
         # cloud-paired true island reports: a local-only entry has no key,
         # and with the cloud copy on the readings already count it.
-        if true_island and not local_only and api_key and store is not None:
+        if reports and not sticks_closed:
             island_inverters = [
                 (inv["inverter_id"], "ha")
                 for inv in inverters
@@ -1562,6 +1594,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     api_client=api_client,
                     api_key=api_key,
                     inverters=lambda: list(island_inverters),
+                    on_revoked=on_revoked,
                 ),
                 name="svitgrid_island_report",
             )
@@ -1573,7 +1606,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 household_key(entry)
             ] = schedule
             outage_schedule_task = hass.async_create_background_task(
-                run_outage_schedule_loop(holder=schedule, api_client=api_client, api_key=api_key),
+                run_outage_schedule_loop(
+                    holder=schedule, api_client=api_client, api_key=api_key, on_revoked=on_revoked
+                ),
                 name="svitgrid_outage_schedule",
             )
     elif lifecycle is not None:
@@ -1720,6 +1755,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "mqtt_control": control,
         "read_now": read_now_triggers,
         "true_island": true_island,
+        **({"sticks_closed": True} if sticks_closed else {}),
         "settings_snapshots": settings_snapshots,
         "telemetry_inverter_ids": {
             inv["inverter_id"]

@@ -178,7 +178,8 @@ async def report_once(
         # an hour.
         state = {"lastAttemptAt": now_s, "nextReportAfterSec": DEFAULT_INTERVAL_S, "stop": False}
     await store.set_island_report_state(state)
-    return state
+    # Not saved: `ReadingStore.note_key_revoked` keeps it for the device.
+    return state | {"revoked": True} if status == 410 else state
 
 
 async def run_island_report_loop(
@@ -189,8 +190,10 @@ async def run_island_report_loop(
     inverters: Callable[[], list[tuple[str, str]]],
     now: Callable[[], float] = time.time,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    on_revoked: Callable[[], Awaitable[Any]] | None = None,
 ) -> None:
-    """Report on the cloud's schedule until it says stop."""
+    """Report on the cloud's schedule until it says stop, or until it answers
+    410, the key was revoked, and `on_revoked` is there to be awaited."""
     try:
         state = await store.get_island_report_state()
     except Exception:  # noqa: BLE001
@@ -209,6 +212,9 @@ async def run_island_report_loop(
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Island report failed")
             state = {"lastAttemptAt": now(), "nextReportAfterSec": DEFAULT_INTERVAL_S}
+        if state.get("revoked") and on_revoked is not None:
+            await on_revoked()
+            return
         if state.get("stop") is True:
             _LOGGER.info(
                 "Island report: the cloud asked this island to stop reporting; "

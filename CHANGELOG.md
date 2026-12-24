@@ -41,6 +41,12 @@
   several inverters in the app, Home Assistant takes an inverter on a SmartESS
   Wi-Fi stick out of its setup and does not wait for that stick any more. The
   other inverters are read as before (svitgrid D-3743).
+- **An island lets its Wi-Fi stick go, too.** With the cloud copy off, Home
+  Assistant did not notice that you removed the station or the integration in
+  the app, and kept calling the stick. Now it stops within about 5 minutes when
+  it is online. The diagnostics sensor says that the device was removed. The
+  other inverters, the calendar, the history and the access of your phones on
+  the home network stay (svitgrid D-3743).
 - **"Add an inverter" offers the Wi-Fi stick.** The form read a connection it
   never asked for. The inverter is made from its preset, so the cloud knows its
   model and accepts its settings.

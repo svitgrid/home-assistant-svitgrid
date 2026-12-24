@@ -13,7 +13,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from custom_components.svitgrid.api_client import SvitgridApiClient, SvitgridApiError
+from custom_components.svitgrid.api_client import (
+    DeviceEvicted,
+    SvitgridApiClient,
+    SvitgridApiError,
+)
 from custom_components.svitgrid.outage_schedule import (
     FETCH_INTERVAL_S,
     OutageSchedule,
@@ -181,3 +185,28 @@ async def test_an_outage_published_half_an_hour_ahead_reaches_the_island_before_
         )
     assert seen_at and seen_at[0] < starts_at, "the outage reached the island after it began"
     assert seen_at[0] - published_at <= 5 * 60
+
+
+@pytest.mark.parametrize(("status", "error"), [(410, DeviceEvicted), (401, SvitgridApiError)])
+async def test_client_tells_a_revoked_key_from_another_refusal(status, error):
+    resp = AsyncMock()
+    resp.status = status
+    resp.text = AsyncMock(return_value="no")
+    session = MagicMock()
+    session.get.return_value.__aenter__ = AsyncMock(return_value=resp)
+    session.get.return_value.__aexit__ = AsyncMock(return_value=False)
+    client = SvitgridApiClient(session, "https://api.example.test")
+    with pytest.raises(SvitgridApiError) as raised:
+        await client.get_island_outage_schedule("k")
+    assert type(raised.value) is error
+
+
+async def test_a_revoked_key_ends_the_loop_after_its_callback():
+    client = MagicMock()
+    client.get_island_outage_schedule = AsyncMock(side_effect=DeviceEvicted("gone"))
+    revoked = AsyncMock()
+    await run_outage_schedule_loop(
+        holder=OutageSchedule(_MemStore()), api_client=client, api_key="k",
+        now=lambda: NOW, sleep=AsyncMock(), on_revoked=revoked,
+    )  # fmt: skip
+    revoked.assert_awaited_once()
