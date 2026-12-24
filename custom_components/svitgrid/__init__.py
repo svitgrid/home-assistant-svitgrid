@@ -1623,7 +1623,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     eybond_hub = eybond_tasks = None
     async with pi30_leaving.stick_port(hass):
         held_only = await pi30_leaving.holds_to_keep(
-            hass, entry, eybond_inverters, edge_inverter_ids, closed=not loops_active
+            hass,
+            entry,
+            eybond_inverters,
+            edge_inverter_ids,
+            closed=not loops_active or sticks_closed,
         )
         if eybond_inverters or held_only:
             # One hub, N sessions, routed by the serial each collector reports.
@@ -1725,7 +1729,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             sticks.watch(pi30_executors, kept)
         except Exception:  # never block setup -- fail-open
             _LOGGER.exception("The commands of an EyBond inverter could not be set up")
-        if lifecycle is not None and lifecycle.state == DEPROVISIONED:
+        if sticks_closed or (lifecycle is not None and lifecycle.state == DEPROVISIONED):
             # From an earlier run, or the cloud answered while the hub started.
             await sticks.station_deleted()
 

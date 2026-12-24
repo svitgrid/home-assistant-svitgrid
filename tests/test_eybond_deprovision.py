@@ -643,3 +643,25 @@ async def test_a_true_island_without_a_stick_stays_as_it_is(island):
     await asyncio.sleep(0.05)
     assert reloaded == [] and island.lan_reads == ["deye"]
     assert "re-pair" not in island.state(entry)["activity"].diagnostics_line()
+
+
+async def test_a_closed_island_gives_back_the_value_that_it_owes(island):
+    """Its hub is for that alone, and a second closed island gets no hold."""
+    reloaded = island.reload_for_real()
+    store = pi30_hold_store(island.hass)
+    hold = Hold("cmd-1", 2**42, {"maxChargeCurrent": Row(60, (80,))})
+    entry = await island.island(ANERN)
+    neighbour = await island.island(ANENJI, device="ed-9", entry_id="e9", inverter_id="other")
+    await island.start(entry)
+    await store.save("ha-xyz", "max_charge_current", hold, ())
+    await island.start(neighbour)
+    for one in (entry, neighbour):
+        await island.state(one)["store"].note_key_revoked()
+    for one in (neighbour, entry):
+        await island.hass.config_entries.async_reload(one.entry_id)
+    await asyncio.sleep(0.3)
+    assert reloaded == ["e9", "e1"], "they do not reload each other"
+    assert island.hub(entry) is None, "no form or loop may use it"
+    assert island.state(entry)["sticks"] is not None and await island.is_called()
+    (held,) = (await store.open_holds())["ha-xyz"].values()
+    assert held.reached, "it is due now, not when the event ends"

@@ -463,6 +463,7 @@ def _with_the_port(hass, entry: ConfigEntry) -> ConfigEntry | None:
         state = hass.data.get(DOMAIN, {}).get(other.entry_id)
         lifecycle = state.get("lifecycle") if isinstance(state, dict) else None
         deleted = lifecycle is not None and lifecycle.state == DEPROVISIONED
+        deleted = deleted or (isinstance(state, dict) and state.get("sticks_closed", False))
         if other.entry_id != entry.entry_id and other.state in _HAS_THE_PORT and not deleted:
             return other
     return None
