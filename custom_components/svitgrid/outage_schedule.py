@@ -8,7 +8,9 @@ The add-on does not know its household's region or group, and the public
 `GET /api/v1/outages/:region` wants a Firebase ID token, so it asks
 `GET /api/v1/island-outage-schedule` with its cloud API key. The answer is
 `{region, group, factual}`, `factual` holding only the household's group in
-the region document's shape. The call sends no readings.
+the region document's shape. The call sends no readings. Since svitgrid D-3743
+the answer also has `inverterIds`, the inverters of this device, which
+`cloud_inverters.py` reads.
 
 At most once every 5 minutes, the outage scraper's own cadence: an
 oblenergo can publish an outage under an hour before it starts (Lviv,
@@ -92,9 +94,10 @@ class OutageSchedule:
 
 async def fetch_once(
     holder: OutageSchedule, api_client: Any, api_key: str, *, now_s: float
-) -> None:
-    """Ask the cloud once. Keeps a good answer; any failure keeps the last one.
-    Raises `DeviceEvicted` when the key was revoked."""
+) -> dict | None:
+    """Ask the cloud once, and return a good answer as it came. Keeps its
+    schedule; any failure keeps the last one. Raises `DeviceEvicted` when the key
+    was revoked."""
     holder.attempted_at = now_s
     try:
         body = await api_client.get_island_outage_schedule(api_key)
@@ -102,11 +105,11 @@ async def fetch_once(
         raise
     except Exception as err:  # noqa: BLE001
         _LOGGER.info("Outage schedule not fetched, keeping the last one: %s", err)
-        return
+        return None
     answer = _valid(body)
     if answer is None:
         _LOGGER.warning("Outage schedule: the cloud's answer is malformed, keeping the last one")
-        return
+        return None
     await holder.keep(answer, now_s)
     _LOGGER.debug(
         "Outage schedule fetched: region=%s group=%s days=%d",
@@ -114,6 +117,7 @@ async def fetch_once(
         answer["group"],
         len(answer["factual"]),
     )
+    return body
 
 
 async def run_outage_schedule_loop(
@@ -124,16 +128,19 @@ async def run_outage_schedule_loop(
     now: Callable[[], float] = time.time,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     on_revoked: Callable[[], Awaitable[Any]] | None = None,
+    on_answer: Callable[[dict, float], Awaitable[Any]] | None = None,
 ) -> None:
     """Fetch the schedule once every interval, from the saved time on. Ends after
     `on_revoked`, which is awaited when the key was revoked, and again at the next
-    fetch when it fails. Without it, such an answer is a failure like another."""
+    fetch when it fails. Without it, such an answer is a failure like another.
+    `on_answer` gets each good answer and the time it was asked for."""
     await holder.load()
     while True:
         last = holder.attempted_at
         await sleep(seconds_until_due(None if last is None else {"fetchedAt": last}, now()))
+        body, asked_at = None, now()
         try:
-            await fetch_once(holder, api_client, api_key, now_s=now())
+            body = await fetch_once(holder, api_client, api_key, now_s=asked_at)
         except DeviceEvicted as err:
             _LOGGER.info("Outage schedule not fetched, the key was revoked: %s", err)
             if on_revoked is not None:
@@ -145,3 +152,8 @@ async def run_outage_schedule_loop(
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Outage schedule fetch failed")
             holder.attempted_at = now()
+        if body is not None and on_answer is not None:
+            try:
+                await on_answer(body, asked_at)
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("The inverters that the cloud lists were not compared")

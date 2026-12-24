@@ -291,6 +291,22 @@ vendor relay. Sharing a scheduler would attribute one collector's response to
 another's request, and with no transaction id nothing downstream could detect
 it.
 
+### An inverter that the owner deletes in the app
+
+The phone can take its stick back at once, so the hub must stop calling it. With
+the cloud copy on, the command `remove_inverter` says so. A true island polls no
+command. It compares the inverters in the answer for the outage schedule instead
+(`cloud_inverters.py`, `inverterIds`). An inverter goes only when all of this is
+true:
+
+- The hub reads it through a Wi-Fi stick. An inverter on the local network stays.
+- An earlier list named it.
+- Two answers in a row, 5 minutes to an hour apart, leave it out, and name
+  another inverter of this setup.
+- No inverter was added since the first of the two.
+
+No list (an older API), an empty one, or an error changes nothing.
+
 ### Which inverter is which
 
 The collector says so. `harvest_config.inverter_serial` is the routing key,

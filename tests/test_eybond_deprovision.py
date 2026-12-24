@@ -555,6 +555,47 @@ async def test_a_new_pairing_of_a_closed_island_reads_the_stick(island):
     assert await island.is_called()
 
 
+def _cloud_lists(island, *inverter_ids):
+    answer = {"region": None, "group": None, "factual": [], "inverterIds": list(inverter_ids)}
+    island.client.get_island_outage_schedule.side_effect = None
+    island.client.get_island_outage_schedule.return_value = answer
+
+
+@pytest.mark.parametrize("stick", [ANENJI, ANERN], ids=["anenji", "anern"])
+async def test_a_true_island_lets_the_stick_of_a_deleted_inverter_go(island, stick):
+    """It polls no command, so it hears it in the list of its inverters."""
+    reloaded = island.reload_for_real()
+    entry = await island.island(stick)
+    gone = entry.data["inverters"][0]["inverter_id"]
+    _cloud_lists(island, gone, "deye")
+    asked = island.client.get_island_outage_schedule
+    with patch(ROOT + "outage_schedule.FETCH_INTERVAL_S", 0.05):
+        hub = await island.start(entry)
+        await until(lambda: asked.await_count >= 3)
+        assert island.hub(entry) is hub and await island.is_called()
+        _cloud_lists(island, "deye")
+        await until(lambda: reloaded and entry.entry_id in island.hass.data[DOMAIN])
+        await asyncio.sleep(0.2)
+    assert reloaded == ["e1"] and [i["inverter_id"] for i in entry.data["inverters"]] == ["deye"]
+    assert island.hub(entry) is None and not await island.is_called()
+    assert island.lan_reads == ["deye", "deye"] and island.state(entry)["lifecycle"].active
+
+
+async def test_a_deleted_lan_inverter_stays_on_a_true_island(island):
+    reloaded = island.reload_for_real()
+    entry = await island.island(ANENJI)
+    stick = entry.data["inverters"][0]["inverter_id"]
+    asked = island.client.get_island_outage_schedule
+    _cloud_lists(island, stick, "deye")
+    with patch(ROOT + "outage_schedule.FETCH_INTERVAL_S", 0.05):
+        await island.start(entry)
+        await until(lambda: asked.await_count >= 2)
+        _cloud_lists(island, stick)
+        seen = asked.await_count
+        await until(lambda: asked.await_count >= seen + 4)
+    assert reloaded == [] and len(entry.data["inverters"]) == 2
+
+
 async def test_a_true_island_without_a_stick_stays_as_it_is(island):
     reloaded = island.reload_for_real()
     _refused_report(island.client)

@@ -116,10 +116,10 @@ async def apply_add_inverter(hass, entry, inverter: dict) -> None:
     hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
 
 
-async def apply_remove_inverter(hass, entry, inverter_id: str) -> None:
-    """Take the inverter out of the entry and reload. The caller has checked
-    that it is there, and that it is not the last one."""
-    left = [i for i in entry.data["inverters"] if i["inverter_id"] != inverter_id]
+async def apply_remove_inverter(hass, entry, *inverter_ids: str) -> None:
+    """Take the inverters out of the entry and reload. The caller has checked
+    that they are there, and that another one stays."""
+    left = [i for i in entry.data["inverters"] if i["inverter_id"] not in inverter_ids]
     _suppress_listener_reload(hass)
     hass.config_entries.async_update_entry(entry, data={**entry.data, "inverters": left})
     hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))

@@ -39,8 +39,9 @@
   as the port is free (svitgrid D-3743).
 - **One deleted inverter lets its Wi-Fi stick go, too.** When you delete one of
   several inverters in the app, Home Assistant takes an inverter on a SmartESS
-  Wi-Fi stick out of its setup and does not wait for that stick any more. The
-  other inverters are read as before (svitgrid D-3743).
+  Wi-Fi stick out of its setup and does not wait for that stick any more. With
+  the cloud copy off this takes up to about 10 minutes online. The other
+  inverters are read as before (svitgrid D-3743).
 - **An island lets its Wi-Fi stick go, too.** With the cloud copy off, Home
   Assistant did not notice that you removed the station or the integration in
   the app, and kept calling the stick. Now it stops within about 5 minutes when

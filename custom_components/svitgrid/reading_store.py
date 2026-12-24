@@ -1105,6 +1105,22 @@ class ReadingStore:
     async def get_outage_schedule_state(self) -> dict | None:
         return await self._hass.async_add_executor_job(self._get_outage_schedule_state_sync)
 
+    # What the cloud's list of this device's inverters said (cloud_inverters).
+    def _get_cloud_inverters_sync(self) -> dict | None:
+        value = self._get_meta_sync(self._lifecycle_key("cloud_inverters"))
+        try:
+            state = json.loads(value) if value else None
+        except ValueError:
+            return None
+        return state if isinstance(state, dict) else None
+
+    async def get_cloud_inverters(self) -> dict | None:
+        return await self._hass.async_add_executor_job(self._get_cloud_inverters_sync)
+
+    async def set_cloud_inverters(self, state: dict) -> None:
+        key = self._lifecycle_key("cloud_inverters")
+        await self._hass.async_add_executor_job(self._set_meta_sync, key, json.dumps(state))
+
     async def island_report_rows(
         self, inverter_id: str, since_iso: str
     ) -> tuple[dict | None, list[tuple[str, dict]]]:

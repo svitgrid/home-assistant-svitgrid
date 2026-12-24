@@ -223,3 +223,20 @@ async def test_a_failed_callback_is_logged_and_tried_again(caplog):
     )  # fmt: skip
     assert revoked.await_count == 2 and "no space left on device" in caplog.text
     assert [c.args[0] for c in sleep.await_args_list] == [0, FETCH_INTERVAL_S]
+
+
+async def test_every_good_answer_is_handed_on_and_a_failure_there_ends_nothing(caplog):
+    good = ANSWER | {"inverterIds": ["a"]}
+    client = MagicMock()
+    client.get_island_outage_schedule = AsyncMock(
+        side_effect=[good, OSError("offline"), {"inverterIds": ["a"]}, good, DeviceEvicted("gone")]
+    )
+    on_answer = AsyncMock(side_effect=[OSError("no space left on device"), None])
+    holder = OutageSchedule(_MemStore())
+    await run_outage_schedule_loop(
+        holder=holder, api_client=client, api_key="k", now=lambda: NOW, sleep=AsyncMock(),
+        on_revoked=AsyncMock(), on_answer=on_answer,
+    )  # fmt: skip
+    assert [c.args for c in on_answer.await_args_list] == [(good, NOW), (good, NOW)]
+    assert "no space left on device" in caplog.text
+    assert "inverterIds" not in holder.current()

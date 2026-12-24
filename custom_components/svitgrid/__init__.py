@@ -35,6 +35,7 @@ from .bms_packs import BmsPackStore
 from .bms_temperature import household_bms_states
 from .bootstrap import run_first_time
 from .cloud_endpoint_handler import probe_endpoint_auth
+from .cloud_inverters import async_note_answer
 from .command_poller import run_loop as run_command_loop
 from .const import (
     COMMAND_POLL_INTERVAL_S,
@@ -1599,6 +1600,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 ),
                 name="svitgrid_island_report",
             )
+            # Those that a board has are not read through their stick here.
+            hub_ids = [inv["inverter_id"] for inv in eybond_inverters]
             # The outage schedule, the one public dataset an island may take
             # from the cloud (svitgrid D-2153), for the Telegram warning before
             # a scheduled outage. Same gate as the report: a guest has no key.
@@ -1608,7 +1611,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             ] = schedule
             outage_schedule_task = hass.async_create_background_task(
                 run_outage_schedule_loop(
-                    holder=schedule, api_client=api_client, api_key=api_key, on_revoked=on_revoked
+                    holder=schedule,
+                    api_client=api_client,
+                    api_key=api_key,
+                    on_revoked=on_revoked,
+                    on_answer=functools.partial(async_note_answer, hass, entry, store, hub_ids)
+                    if hub_ids
+                    else None,
                 ),
                 name="svitgrid_outage_schedule",
             )
