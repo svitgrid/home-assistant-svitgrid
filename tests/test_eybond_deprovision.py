@@ -29,6 +29,7 @@ from custom_components.svitgrid.const import DOMAIN
 from custom_components.svitgrid.eybond_at import setup as eybond_setup
 from custom_components.svitgrid.eybond_at.session import CollectorSession
 from custom_components.svitgrid.lifecycle import DEPROVISIONED
+from custom_components.svitgrid.signing import generate_keypair, serialize_private_key
 
 from .test_init_harvest_wiring import _make_entry
 
@@ -380,3 +381,29 @@ async def test_only_a_living_station_that_waits_for_the_port_is_reloaded(station
     await until(lambda: station.state(old)["eybond_hub"] is None)
     await asyncio.sleep(0.1)
     assert reloaded == []
+
+
+async def test_one_of_two_inverters_is_deleted(station):
+    """The station lives on, so no 410 comes, but a command does."""
+    reloaded = station.reload_for_real()
+    key = serialize_private_key(generate_keypair()[0])
+    entry = station.entry(ANENJI, private_key_pem=key)
+    first = entry.data["inverters"][0]
+    second = {
+        **first,
+        "inverter_id": "ha-second",
+        "harvest_config": {**first["harvest_config"], "inverter_serial": "99432604107107"},
+    }
+    station.hass.config_entries.async_update_entry(
+        entry, data={**entry.data, "inverters": [first, second]}
+    )
+    hub = await station.start(entry)
+    assert hub._config.expected_collectors == 2
+    station.client.ack_command = AsyncMock()
+    command = {"commandId": "c1", "command": "remove_inverter"}
+    station.answer = {"commands": [command | {"payload": {"inverterId": "ha-second"}}]}
+    station.poll.set()
+    await until(lambda: reloaded and station.hub(entry))
+    config = station.hub(entry)._config
+    assert (config.expected_collectors, config.expected_serials) == (1, ("99432604107106",))
+    assert station.client.ack_command.await_args.kwargs["body"]["success"] is True

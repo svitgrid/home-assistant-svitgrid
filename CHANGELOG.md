@@ -37,6 +37,10 @@
   more minutes, until the cloud told it of the deletion. The new station then
   read no stick until Home Assistant restarted. Now it starts to read as soon
   as the port is free (svitgrid D-3743).
+- **One deleted inverter lets its Wi-Fi stick go, too.** When you delete one of
+  several inverters in the app, Home Assistant takes an inverter on a SmartESS
+  Wi-Fi stick out of its setup and does not wait for that stick any more. The
+  other inverters are read as before (svitgrid D-3743).
 - **"Add an inverter" offers the Wi-Fi stick.** The form read a connection it
   never asked for. The inverter is made from its preset, so the cloud knows its
   model and accepts its settings.

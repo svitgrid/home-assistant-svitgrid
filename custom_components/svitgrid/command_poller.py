@@ -36,6 +36,7 @@ from .const import (
     MAX_INVERTERS,
     POLL_NOW_COMMAND,
     READINGS_DB_SUBDIR,
+    REMOVE_INVERTER_COMMAND,
     REVOKE_TRUSTED_KEY_COMMAND,
     SET_CLOUD_ENDPOINT_COMMAND,
     SET_CLOUD_INGEST_COMMAND,
@@ -58,6 +59,7 @@ from .envelope_check import (
     value_bounds_target_id,
 )
 from .eybond_at.ges_settings import is_manual_ges_write
+from .eybond_at.setup import is_eybond_harvest
 from .eybond_at.smg_settings import is_manual_smg_write
 from .file_log import LOG_SUBDIR
 from .harvest.read_now import find_triggers
@@ -66,6 +68,7 @@ from .harvest_config_apply import (
     apply_add_inverter,
     apply_harvest_config_change,
     apply_read_source_change,
+    apply_remove_inverter,
     probe_modbus_reachable,
 )
 from .inverter_entry import harvest_config_from_api, inverter_entry_from_api
@@ -667,6 +670,32 @@ async def process_command(
         )
         await apply_add_inverter(hass, entry, inverter_entry_from_api(payload))
         return
+
+    # The owner deleted one of several inverters in the app: its Wi-Fi stick must
+    # not be called any more. Another kind of inverter keeps the old behavior.
+    if cmd_type == REMOVE_INVERTER_COMMAND and entry is not None:
+        inverter_id = (command.get("payload") or {}).get("inverterId")
+        existing = {i.get("inverter_id"): i for i in entry.data.get("inverters") or []}
+        inverter = existing.get(inverter_id)
+        if inverter_id and (inverter is None or is_eybond_harvest(inverter.get("harvest_config"))):
+            # An entry without inverters has no poller that could hear of a new one.
+            last = inverter is not None and len(existing) == 1
+            # ACK before the reload, for the same race as above.
+            await _send_signed_ack(
+                api_client=api_client,
+                api_key=api_key,
+                command_id=cmd_id,
+                success=not last,
+                rejected=True if last else None,
+                reason="last_inverter" if last else None,
+                our_private_key=our_private_key,
+                our_signing_key_id=our_signing_key_id,
+                executor_version=executor_version,
+            )
+            if inverter is not None and not last:
+                _LOGGER.info("%s was deleted in the app. Its stick is let go", inverter_id)
+                await apply_remove_inverter(hass, entry, inverter_id)
+            return
 
     # === Arm 1c-ter: set_read_source (relay <-> native harvest) ===
     # Internal (RBAC-gated at the API). Payload:
