@@ -47,6 +47,11 @@ _FAILURE_BACKOFF_CAP_S = 5 * 60
 SPLIT_REQUEST_BUDGET = 8
 
 
+# For a batch that goes over HTTP only because of `HoldEnds`. MQTT works then, and
+# the readings wait for this answer. aiohttp alone would wait for 5 minutes.
+HOLD_ENDS_TIMEOUT_S = 15
+
+
 class SenderHealth:
     """Sender-wide failure backoff, consulted by `drain_once`.
 
@@ -142,6 +147,7 @@ async def _http_send(
     control: MqttControlState | None = None,
     split_budget: list[int] | None = None,
     hold_ends: HoldEnds | None = None,
+    timeout_s: float | None = None,
 ) -> tuple[list[tuple[str, str]], bool]:
     """POST ``readings`` (aligned with ``keys``) via the HTTP batch ingest,
     map the per-item results back onto the store, handle DeviceEvicted /
@@ -165,7 +171,8 @@ async def _http_send(
     """
     report = hold_ends.current() if hold_ends is not None else None
     try:
-        body = await api_client.push_readings_batch(api_key=api_key, readings=readings)
+        async with asyncio.timeout(timeout_s):
+            body = await api_client.push_readings_batch(api_key=api_key, readings=readings)
     except DeviceEvicted as exc:
         if lifecycle is not None:
             lifecycle.deprovision(str(exc), now_iso)
@@ -223,6 +230,7 @@ async def _http_send(
                     control=control,
                     split_budget=split_budget,
                     hold_ends=hold_ends,
+                    timeout_s=timeout_s,
                 )
                 sent.extend(part_sent)
                 any_ok = any_ok or part_ok
@@ -577,6 +585,7 @@ async def drain_once(
             control=control,
             split_budget=[SPLIT_REQUEST_BUDGET],
             hold_ends=hold_ends,
+            timeout_s=HOLD_ENDS_TIMEOUT_S if for_hold_ends else None,
         )
     except Exception:
         if for_hold_ends:

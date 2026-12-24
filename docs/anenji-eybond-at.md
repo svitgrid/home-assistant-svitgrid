@@ -404,7 +404,7 @@ Modbus. It shares the hub with the SMG II inverters.
   `telemetry.lastLocalRevert` of a readings batch, the field that an ED board
   uses. Readings normally go over MQTT, without `telemetry`. So when the report
   changed, the next reading goes in one HTTP batch instead (`HoldEnds` in
-  `reading_sender.py`). If that fails, it is tried again after 10 seconds, then
+  `reading_sender.py`). If that fails, or gets no answer in 15 seconds, it is tried again after 10 seconds, then
   after longer and longer, up to 5 minutes (15 after a 401), and the readings go
   over MQTT in the meantime. The report has `at`, `cmdId`, `ok`, `action`,
   `error`, `left`, and the other holds in `more`. It is a state. The end stays

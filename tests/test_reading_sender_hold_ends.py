@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from custom_components.svitgrid import reading_sender
 from custom_components.svitgrid.api_client import ReadingRejected
 from custom_components.svitgrid.mqtt_control import MqttControlState
 from custom_components.svitgrid.reading_sender import (
@@ -140,6 +141,42 @@ async def test_it_is_tried_again_and_the_readings_do_not_wait(sender, answer):
     sender.now += 15 * 60
     assert await sender.drain() == (1, 0)
     assert await sender.drain() == (0, 1)
+    assert not sender.lost()
+
+
+async def test_a_silent_cloud_does_not_hold_the_readings_back(sender, monkeypatch):
+    """It takes the connection and never answers. aiohttp waits for 5 minutes."""
+    monkeypatch.setattr(reading_sender, "HOLD_ENDS_TIMEOUT_S", 0.05, raising=False)
+    sender.cloud.end = END
+    real = sender.cloud.push_readings_batch
+
+    async def silent(**_kw):
+        await asyncio.Event().wait()
+
+    sender.cloud.push_readings_batch = silent
+    async with asyncio.timeout(2):
+        with pytest.raises(TimeoutError):  # the loop logs it
+            await sender.drain()
+        assert await sender.drain() == (0, 2), "MQTT works"
+    sender.cloud.push_readings_batch = real
+    assert await sender.drain() == (0, 1), "not before the pause is over"
+    sender.now += 10
+    assert await sender.drain() == (1, 0)
+    assert not sender.lost()
+
+
+async def test_a_batch_that_only_http_can_send_has_the_time_it_had(sender, monkeypatch):
+    monkeypatch.setattr(reading_sender, "HOLD_ENDS_TIMEOUT_S", 0.05, raising=False)
+    sender.control.mqtt_primary = False
+    sender.cloud.end = END
+    real = sender.cloud.push_readings_batch
+
+    async def slow(**kw):
+        await asyncio.sleep(0.2)
+        return await real(**kw)
+
+    sender.cloud.push_readings_batch = slow
+    assert await sender.drain() == (1, 0)
     assert not sender.lost()
 
 
