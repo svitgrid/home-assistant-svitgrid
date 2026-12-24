@@ -400,6 +400,15 @@ Modbus. It shares the hub with the SMG II inverters.
   the cloud. A stick that is away keeps its record. While the file cannot be
   used, no rule runs. A damaged file is moved aside as `.damaged-<time>`, with an
   error in the log.
+- **The cloud learns how a hold ended without a command** from
+  `telemetry.lastLocalRevert` of each readings batch, the field that an ED board
+  uses: `at`, `cmdId`, `ok`, `action`, `error`, `left`, and the other holds in
+  `more`. It is a state. The end stays in `pi30_holds.db` and is sent again until
+  a later hold of that inverter and action ends without a command. A command that
+  takes over or ends the hold clears a failed end. The end of an inverter that is
+  not read here any more is dropped. An older cloud keeps `at`, `cmdId` and `ok` of the
+  first one, drops the rest, and takes the readings. With the cloud upload off,
+  nothing is sent.
 - **An Anern that leaves the setup** gets the owner's values back first
   (`pi30_leaving.py`), in 60 seconds at most. If its stick is away, the hub lets
   that stick in later for this alone, with no reading and no command.

@@ -176,12 +176,21 @@ class Pi30RuleExecutor(Pi30StickExecutor):
     async def run_rule(self, cmd_id: str, command: str, payload: dict[str, Any]) -> dict[str, Any]:
         """The result, in the parts that the contract names."""
         family = family_of_command(command)
+        is_set = command == family.set_command
+
+        async def work() -> dict[str, Any]:
+            if is_set:
+                parts = await self._set(family, cmd_id, payload)
+            else:
+                parts = await self._restore(family, payload)
+            if parts["ok"] and (is_set or (await self._state(family))[0] is None):
+                self._holds.clear_failed_end(self.inverter_id, family.name)
+                await self._holds.flush()
+            return parts
+
         self.rules_at_work += 1
         try:
-            if command == family.set_command:
-                parts = await self._in_turn(lambda: self._set(family, cmd_id, payload))
-            else:
-                parts = await self._in_turn(lambda: self._restore(family, payload))
+            parts = await self._in_turn(work)
         finally:
             self.rules_at_work -= 1
         self._log(command, parts)
@@ -568,19 +577,40 @@ class Pi30RuleExecutor(Pi30StickExecutor):
             return None
         run = _Run(ends_at=_now() + RULE_S)
         try:
-            return await self._over_tries(
-                lambda session: self._try_restore(session, family, run, None, {}),
+            parts = await self._over_tries(
+                lambda session: self._try_restore(session, family, run, None, {}, by_itself=True),
                 run,
                 _now() + WAITS_S,
                 wait_for_stick=False,  # the next check is a minute away
             )
+            if not parts["ok"]:
+                self._note_end(family, hold, parts)
+            return parts
+        except (_Unreached, _Stop) as err:
+            self._note_end(family, hold, {"ok": False, "error": str(err)})
+            raise
         finally:
             if run.sent:
                 now = _now()
                 self.tries[family.name] = Tries(hold.cmd_id, tries.first if tries else now, now)
 
+    def _note_end(self, family: Family, hold: Hold, parts: dict[str, Any]) -> None:
+        """For the cloud, which gets no answer when no command ended the hold."""
+        now_ms = self._now_ms()
+        end = {"at": now_ms // 1000} if now_ms is not None else {}
+        end |= {"cmdId": hold.cmd_id, "ok": parts["ok"], "action": family.action}
+        end |= {name: parts[name] for name in ("error", "left") if name in parts}
+        self._holds.note_end(self.inverter_id, family.name, end)
+
     async def _try_restore(
-        self, session, family: Family, run: _Run, named: str | None, told: dict[str, Row]
+        self,
+        session,
+        family: Family,
+        run: _Run,
+        named: str | None,
+        told: dict[str, Row],
+        *,
+        by_itself: bool = False,
     ) -> dict[str, Any]:
         hold, ended = await self._state(family)
         over = ended_with(ended, hold.cmd_id if hold is not None else named)
@@ -628,14 +658,16 @@ class Pi30RuleExecutor(Pi30StickExecutor):
             if failure.get("settings"):
                 failure["settings"] = _settings(family, unit)
             return failure | {"partial": len(open_rows) < len(rows)}
-        await self._keep(family, None, over)
-        if over_id := hold.cmd_id if hold is not None else named:
-            self._on_back(over_id, [key for key in family.keys if key not in plan.left])
         parts = _done(family, unit)
         if not plan.steps:
             parts["skipped"] = "already_held" if plan.all_back else "superseded"
         if plan.left:
             parts["left"] = {key: _plain(unit.held(key)) for key in plan.left}
+        if by_itself and hold is not None:
+            self._note_end(family, hold, parts)  # saved with the end of the hold
+        await self._keep(family, None, over)
+        if over_id := hold.cmd_id if hold is not None else named:
+            self._on_back(over_id, [key for key in family.keys if key not in plan.left])
         return parts
 
 

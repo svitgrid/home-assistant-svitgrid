@@ -51,6 +51,11 @@ class Family:
     # Names the key in a payload whose command other brands use too.
     setting: str | None = None
 
+    @property
+    def action(self) -> str:
+        """The action of an event that this family is for."""
+        return self.restore_command.removeprefix("restore_")
+
 
 PRIORITY = Family(
     "priority_profile",

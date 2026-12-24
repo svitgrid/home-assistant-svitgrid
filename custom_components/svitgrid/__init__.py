@@ -93,6 +93,7 @@ from .ocpp.setup import async_start_ocpp_host, lan_ip_source
 from .operations_journal import SOURCE_INVERTER, OperationsJournal, now_iso, record_safely
 from .outage_schedule import OutageSchedule, run_outage_schedule_loop
 from .panel import register_panel, remove_panel
+from .pi30_holds import pi30_hold_store
 from .preset_refresh import refresh_entry_inverters
 from .reading_sender import Cadence, run_sender_loop
 from .reading_store import ReadingStore, history_box_inverters, history_keeps_inverters
@@ -1717,6 +1718,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 )
                 for inv in held_only
             ]
+            if api_client is not None and pi30_executors:
+                api_client.hold_ends = functools.partial(
+                    pi30_hold_store(hass).ends_report, [e.inverter_id for e in pi30_executors]
+                )
             sticks.watch(pi30_executors, kept)
         except Exception:  # never block setup -- fail-open
             _LOGGER.exception("The commands of an EyBond inverter could not be set up")
@@ -1878,8 +1883,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def _journal_deadline(
     journal: OperationsJournal | None, inverter_id: str, command: str, parts: dict
 ) -> None:
-    """What an Anern's deadline did without a command. The cloud has no route
-    for it: it sees the settings that the next settings read sends."""
+    """What an Anern's deadline did without a command. The cloud gets it with
+    the readings (`Pi30HoldStore.ends_report`)."""
     await record_safely(
         journal,
         source=SOURCE_INVERTER,

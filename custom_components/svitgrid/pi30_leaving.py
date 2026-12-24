@@ -387,7 +387,11 @@ async def _holds_to_keep(hass, entry, read, on_board, closed) -> list[dict]:
     listeners = [inv["harvest_config"] for inv in read]
     keep: list[dict] = []
     reload_for: set[str] = set()
-    for inverter_id, holds in (await store.open_holds()).items():
+    open_holds = await store.open_holds()
+    store.forget_ends(
+        lambda i: i not in here and (store.place(i) or {}).get("entryId") not in living
+    )
+    for inverter_id, holds in open_holds.items():
         if inverter_id in here:
             continue
         place = store.place(inverter_id) or {}

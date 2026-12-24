@@ -16,6 +16,9 @@ When the file fails, no value may get lost without a word:
   setter, which already names the value that was sent.
 * A damaged file is moved aside, never deleted, and an error is logged. The
   payloads of the API then bring the owner's values back.
+
+It also keeps how each hold ended that no command of the cloud ended. The cloud
+learns it with the readings (`ends_report`), as it does from an ED board.
 """
 
 from __future__ import annotations
@@ -27,17 +30,20 @@ import logging
 import os
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import closing
+from typing import Any
 
 from .const import DOMAIN, READINGS_DB_SUBDIR
-from .eybond_at.pi30_rules import Hold, ended_with
+from .eybond_at.pi30_rules import FAMILIES, Hold, ended_with
 
 _LOGGER = logging.getLogger(__name__)
 
 FILE_NAME = "pi30_holds.db"
 RETRY_S = 60
 _LOCKED_S = 3
+# The most ends that the cloud takes in one report.
+_ENDS_MAX = 24
 
 _Key = tuple[str, str]
 _State = tuple[Hold | None, tuple[str, ...]]
@@ -71,6 +77,10 @@ def _connect(path: str) -> sqlite3.Connection:
             "CREATE TABLE IF NOT EXISTS damaged (inverter_id TEXT, family TEXT, record TEXT, "
             "PRIMARY KEY (inverter_id, family, record))"
         )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS ends (inverter_id TEXT, family TEXT, report TEXT, "
+            "PRIMARY KEY (inverter_id, family))"
+        )
     except sqlite3.Error:
         conn.close()
         raise
@@ -92,6 +102,8 @@ class Pi30HoldStore:
         # By inverter: the stick and the listener that reach it, for a hold that
         # outlives the inverter's setup. Saved beside a record.
         self._places: dict[str, dict] = {}
+        # The last hold of each inverter and family that ended without a command.
+        self._ends: dict[_Key, dict[str, Any]] = {}
         # By inverter and key: what the owner wrote while the file could not be
         # read. Here, so that a reload keeps it.
         self.unread_choices: dict[str, dict[str, tuple]] = {}
@@ -136,6 +148,42 @@ class Pi30HoldStore:
             if self._unsaved and self._memory is not None:
                 with contextlib.suppress(HoldsUnavailable):
                     await self._write(self._memory)
+
+    # ── the ends ──────────────────────────────────────────────────────────
+    # Each change goes to the disk with the next record, or with `flush`.
+    def note_end(self, inverter_id: str, family: str, end: dict[str, Any]) -> None:
+        """How a hold ended, or why it has not yet. A try that fails like the one
+        before keeps its time, so the report does not change every minute."""
+        old = self._ends.get((inverter_id, family))
+        if old and not (old["ok"] or end["ok"]) and old["cmdId"] == end["cmdId"]:
+            end = {k: v for k, v in end.items() if k != "at"} | {
+                k: v for k, v in old.items() if k == "at"
+            }
+        if old != end:
+            self._ends[inverter_id, family] = end
+            self._unsaved = True
+
+    def clear_failed_end(self, inverter_id: str, family: str) -> None:
+        """A command took the hold over or ended it: nothing is wrong now."""
+        end = self._ends.get((inverter_id, family))
+        if end is not None and not end["ok"]:
+            del self._ends[inverter_id, family]
+            self._unsaved = True
+
+    def forget_ends(self, gone: Callable[[str], bool]) -> None:
+        """Those of the inverters that this Home Assistant does not read now."""
+        for key in [key for key in self._ends if gone(key[0])]:
+            del self._ends[key]
+            self._unsaved = True
+
+    def ends_report(self, inverter_ids: Iterable[str]) -> dict[str, Any] | None:
+        """`lastLocalRevert` of an ED board: one end, with the others in `more`.
+        A state, not an event: it is sent until a later hold ends."""
+        keys = [(i, family.name) for i in inverter_ids for family in FAMILIES]
+        ends = [self._ends[key] for key in keys if key in self._ends][:_ENDS_MAX]
+        if not ends:
+            return None
+        return ends[0] | ({"more": ends[1:]} if len(ends) > 1 else {})
 
     # ── the inverters ─────────────────────────────────────────────────────
     def set_place(self, inverter_id: str, place: dict) -> None:
@@ -188,13 +236,14 @@ class Pi30HoldStore:
         if self._memory is None:
             if self._failing and time.monotonic() < self._retry_at:
                 raise HoldsUnavailable(self._path)
-            self._memory, places = await self._run(self._read_all)
+            self._memory, places, ends = await self._run(self._read_all)
             self._places = places | self._places
+            self._ends = ends | self._ends
         return self._memory
 
     async def _write(self, memory: dict[_Key, _State]) -> None:
         """All that changed, in one commit."""
-        places = dict(self._places)
+        places, ends = dict(self._places), dict(self._ends)
 
         def work(conn: sqlite3.Connection) -> None:
             conn.executemany(
@@ -206,11 +255,20 @@ class Pi30HoldStore:
             )
             conn.executemany(
                 "INSERT OR REPLACE INTO places VALUES (?, ?)",
-                [(i, json.dumps(places[i])) for i in self._held(memory) if i in places],
+                [
+                    (i, json.dumps(places[i]))
+                    for i in {*self._held(memory), *(i for i, _family in ends)}
+                    if i in places
+                ],
+            )
+            conn.execute("DELETE FROM ends")
+            conn.executemany(
+                "INSERT INTO ends VALUES (?, ?, ?)",
+                [(*key, json.dumps(end)) for key, end in ends.items()],
             )
 
         await self._run(work)
-        self._unsaved = False
+        self._unsaved = ends != self._ends  # one may have come meanwhile
 
     async def _run(self, work: Callable[[sqlite3.Connection], object]):
         def job():
@@ -264,7 +322,9 @@ class Pi30HoldStore:
         return True
 
     @staticmethod
-    def _read_all(conn: sqlite3.Connection) -> tuple[dict[_Key, _State], dict[str, dict]]:
+    def _read_all(
+        conn: sqlite3.Connection,
+    ) -> tuple[dict[_Key, _State], dict[str, dict], dict[_Key, dict]]:
         out: dict[_Key, _State] = {}
         for inverter_id, family, record, ended in conn.execute("SELECT * FROM holds"):
             try:
@@ -288,4 +348,8 @@ class Pi30HoldStore:
         for inverter_id, text in conn.execute("SELECT * FROM places"):
             with contextlib.suppress(ValueError):
                 places[inverter_id] = json.loads(text)
-        return out, places
+        ends = {}
+        for inverter_id, family, text in conn.execute("SELECT * FROM ends"):
+            with contextlib.suppress(ValueError):
+                ends[inverter_id, family] = json.loads(text)
+        return out, places, ends

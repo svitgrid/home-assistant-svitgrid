@@ -702,6 +702,26 @@ class TestBatchHaVersion:
             "trustedKeyIdPrefixes": ["0a1b2c3d"],
         }
 
+    async def test_batch_body_carries_the_ends_of_holds_only_when_there_are_some(self):
+        """svitgrid D-3743: in the field that the board uses for the same report."""
+        session, _ = _mock_session_with_response(200, {"results": []})
+        client = SvitgridApiClient(session, api_base="https://api.example")
+        end = {"cmdId": "c", "ok": True, "action": "pi30_thresholds"}
+        reports = [None, end, end]
+        client.hold_ends = lambda: reports.pop(0)
+        sent = session.post.call_args_list
+        await client.push_readings_batch(api_key="k" * 64, readings=[])
+        assert "telemetry" not in sent[-1].kwargs["json"]
+        await client.push_readings_batch(api_key="k" * 64, readings=[])
+        assert sent[-1].kwargs["json"]["telemetry"] == {"lastLocalRevert": end}
+        client.key_store_report = {"trustedKeyCount": 0}
+        await client.push_readings_batch(api_key="k" * 64, readings=[])
+        assert sent[-1].kwargs["json"]["telemetry"] == {
+            "trustedKeyCount": 0,
+            "lastLocalRevert": end,
+        }
+        assert client.key_store_report == {"trustedKeyCount": 0}
+
     def test_integration_version_reads_manifest(self):
         from custom_components.svitgrid.api_client import _integration_version
 

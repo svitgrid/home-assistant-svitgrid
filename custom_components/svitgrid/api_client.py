@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -167,6 +168,9 @@ class SvitgridApiClient:
         # D-2339). Set by setup and kept current by a keystore trust
         # listener; None sends no telemetry, as before.
         self.key_store_report: dict[str, Any] | None = None
+        # How the holds of an Anern ended without a command, as `lastLocalRevert`
+        # of an ED board. An older cloud drops the fields that it does not know.
+        self.hold_ends: Callable[[], dict[str, Any] | None] | None = None
 
     async def bootstrap(
         self, device_id: str, public_key_hex: str, signing_key_id: str
@@ -502,6 +506,8 @@ class SvitgridApiClient:
             body["haVersion"] = ha_version
         if self.key_store_report is not None:
             body["telemetry"] = dict(self.key_store_report)
+        if self.hold_ends is not None and (ends := self.hold_ends()):
+            body["telemetry"] = body.get("telemetry", {}) | {"lastLocalRevert": ends}
         async with self._session.post(url, headers={"x-api-key": api_key}, json=body) as resp:
             if resp.status >= 500:
                 _LOGGER.warning(

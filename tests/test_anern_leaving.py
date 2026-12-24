@@ -1133,3 +1133,62 @@ async def test_a_station_without_an_anern_gets_no_file(
     await async_unload_entry(hass, entry)
     await async_remove_entry(hass, entry)
     assert not list(tmp_path.rglob("pi30_holds*"))
+
+
+# ── what the cloud learns about the ends ───────────────────────────────────
+
+
+def ends(home):
+    return pi30_hold_store(home).ends_report(["i"])
+
+
+def test_the_ends_of_an_inverter_that_left_are_forgotten(tmp_path):
+    async def scenario(home):
+        home.clock.now_ms += HOUR
+        await asyncio.sleep(130)
+        assert ends(home)["ok"] is True
+        await home.restart(entry_of(anern()))
+        await asyncio.sleep(1)
+        assert ends(home)["cmdId"] == "cmd-0", "a restart keeps it"
+        # Another station is set up beside it: that is no reason to forget.
+        await home.sticks.stop()
+        await pi30_leaving.holds_to_keep(home, entry_of(NEIGHBOUR, entry_id="e2"), [], set())
+        assert ends(home) is not None
+        await home.setup(entry_of(NEIGHBOUR))
+        assert ends(home) is None
+        home.forget_all()
+        await home.held()
+        assert ends(home) is None
+
+    at_home(tmp_path, scenario)
+
+
+async def test_the_batches_of_a_cloud_station_carry_the_ends_of_its_anerns(
+    hass, enable_custom_integrations, quiet, order
+):
+    from custom_components.svitgrid import async_setup_entry, async_unload_entry
+
+    entry = real_entry(hass)
+    assert await async_setup_entry(hass, entry)
+    client = hass.data[DOMAIN][entry.entry_id]["api_client"]
+    assert client.hold_ends() is None
+    end = {"cmdId": "c", "ok": True, "action": "battery_charge_current"}
+    store = pi30_hold_store(hass)
+    store.note_end("another", CURRENT, end | {"cmdId": "x"})
+    store.note_end("i", CURRENT, end)
+    assert client.hold_ends() == end
+    await async_unload_entry(hass, entry)
+
+
+async def test_a_station_without_an_anern_reports_no_ends(
+    hass, enable_custom_integrations, quiet, order
+):
+    from custom_components.svitgrid import async_setup_entry, async_unload_entry
+
+    entry = _make_entry(None)
+    entry.add_to_hass(hass)
+    with patch("custom_components.svitgrid.SvitgridApiClient") as client:
+        client.return_value.hold_ends = None
+        assert await async_setup_entry(hass, entry)
+        assert client.return_value.hold_ends is None
+        await async_unload_entry(hass, entry)

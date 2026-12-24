@@ -13,6 +13,9 @@
   the values are kept and given back when it returns. A value that you choose
   in the app or on the inverter while a rule runs stays. When the values cannot
   be saved, for example on a full disk, the rule does not run.
+- **Svitgrid learns how a rule ended while it had no part in it.** When Home
+  Assistant gives your values back by itself, it reports that with the next
+  readings, and names a value that could not go back.
 - **Your values come back before an Anern leaves Home Assistant.** When you
   remove the inverter or the integration, disable it, delete the station in the
   app, or read the inverter in another way, Home Assistant first gives back what a running rule changed. That

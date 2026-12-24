@@ -911,3 +911,174 @@ def test_a_fault_in_one_family_leaves_the_others_their_deadline(tmp_path):
         await executor.check_deadlines()
 
     assert station(tmp_path, scenario).setters == ["MCHGC080", "MCHGC060"]
+
+
+# ── what the cloud learns about a hold that ended here ─────────────────────
+
+
+async def report_after_restart(tmp_path):
+    store = store_at(tmp_path / "holds.db")
+    await store.open_holds()
+    return store.ends_report([INVERTER])
+
+
+CURRENT_BACK = {"cmdId": "cmd-1", "ok": True, "action": "battery_charge_current"}
+
+
+def test_the_cloud_gets_each_end_until_a_later_hold_ends(tmp_path):
+    async def scenario(_bench, _stick, start, clock):
+        executor = start()
+        store = executor._holds
+        await executor.dispatch_rule("cmd-1", *current(80))
+        await executor.dispatch_rule("cmd-2", *volts(47, 55))
+        await executor.check_deadlines()
+        assert store.ends_report([INVERTER]) is None, "nothing has ended"
+        clock.now_ms += HOUR
+        at = clock.now_ms // 1000
+        await executor.check_deadlines()
+        both = {
+            "at": at,
+            "cmdId": "cmd-2",
+            "ok": True,
+            "action": "pi30_thresholds",
+            "more": [{"at": at, **CURRENT_BACK}],
+        }
+        assert store.ends_report([INVERTER]) == both
+        assert await report_after_restart(tmp_path) == both
+        assert store.ends_report(["another"]) is None
+
+        clock.now_ms += HOUR
+        await executor.check_deadlines()
+        until = clock.now_ms + HOUR
+        await executor.dispatch_rule("cmd-3", *volts(47, 55, until=until))
+        assert store.ends_report([INVERTER]) == both, "until that hold ends"
+        clock.now_ms = until
+        await executor.check_deadlines()
+        assert store.ends_report([INVERTER])["cmdId"] == "cmd-3"
+
+    station(tmp_path, scenario)
+
+
+def test_an_end_that_a_command_made_is_in_its_answer_only(tmp_path):
+    async def scenario(_bench, _stick, start, _clock):
+        executor = start()
+        await executor.dispatch_rule("cmd-1", *current(80))
+        assert (await executor.dispatch_rule("cmd-9", *current_back("cmd-1")))[0]
+        await executor.check_deadlines()
+        assert executor._holds.ends_report([INVERTER]) is None
+
+    station(tmp_path, scenario)
+
+
+def test_a_voltage_that_stays_is_named_with_its_value(tmp_path):
+    async def scenario(_bench, stick, start, clock):
+        executor = start()
+        rows = {
+            "backToGridVoltage": Row(51, (48,), owner=True),
+            "backToBatteryVoltage": Row(50, (56,)),
+        }
+        await executor._holds.save(INVERTER, VOLTS, Hold("cmd-1", NOW + HOUR, rows), ())
+        stick.fields[8], stick.fields[22] = "48.0", "56.0"
+        clock.now_ms += HOUR
+        await executor.check_deadlines()
+        assert await report_after_restart(tmp_path) == {
+            "at": clock.now_ms // 1000,
+            "cmdId": "cmd-1",
+            "ok": True,
+            "action": "pi30_thresholds",
+            "left": {"backToBatteryVoltage": 56},
+        }
+
+    station(tmp_path, scenario)
+
+
+def test_a_failed_end_keeps_its_time_until_the_value_is_back(tmp_path):
+    async def scenario(_bench, stick, start, clock):
+        await start().dispatch_rule("cmd-1", *current(80))
+        stick.on["MCHGC"] = lambda _c: "NAK"
+        stick.replies["QMCHGCR"] = "010 020"
+        clock.now_ms += HOUR
+        failed = {
+            "at": clock.now_ms // 1000,
+            "cmdId": "cmd-1",
+            "ok": False,
+            "action": "battery_charge_current",
+            "error": "pi30_write_refused",
+        }
+        for _ in range(2):  # each one a restart, so it is tried at once
+            await start().check_deadlines()
+            assert await report_after_restart(tmp_path) == failed
+            clock.now_ms += 60_000
+        del stick.on["MCHGC"]
+        await start().check_deadlines()
+        assert await report_after_restart(tmp_path) == {
+            "at": clock.now_ms // 1000,
+            **CURRENT_BACK,
+        }
+
+    station(tmp_path, scenario)
+
+
+def test_a_command_that_takes_over_clears_a_failed_end(tmp_path):
+    async def scenario(_bench, stick, start, clock):
+        await start().dispatch_rule("cmd-1", *current(80))
+        stick.on["MCHGC"] = lambda _c: "NAK"
+        stick.replies["QMCHGCR"] = "010 020"
+        clock.now_ms += HOUR
+        executor = start()
+        await executor.check_deadlines()
+        # A late restore of an older hold changes nothing.
+        ok, answer = await executor.dispatch_rule("cmd-8", *current_back("cmd-0"))
+        assert ok and answer == {"skipped": "superseded"}
+        assert (await report_after_restart(tmp_path))["ok"] is False
+        until = clock.now_ms + HOUR
+        del stick.on["MCHGC"]
+        assert (await executor.dispatch_rule("cmd-2", *current(70, until=until)))[0]
+        assert await report_after_restart(tmp_path) is None
+
+    station(tmp_path, scenario)
+
+
+def test_a_check_that_waited_for_a_command_is_no_end(tmp_path):
+    async def scenario(_bench, _stick, start, clock):
+        executor = start()
+        await executor.dispatch_rule("cmd-1", *current(80))
+        clock.now_ms += HOUR
+        await executor._lock.acquire()
+        assert (await executor.check_deadline(CURRENT))["error"] == "bus_busy"
+        assert executor._holds.ends_report([INVERTER]) is None
+
+    station(tmp_path, scenario)
+
+
+def test_an_end_without_a_clock_has_no_time(tmp_path):
+    async def scenario(_bench, _stick, start, clock):
+        await start().dispatch_rule("cmd-1", *current(80))
+        clock.now_ms = None
+        await start().check_deadlines()
+        assert await report_after_restart(tmp_path) == CURRENT_BACK
+
+    station(tmp_path, scenario)
+
+
+async def test_a_report_has_no_more_ends_than_the_cloud_takes(tmp_path):
+    store = store_at(tmp_path / "holds.db")
+    everyone = [f"i{n}" for n in range(30)]
+    for inverter_id in everyone:
+        store.note_end(inverter_id, CURRENT, CURRENT_BACK)
+    assert len(store.ends_report(everyone)["more"]) == 23
+
+
+async def test_a_damaged_end_costs_only_itself(tmp_path, caplog):
+    path = tmp_path / "holds.db"
+    store = store_at(path)
+    await store.open_holds()
+    hold = Hold("cmd-1", NOW, {"maxChargeCurrent": Row(60, (80,))})
+    store.note_end(INVERTER, CURRENT, CURRENT_BACK)
+    store.note_end("other", CURRENT, CURRENT_BACK)
+    await store.save(INVERTER, CURRENT, hold, ())
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE ends SET report = '[1' WHERE inverter_id = ?", (INVERTER,))
+    after = store_at(path)
+    assert (await after.state(INVERTER, CURRENT))[0] == hold
+    assert after.ends_report([INVERTER, "other"]) == CURRENT_BACK
