@@ -10,10 +10,11 @@ A healthy inverter must never go by mistake. So only an inverter on a Wi-Fi stic
 goes, only one that the list named before, and only when two answers in a row,
 a poll apart, leave it out. An older API sends no list, which means nothing.
 
-An empty list takes nothing out either. After the last inverter moved to the
-phone, the device's key is revoked and the answer is 410. After it was deleted,
-or moved while its device stayed, the key stays and the list is empty. That
-inverter is read here until the owner takes it out in Home Assistant too.
+An empty list takes nothing out either. After the last inverter was deleted or
+moved to the phone, the device's key is revoked, the answer is 410, and the
+sticks go. Only when it was taken off its device, or moved while the device
+stayed, does the key stay, with an empty list. That inverter is read here until
+the owner takes it out in Home Assistant too.
 """
 
 from __future__ import annotations
