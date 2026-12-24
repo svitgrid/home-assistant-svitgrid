@@ -401,14 +401,19 @@ Modbus. It shares the hub with the SMG II inverters.
   used, no rule runs. A damaged file is moved aside as `.damaged-<time>`, with an
   error in the log.
 - **The cloud learns how a hold ended without a command** from
-  `telemetry.lastLocalRevert` of each readings batch, the field that an ED board
-  uses: `at`, `cmdId`, `ok`, `action`, `error`, `left`, and the other holds in
-  `more`. It is a state. The end stays in `pi30_holds.db` and is sent again until
-  a later hold of that inverter and action ends without a command. A command that
-  takes over or ends the hold clears a failed end. The end of an inverter that is
-  not read here any more is dropped. An older cloud keeps `at`, `cmdId` and `ok` of the
-  first one, drops the rest, and takes the readings. With the cloud upload off,
-  nothing is sent.
+  `telemetry.lastLocalRevert` of a readings batch, the field that an ED board
+  uses. Readings normally go over MQTT, without `telemetry`. So when the report
+  changed, the next reading goes in one HTTP batch instead (`HoldEnds` in
+  `reading_sender.py`). If that fails, it is tried again after 10 seconds, then
+  after longer and longer, up to 5 minutes (15 after a 401), and the readings go
+  over MQTT in the meantime. The report has `at`, `cmdId`, `ok`, `action`,
+  `error`, `left`, and the other holds in `more`. It is a state. The end stays
+  in `pi30_holds.db` and is in each HTTP batch until a later hold of that
+  inverter and action ends without a command. A command that takes over or ends
+  the hold clears a failed end. The end of an inverter that is not read here any
+  more is dropped. An older cloud keeps `at`, `cmdId` and `ok` of the first one,
+  drops the rest, and takes the readings. With the cloud upload off, nothing is
+  sent.
 - **An Anern that leaves the setup** gets the owner's values back first
   (`pi30_leaving.py`), in 60 seconds at most. If its stick is away, the hub lets
   that stick in later for this alone, with no reading and no command.
