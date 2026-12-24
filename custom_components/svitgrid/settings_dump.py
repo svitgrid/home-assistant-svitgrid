@@ -1,60 +1,52 @@
-"""The read-only settings dump of an SMG II unit (svitgrid D-4285).
+"""The operator probe's read-only commands on an SMG II unit (svitgrid D-4285).
 
-The operator's probe asks the add-on for it with an UNSIGNED
-``read_inverter_settings``. No owner signed the request, so the read is held
-to fixed ranges: the identity (171, 184, 626-633) and the settings spans of
-the unit's protocol number (``SMG_SYNC_SPANS``). Every read goes through a
-``ReadOnlyWindow``, which only sends holding-register reads (FC03) inside
-those ranges and has no write method. The same dump as the app's
-``readSmgSettingsDump`` in the monorepo.
+Svitgrid's operator probe sends ``read_inverter_settings``,
+``scan_registers`` and ``register_dump`` UNSIGNED. No owner signed them, so
+every read goes through a ``ReadOnlyWindow``: it sends holding-register reads
+(FC03) through the collector session and has no write method at all. The
+answers have the ED-1 board's shape (``eybond_register_scan.c`` in the
+monorepo), so the probe reads a board, a phone and this add-on the same way.
 """
 
 from __future__ import annotations
 
 import time
+from collections import deque
 
-from .eybond_at.identity import (
-    FIRMWARE_REGISTERS,
-    REG_DEVICE_TYPE,
-    REG_FIRMWARE,
-    REG_PROTOCOL,
-)
-from .eybond_at.modbus_rtu import words_to_ascii
-from .eybond_at.session import TransactionFailed
-from .settings_read_plan import SMG_SYNC_SPANS
+from .eybond_at.register_map import MAX_BLOCK_REGISTERS, PLATFORMS
+from .eybond_at.session import TransactionFailed, TransactionRefused
 
-# The identity words a dump reads, as ``(start, count)``.
-DUMP_IDENTITY_SPANS: tuple[tuple[int, int], ...] = (
-    (REG_DEVICE_TYPE, 1),
-    (REG_PROTOCOL, 1),
-    (REG_FIRMWARE, FIRMWARE_REGISTERS),
-)
+# The most registers one ``scan_registers`` reads, as on the board.
+PROBE_SCAN_MAX_COUNT = 50
 
-# At most one unsigned dump per inverter in this many seconds.
-DUMP_MIN_INTERVAL_S = 3600
+# At most this many unsigned probes per inverter in any hour.
+PROBES_PER_HOUR = 12
+_HOUR_S = 3600
 
-# Device types whose firmware text keeps its padding (`smgVariantFields`).
-_PADDED_FIRMWARE_TYPES = (0x3501, 0x2300)
+# ``error`` of a register the unit refused, and of one it never answered
+# (RTU_SCAN_ERR_EXCEPTION and RTU_SCAN_ERR_NO_RESPONSE on the board).
+_ERR_EXCEPTION = -3
+_ERR_NO_RESPONSE = -1
 
-
-class SettingsDumpError(Exception):
-    """Why a dump could not be read; ``reason`` is the code the ack carries."""
-
-    def __init__(self, reason: str, detail: str | None = None):
-        super().__init__(reason if detail is None else f"{reason}: {detail}")
-        self.reason = reason
-        self.detail = detail
+# Every holding register; a probe command picks its own range inside it.
+ALL_REGISTERS: tuple[tuple[int, int], ...] = ((0, 0x10000),)
 
 
 class ReadOnlyWindow:
     """Passes on only reads inside ``allowed``; has no write method at all.
 
     A read outside the ranges raises ``PermissionError`` and sends nothing.
+    ``identity`` shows the session's handshake, which the settings read uses
+    to name the unit.
     """
 
     def __init__(self, link, allowed):
         self._link = link
         self._allowed = tuple(allowed)
+
+    @property
+    def identity(self):
+        return getattr(self._link, "identity", None)
 
     def _inside(self, address: int, count: int) -> bool:
         return count > 0 and any(
@@ -63,89 +55,156 @@ class ReadOnlyWindow:
 
     async def read_registers(self, address: int, count: int, timeout_s: float | None = None):
         if not self._inside(address, count):
-            raise PermissionError(f"read {address}+{count} is outside the dump ranges")
+            raise PermissionError(f"read {address}+{count} is outside the probe ranges")
+        if timeout_s is None:
+            return await self._link.read_registers(address, count)
         return await self._link.read_registers(address, count, timeout_s=timeout_s)
 
 
-async def read_settings_dump(link, *, timeout_s: float = 5.0) -> dict:
-    """The identity and the settings spans of the unit on ``link``.
+def _detail(err: BaseException) -> str:
+    return str(err) or type(err).__name__
 
-    Returns ``protocolNumber``, ``deviceType``, ``firmware`` (when the unit
-    carries it), ``identityRegisters`` and ``blocks``: the body the cloud's
-    ``sync-settings`` route takes, plus the raw identity words.
+
+async def scan_collector_registers(
+    link, start: int, count: int, function_code: int | None, *, timeout_s: float
+) -> dict:
+    """``scan_registers`` through the collector, answered as the board does.
+
+    Reads holding registers from ``start``, ``count`` clamped to 1..50, in
+    chunks of ``MAX_BLOCK_REGISTERS``. A refused chunk is read again one
+    register at a time (``batchException``). Any other failure ends the
+    scan: the rest is ``no_response`` and ``error`` says why. Function code 4
+    is refused: the collector reads the holding bank only.
     """
-    identity = ReadOnlyWindow(link, DUMP_IDENTITY_SPANS)
-    try:
-        protocol_words = await identity.read_registers(REG_PROTOCOL, 1, timeout_s=timeout_s)
-        type_words = await identity.read_registers(REG_DEVICE_TYPE, 1, timeout_s=timeout_s)
-    except (TransactionFailed, TimeoutError) as err:
-        raise SettingsDumpError("identity_unreadable", str(err)) from err
-    if len(protocol_words) != 1 or len(type_words) != 1:
-        raise SettingsDumpError("identity_unreadable", "short reply")
-    protocol = protocol_words[0]
-    device_type = type_words[0]
-    firmware_words = None
-    try:
-        words = await identity.read_registers(REG_FIRMWARE, FIRMWARE_REGISTERS, timeout_s=timeout_s)
-        if len(words) == FIRMWARE_REGISTERS:
-            firmware_words = list(words)
-    except (TransactionFailed, TimeoutError):
-        pass  # A unit may not carry the firmware text; the dump goes on.
-
-    spans = SMG_SYNC_SPANS.get(protocol)
-    if spans is None:
-        raise SettingsDumpError("unknown_protocol", f"protocol {protocol}")
-    settings = ReadOnlyWindow(link, [(s.start, s.count) for s in spans])
-    blocks = []
-    for span in spans:
-        try:
-            read = await settings.read_registers(span.start, span.count, timeout_s=timeout_s)
-        except (TransactionFailed, TimeoutError) as err:
-            if span.optional:
-                continue
-            raise SettingsDumpError(
-                "required_block_failed", f"{span.start}+{span.count}: {err}"
-            ) from err
-        if len(read) != span.count or any(not 0 <= w <= 0xFFFF for w in read):
-            if span.optional:
-                continue
-            raise SettingsDumpError("required_block_failed", f"{span.start}+{span.count} short")
-        blocks.append({"startRegister": span.start, "registers": list(read)})
-
-    dump: dict = {"protocolNumber": protocol}
-    if 0 <= device_type <= 0xFFFF:
-        dump["deviceType"] = device_type
-        if firmware_words is not None:
-            text = words_to_ascii(firmware_words)
-            if text.strip() and all(" " <= c <= "~" for c in text) and len(text) <= 32:
-                dump["firmware"] = text if device_type in _PADDED_FIRMWARE_TYPES else text.strip()
-    dump["identityRegisters"] = {
-        str(REG_DEVICE_TYPE): list(type_words),
-        str(REG_PROTOCOL): list(protocol_words),
-        **({str(REG_FIRMWARE): firmware_words} if firmware_words is not None else {}),
+    n = max(1, min(count, PROBE_SCAN_MAX_COUNT))
+    registers: list[dict] = []
+    result: dict = {
+        "startRegister": start,
+        "count": n,
+        "functionCode": 3,
+        "transport": "eybond_at",
+        "registers": registers,
     }
-    dump["blocks"] = blocks
-    return dump
+    if function_code == 4:
+        result["error"] = "the collector reads holding registers only (FC03); nothing read"
+        return result
+    if start < 0 or start + n > 0x10000:
+        result["error"] = "the range is empty or runs past register 65535; nothing read"
+        return result
+
+    def value(reg: int, word: int) -> None:
+        registers.append({"reg": reg, "value": word})
+
+    def error(reg: int, refused: bool) -> None:
+        registers.append(
+            {
+                "reg": reg,
+                "error": _ERR_EXCEPTION if refused else _ERR_NO_RESPONSE,
+                "errorKind": "exception" if refused else "no_response",
+            }
+        )
+
+    at = 0
+    while at < n:
+        chunk = min(n - at, MAX_BLOCK_REGISTERS)
+        failure: BaseException | None = None
+        try:
+            words = await link.read_registers(start + at, chunk, timeout_s=timeout_s)
+            if len(words) != chunk:
+                raise TransactionFailed(f"answered {len(words)} of {chunk} registers")
+            for i, word in enumerate(words):
+                value(start + at + i, word)
+            at += chunk
+            continue
+        except TransactionRefused:
+            # One undefined address refuses the whole chunk.
+            if chunk > 1:
+                result["batchException"] = True
+            end = at + chunk
+            while at < end:
+                reg = start + at
+                if chunk == 1:
+                    error(reg, True)
+                    at += 1
+                    continue
+                try:
+                    one = await link.read_registers(reg, 1, timeout_s=timeout_s)
+                    if len(one) != 1:
+                        raise TransactionFailed("answered no register")
+                    value(reg, one[0])
+                except TransactionRefused:
+                    error(reg, True)
+                except (TransactionFailed, TimeoutError) as err:
+                    failure = err
+                    break
+                at += 1
+            if failure is None:
+                continue
+        except (TransactionFailed, TimeoutError) as err:
+            failure = err
+        # Silence, no collector, a busy session: asking for the rest would
+        # hold the harvest off for one more wait per read.
+        result["error"] = _detail(failure)
+        for reg in range(start + at, start + n):
+            error(reg, False)
+        at = n
+    return result
 
 
-class DumpLimiter:
-    """At most one unsigned dump per inverter per ``DUMP_MIN_INTERVAL_S``."""
+class CollectorDumpError(Exception):
+    """Why ``register_dump`` read nothing, with the board's ``code``: -1 no
+    map for the protocol, -5 nothing answered."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+async def dump_collector_registers(link, protocol: int, *, timeout_s: float) -> dict[int, int]:
+    """``register_dump`` through the collector, as the board reads it: every
+    block of the register map of ``protocol``. A refused block is skipped;
+    any other failure ends the dump. Returns the raw words by address."""
+    register_map = PLATFORMS.get(protocol)
+    if register_map is None:
+        raise CollectorDumpError(-1, "no register layout for this model; use scan_registers")
+    pairs: dict[int, int] = {}
+    for start, count in register_map.read_plan():
+        try:
+            words = await link.read_registers(start, count, timeout_s=timeout_s)
+        except TransactionRefused:
+            continue
+        except (TransactionFailed, TimeoutError):
+            break
+        for i, word in enumerate(words[:count]):
+            pairs[start + i] = word
+    if not pairs:
+        raise CollectorDumpError(-5, "register read failed")
+    return pairs
+
+
+class ProbeLimiter:
+    """At most ``PROBES_PER_HOUR`` unsigned probes per inverter in any hour.
+
+    In memory: it starts again when Home Assistant restarts.
+    """
 
     def __init__(self, now_fn=time.monotonic):
         self._now = now_fn
-        self._last: dict[str, float] = {}
+        self._runs: dict[str, deque[float]] = {}
 
-    def refusal(self, inverter_id: str) -> dict | None:
-        last = self._last.get(inverter_id)
-        if last is None:
-            return None
-        wait = DUMP_MIN_INTERVAL_S - (self._now() - last)
-        if wait <= 0:
-            return None
-        return {"rejected": True, "reason": "rate_limited", "retryAfterS": int(-(-wait // 1))}
-
-    def record(self, inverter_id: str) -> None:
-        self._last[inverter_id] = self._now()
+    def take(self, inverter_id: str) -> dict | None:
+        """The refusal of a probe the limit does not allow now, or None after
+        it counts the probe. A probe that fails still used its place."""
+        now = self._now()
+        runs = self._runs.setdefault(inverter_id, deque())
+        while runs and now - runs[0] >= _HOUR_S:
+            runs.popleft()
+        if len(runs) >= PROBES_PER_HOUR:
+            wait = _HOUR_S - (now - runs[0])
+            return {"rejected": True, "reason": "rate_limited", "retryAfterS": int(-(-wait // 1))}
+        runs.append(now)
+        return None
 
     def reset(self) -> None:
-        self._last.clear()
+        self._runs.clear()

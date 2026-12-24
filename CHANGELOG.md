@@ -3,14 +3,16 @@
 ## Unreleased
 
 ### Added
-- **A read-only settings dump for Svitgrid support.** Svitgrid's operator
-  probe can ask for an Anenji (SMG II) inverter's settings with an unsigned
-  `read_inverter_settings` (svitgrid D-4285). The integration then reads only
-  the identity (registers 171, 184 and 626-633) and the settings ranges of
-  the inverter's protocol, with read requests only, at most once an hour per
-  inverter. It never writes a register on this path. The answer goes to the
-  cloud, which stores it as the inverter's settings mirror. A signed
-  `read_inverter_settings` from the app works as before.
+- **Read-only probes for Svitgrid support.** Svitgrid's operator probe can
+  send `read_inverter_settings`, `scan_registers` and `register_dump`
+  unsigned for an Anenji (SMG II) inverter on an EyBond collector (svitgrid
+  D-4285). The integration answers them as the ED-1 board does: holding
+  register reads only (function code 03), at most 50 registers per scan,
+  function code 04 refused, every block of the protocol's map for a dump. It
+  never writes a register on this path, and it runs at most 12 of them an
+  hour per inverter. A settings read goes to the cloud, which stores it as
+  the inverter's settings mirror. Signed commands from the app work as
+  before.
 
 ### Changed
 - **Anenji SMG writes use Svitgrid's one identity allowlist.** Which
