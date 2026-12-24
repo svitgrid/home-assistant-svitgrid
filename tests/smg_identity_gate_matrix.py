@@ -69,6 +69,30 @@ PROTOCOLS = (1, 2, 4, 6, 11)
 DEVICE_TYPES = (None, 0, 0x3501, 0x4101, 0x2300, 0x7801, 0x7803, 0x7804, 0x7901, 0x8401, True)
 FIRMWARES = (None, P1_FW, P2_FW, "3501_A6251128v1", P1_FW + " ")
 PACKS = (12, 24, 36, 48)
+# Builds an identity names, with a build of the same type it does not name
+# and the unread build (svitgrid D-4266, the evidence of 2026-12-24).
+EXTRA_IDENTITIES = (
+    (1, 0x3501, "3501_A6250424v1"),
+    (1, 0x3700, None),
+    (1, 0x3700, "3700_A6250424v1"),
+    (1, 0x3700, "3700_A6251127v1"),
+    (11, 0x7801, "7801_A6260126v1"),
+    (11, 0x7801, "7801_A6251208v1"),
+    (11, 0x7801, "7801_A6250708v1"),
+    (11, 0x7803, "7803_A6260126v1"),
+    (11, 0x7804, "7804_A6260126v1"),
+    (11, 0x7804, "7804_A6251208v1"),
+    (11, 0x7901, "7901_A6260126v1"),
+    (11, 0x7901, "7901_A6251208v1"),
+    (11, 0x7901, "7901_A6250521v2"),
+    (11, 0x7903, None),
+    (11, 0x7903, "7903_A6260126v1"),
+    (11, 0x7903, "7903_A6260424v1"),
+    (11, 0x7904, None),
+    (11, 0x7904, "7904_A6260424v1"),
+    (11, 0x7904, "7904_A6260126v1"),
+    (11, 0x7904, "7904_A6251230v1"),
+)
 
 
 def _intervals(accepts, low: int, high: int) -> list[list[int]]:
@@ -171,6 +195,34 @@ def pure() -> dict:
                         manual[key] = ok
                 if manual:
                     out["manual"][name] = manual
+    for protocol, device, firmware in EXTRA_IDENTITIES:
+        ident = _identity(protocol, device, firmware)
+        name = _name(ident)
+        out["matches"][name] = [
+            matches_p1_controls(ident),
+            matches_p2_controls(ident),
+            matches_p11_priorities(ident),
+        ]
+        for pack in (*PACKS, None):
+            rows = battery_rows_for(ident, pack)
+            if rows:
+                out["rows"][f"{name}|{pack}"] = [_setting(r) for r in rows]
+        manual = {}
+        for key, s in sorted(MANUAL_SMG_BY_KEY.items()):
+            ok = [
+                v
+                for v in _samples(s)
+                if valid_manual_smg_target({**ident, "setting": key, "value": v})
+            ]
+            if ok:
+                manual[key] = ok
+        if manual:
+            out["manual"][name] = manual
+        out["noSource"][name] = [
+            k
+            for k in keys
+            if smg_no_public_source(protocol, device, k, *(() if firmware is None else (firmware,)))
+        ]
     out["rowApplies"] = sorted(
         f"{r.key}|{_name(_identity(p, d, f))}"
         for r in BATTERY_ROWS
@@ -228,6 +280,8 @@ def _units() -> list[dict]:
             identities += [(0x3501, "3501_A6251128v1"), (0x3502, P1_FW)]
         if u["protocolNumber"] == 11:
             identities += [(0x7901, None)]
+        if u["label"] in ("real-4", "real-6", "real-10"):
+            identities += [(d, f) for p, d, f in EXTRA_IDENTITIES if p == u["protocolNumber"]]
         out.append({**u, "ids": identities})
     p1 = next(u for u in units if u["protocolNumber"] == 1 and u["packVoltage"] == 24)
     out.append(

@@ -1016,16 +1016,23 @@ NO_PUBLIC_SOURCE_DETAIL = (
 )
 
 
-def smg_no_public_source(protocol_number: object, device_type: object, key: object) -> bool:
+def smg_no_public_source(
+    protocol_number: object, device_type: object, key: object, firmware: object = None
+) -> bool:
     """Whether no public source backs *key* on this unit. Only a known device
-    type answers True."""
+    type answers True. An identity that names a build opens its keys on that
+    *firmware* only, so an unread build stays closed."""
     return isinstance(key, str) and _allowlist.no_public_source(
-        protocol_number, device_type, None, key
+        protocol_number, device_type, firmware, key
     )
 
 
 def smg_settings_for(
-    *, protocol_number: int, nominal_pack_voltage: int, device_type: int | None = None
+    *,
+    protocol_number: int,
+    nominal_pack_voltage: int,
+    device_type: int | None = None,
+    firmware: str | None = None,
 ) -> list[SmgSetting]:
     """The writable catalogue for a device, or an empty list when we cannot say.
 
@@ -1035,6 +1042,8 @@ def smg_settings_for(
 
     A pack voltage with no bounds table still gets every pack-independent
     setting, because those are correct regardless of what the battery is.
+
+    An identity that names a build opens its keys on that `firmware` only.
     """
     classic_display = (
         SmgSetting("backlight", 305, 1, "", 0, 0, 1),
@@ -1045,9 +1054,11 @@ def smg_settings_for(
     # its own bounds, as in the app: a write checks the identity's codes
     # (`rating_choice`). The protocol 1 and 2 controls and the protocol 11
     # priorities join in the executor, after their own identity check.
-    identity = {"protocolNumber": protocol_number}
+    identity: dict = {"protocolNumber": protocol_number}
     if type(device_type) is int:
         identity["deviceType"] = device_type
+        if isinstance(firmware, str) and firmware:
+            identity["firmware"] = firmware
     if protocol_number in (1, 2):
         return allowed_settings(identity, classic_display, narrow=False)
     # Com A11 lists only 0 (timed off) and 1 (always on) for register 679.

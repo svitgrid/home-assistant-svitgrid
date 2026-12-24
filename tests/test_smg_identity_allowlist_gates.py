@@ -188,3 +188,44 @@ def test_protocol_11_follows_the_table(monkeypatch):
     assert not choice.contains(601)
     assert rating_choice(11, 0x7801, 24, "maxChargeCurrent") is None
     assert rating_choice(11, 0x7804, 24, "outputVoltage").allowed_codes == (2200, 2300, 2400)
+
+
+def _p11_words(device: int, firmware: str) -> dict[int, int]:
+    unit = next(u for u in _UNITS["units"] if u["label"] == "real-4")
+    return {int(a): w for a, w in unit["registers"].items()}
+
+
+async def _p11_write(device, firmware, key, value, *, live=None):
+    payload = {
+        "inverterId": "inv",
+        "protocolNumber": 11,
+        "deviceType": device,
+        "firmware": firmware,
+        "setting": key,
+        "value": value,
+    }
+    return await _dispatch(
+        _p11_words(device, firmware),
+        11,
+        device,
+        firmware,
+        live,
+        24,
+        "set_inverter_setting",
+        payload,
+    )
+
+
+async def test_a_p11_priority_opened_for_one_build_reads_the_build_before_it_writes():
+    """svitgrid D-4266: 301 opens on 7801_A6260126v1, not on 7801_A6250708v1."""
+    assert (await _p11_write(0x7801, "7801_A6260126v1", "outputPriorityP11", 2)).startswith(
+        "ok 2 301=2"
+    )
+    for got in (
+        await _p11_write(0x7801, "7801_A6250708v1", "outputPriorityP11", 2),
+        await _p11_write(0x7801, "7801_A6260126v1", "outputPriorityP11", 2, live="firmware"),
+    ):
+        assert got.startswith("refused") and "301=" not in got, got
+    assert (await _p11_write(0x7803, "7803_A6260320v1", "outputPriorityP11", 2)).startswith(
+        "ok 2 301=2"
+    )
