@@ -476,13 +476,18 @@ async def _make_due(store, inverter_id: str, holds: dict[str, Hold]) -> None:
 
 
 async def let_go(
-    hass, hub, kept: list[Pi30RuleExecutor], executors: list, reads: bool, closed: bool
+    hass,
+    hub,
+    kept: list[Pi30RuleExecutor],
+    executors: list,
+    reads: bool,
+    closed_ms: float | None = None,
 ) -> bool:
     """After each check: a stick that owes nothing more may go, and so may one
     that did not come in time. `reads` is whether the hub has others to serve,
-    and `closed` whether the cloud closed the station. True when the hub has
-    nobody left, and has stopped."""
-    if closed:
+    and `closed_ms` how long ago the cloud closed the station, if it did. True
+    when the hub has nobody left, and has stopped."""
+    if closed_ms is not None:
         kept += [e for e in executors if e not in kept]
     if not kept:
         return False
@@ -492,7 +497,14 @@ async def let_go(
     except HoldsUnavailable:
         for executor in kept:
             hub.limit_calls(executor.pn, 0)  # how long is not known
-        return False
+        if closed_ms is None or closed_ms < CALL_MS:
+            return False
+        _LOGGER.error(
+            "The station was deleted, and its Wi-Fi sticks are let go now. Whether an event "
+            "still holds a setting of an Anern could not be read"
+        )
+        await hub.stop()
+        return True
     for executor in list(kept):
         inverter_id = executor.inverter_id
         if executor.rules_at_work:
@@ -526,9 +538,14 @@ class StickHub:
         self._hass, self._entry, self._hub, self._reads = hass, entry, hub, reads
         self._executors: list[Pi30RuleExecutor] = []
         self._kept: list[Pi30RuleExecutor] = []
-        self._deleted = self._stopped = False
+        self._stopped = False
+        self._deleted_at: float | None = None  # on the clock of the loop
         self._wake = asyncio.Event()
         self.task: asyncio.Task | None = None
+
+    @property
+    def _deleted(self) -> bool:
+        return self._deleted_at is not None
 
     @property
     def serves(self) -> bool:
@@ -549,9 +566,10 @@ class StickHub:
 
     async def _checked(self) -> bool:
         reads = self._reads and not self._deleted
-        over = await let_go(
-            self._hass, self._hub, self._kept, self._executors, reads, self._deleted
-        )
+        closed_ms = None
+        if self._deleted_at is not None:
+            closed_ms = (asyncio.get_running_loop().time() - self._deleted_at) * 1000
+        over = await let_go(self._hass, self._hub, self._kept, self._executors, reads, closed_ms)
         if over:
             self._gone()
         return over
@@ -563,7 +581,7 @@ class StickHub:
         the owner's value is back, within the limits of an inverter that left."""
         if not self.serves:
             return
-        self._deleted = True
+        self._deleted_at = asyncio.get_running_loop().time()
         self._hide()
         for executor in self._executors:
             executor.leaving = True

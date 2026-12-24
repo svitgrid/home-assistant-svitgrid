@@ -20,7 +20,7 @@ from custom_components.svitgrid.const import DOMAIN
 from custom_components.svitgrid.eybond_at import setup as eybond_setup
 from custom_components.svitgrid.eybond_at.hub import EybondAtHub
 from custom_components.svitgrid.eybond_at.pi30_rules import Hold, Row
-from custom_components.svitgrid.pi30_holds import pi30_hold_store
+from custom_components.svitgrid.pi30_holds import HoldsUnavailable, pi30_hold_store
 
 from .eybond_bench import AnenjiStick, run_bench
 from .eybond_pi30_stick import PN, AnernStick
@@ -532,6 +532,38 @@ def test_a_deleted_station_calls_a_stick_that_is_away_for_ten_minutes(tmp_path, 
 
     told = at_home(tmp_path, scenario).told
     assert told == ([] if returns else [("i", "maxChargeCurrent", "60 A", "80 A")])
+
+
+@pytest.mark.parametrize("readable_after_s", [None, 200])
+def test_an_unreadable_file_does_not_keep_the_stick_of_a_deleted_station(
+    tmp_path, readable_after_s
+):
+    """Whether a value is owed cannot be told, but the phone wants the stick."""
+
+    async def scenario(home):
+        store, broken = pi30_hold_store(home), True
+        real = store.open_holds
+
+        async def open_holds():
+            if broken:
+                raise HoldsUnavailable("pi30_holds.db")
+            return await real()
+
+        with patch.object(store, "open_holds", open_holds):
+            await home.sticks.station_deleted()
+            await asyncio.sleep(readable_after_s or LIMIT_S - 30)
+            assert OnePort.taken_by is not None, "the file may be readable again"
+            broken = readable_after_s is None
+            await asyncio.sleep(130)
+            assert OnePort.taken_by is None and home.stick.connection is None
+            assert home.sticks.task.done() and home.state["eybond_hub"] is None
+        stopped = home.bench.now
+        await asyncio.sleep(600)
+        assert home.calls(stopped + 0.1) == []
+        if readable_after_s:
+            assert await home.held() == {}
+
+    at_home(tmp_path, scenario)
 
 
 def test_a_deleted_station_lets_the_other_sticks_go_before_it_gives_back(tmp_path):

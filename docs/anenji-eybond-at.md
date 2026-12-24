@@ -422,6 +422,8 @@ Modbus. It shares the hub with the SMG II inverters.
   event still holds a value of an Anern, the hub lets every other stick go, gives
   the value back without waiting for the end of the event, and then stops. The
   limits below apply to it too. A new pairing gets the port, and the holds.
+  When `pi30_holds.db` cannot be read, the hub stops 10 minutes after the
+  deletion, with an error in the log.
 - **A stick obeys the last call it hears**, and the owner may have moved it to a
   phone. So the hub calls such a stick for 10 minutes in all, restarts included:
   from when the inverter left or its station was deleted. When the
