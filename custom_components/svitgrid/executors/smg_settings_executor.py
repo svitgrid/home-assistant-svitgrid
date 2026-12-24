@@ -28,6 +28,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from ..eybond_at import smg_identity_allowlist as allowlist
 from ..eybond_at.ges_settings import GesSettingsExecutor
 from ..eybond_at.identity import (
     FIRMWARE_REGISTERS,
@@ -36,6 +37,7 @@ from ..eybond_at.identity import (
     REG_PROTOCOL,
     DeviceIdentity,
 )
+from ..eybond_at.modbus_rtu import words_to_ascii
 from ..eybond_at.register_map import MAX_BLOCK_GAP, MAX_BLOCK_REGISTERS
 from ..eybond_at.session import TransactionFailed, WriteRefused
 from ..eybond_at.smg_settings import (
@@ -48,14 +50,11 @@ from ..eybond_at.smg_settings import (
     OPTIONAL_MANUAL_WORDS,
     P1_BULK,
     P1_CONTROLS,
-    P1_FIRMWARE,
     P1_RATINGS,
     P2_CONTROLS,
-    P2_FIRMWARE,
     P2_RATINGS,
     P2_WORDS,
     P11_PRIORITIES,
-    P11_PRIORITY_DEVICE_TYPE,
     P11_WORDS,
     SOC_A11,
     STRICT_A11_SETTINGS,
@@ -65,10 +64,12 @@ from ..eybond_at.smg_settings import (
     WINDOW_SETTINGS,
     BatteryRow,
     SmgSetting,
+    allowed_settings,
     battery_rows_for,
     matches_p1_controls,
     matches_p2_controls,
     matches_p11_priorities,
+    rating_choice,
     smg_no_public_source,
     smg_settings_for,
     unevaluatable_constraints_for,
@@ -246,6 +247,7 @@ async def write_register_verified(
     timeout_s: float = 5.0,
     reconcile_lost_reply: bool = False,
     protocol_number: int | None = None,
+    setting: SmgSetting | None = None,
 ) -> VerifiedWrite:
     """Writes `value` to `address` and proves it stuck.
 
@@ -274,6 +276,9 @@ async def write_register_verified(
     # Protocol 11 priorities share 301 and 331 with protocol 1 (D-2304).
     if protocol_number == 11 and address in P11_WORDS:
         optional = P11_WORDS[address]
+    # D-4266: the setting as the identity narrowed it checks the held word.
+    if optional is not None and setting is not None and setting == optional:
+        optional = setting
     # Skip a write that would change nothing. Fewer writes to an unproven
     # path is strictly better, and it makes an idempotent "apply settings"
     # cheap.
@@ -662,6 +667,7 @@ class SmgSettingsExecutor(BaseExecutor):
                 timeout_s=self._timeout_s,
                 reconcile_lost_reply=True,
                 protocol_number=self.protocol_number,
+                setting=setting,
             )
 
         current = dict(await self._read_raw())
@@ -1018,39 +1024,61 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     else identity.firmware.strip()
                 )
 
-    async def _classic_matches(
-        self, session: RegisterLink, device_type: int, firmware: str
-    ) -> bool:
+    async def _live_identity(
+        self, session: RegisterLink, *, firmware: bool = True
+    ) -> tuple[int, str | None] | None:
+        """The device type and, when asked, the firmware text read just now,
+        or None when a word is missing or malformed."""
         device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
-        words = await session.read_registers(
-            REG_FIRMWARE, FIRMWARE_REGISTERS, timeout_s=self._timeout_s
-        )
-        expected = firmware.encode("ascii") + bytes(1)
-        return device == [device_type] and words == [
-            int.from_bytes(expected[i : i + 2], "big") for i in range(0, len(expected), 2)
-        ]
+        build = None
+        if firmware:
+            words = await session.read_registers(
+                REG_FIRMWARE, FIRMWARE_REGISTERS, timeout_s=self._timeout_s
+            )
+            if len(words) != FIRMWARE_REGISTERS or not all(
+                type(w) is int and 0 <= w <= 0xFFFF for w in words
+            ):
+                return None
+            build = words_to_ascii(words)
+        if len(device) != 1 or type(device[0]) is not int:
+            return None
+        return device[0], build
+
+    async def _live_allows(
+        self, session: RegisterLink, protocol: int, key: str
+    ) -> allowlist.AllowedKey | None:
+        """The allowlist entry for `key` on the identity read just now
+        (svitgrid D-4266): the device type and the firmware words."""
+        live = await self._live_identity(session)
+        return None if live is None else allowlist.allows(protocol, live[0], live[1], key)
 
     async def _write_classic_group(
         self, session: RegisterLink, setting: SmgSetting, value: float
     ) -> dict:
         """Read the live prerequisite last and verify the whole group after writing."""
         bulk = setting == P1_BULK
-        protocol, device, firmware = (
-            (2, 0x2300, P2_FIRMWARE) if setting in P2_RATINGS else (1, 0x3501, P1_FIRMWARE)
-        )
+        protocol = 2 if setting in P2_RATINGS else 1
+        pack = self._nominal_pack_voltage
 
         async def read_group():
             words = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
-            if (
-                words != [protocol]
-                or type(words[0]) is not int
-                or not await self._classic_matches(session, device, firmware)
-            ):
+            if words != [protocol] or type(words[0]) is not int:
+                return None
+            # D-4266: the key must be open on the identity read just now, and
+            # each held word of the group must be one its key allows.
+            live = await self._live_identity(session)
+            if live is None or allowlist.allows(protocol, *live, setting.key) is None:
                 return None
             if bulk:
                 group = await _read_optional_word(session, setting, self._timeout_s)
+                fields = (setting,)
             else:
                 group = await _read_classic_ratings(session, self._timeout_s, protocol)
+                fields = P2_RATINGS if protocol == 2 else P1_RATINGS
+            for field, word in zip(fields, group or (), strict=False):
+                allowed = allowlist.allows(protocol, *live, field.key)
+                if allowed is not None and not allowed.accepts(word, pack=pack):
+                    return None
             return group if self._hub.session_for(self._inverter_serial) is session else None
 
         async def ready():
@@ -1106,8 +1134,9 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         spec = row.spec
         pack = self._nominal_pack_voltage
 
-        async def identity() -> tuple[int, int] | None:
-            """The live protocol and device type when the row applies to them."""
+        async def identity() -> tuple[int, int, allowlist.AllowedKey | None] | None:
+            """The live protocol and device type when the row applies to
+            them, with the allowlist entry that opens the row there."""
             number = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
             device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
             if (
@@ -1115,16 +1144,31 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                 or type(number[0]) is not int
                 or number[0] not in row.row_protocols
                 or len(device) != 1
-                or not row.allows_device_type(device[0])
+                or type(device[0]) is not int
             ):
                 return None
-            if spec.firmware is not None and not await self._classic_matches(
-                session, device[0], spec.firmware
-            ):
+            allowed = None
+            if allowlist.governs(number[0]):
+                # D-4266: the allowlist decides, against the type and the
+                # firmware read just now.
+                build = None
+                if allowlist.needs_firmware(number[0], row.key):
+                    live = await self._live_identity(session)
+                    if live is None or live[0] != device[0]:
+                        return None
+                    build = live[1]
+                allowed = allowlist.allows(number[0], device[0], build, row.key)
+                if allowed is None:
+                    return None
+            elif not row.allows_device_type(device[0]):
                 return None
+            elif spec.firmware is not None:
+                live = await self._live_identity(session)
+                if live is None or live != (device[0], spec.firmware):
+                    return None
             if self._hub.session_for(self._inverter_serial) is not session:
                 return None
-            return number[0], device[0]
+            return number[0], device[0], allowed
 
         async def read_words(protocol: int) -> dict[int, int]:
             words: dict[int, int] = {}
@@ -1152,11 +1196,21 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             live = await identity()
             if live is None:
                 return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
-            protocol, device = live
+            protocol, device, allowed = live
             before = await read_words(protocol)
         except (TransactionFailed, TimeoutError):
             return {"ok": False, "readBack": None, "message": "Unconfirmed inverter settings"}
         reason = row.refusal(before, raw, protocol=protocol, pack=pack, device_type=device)
+        # D-4266: the identity's own codes or bounds, for the new and the
+        # held word.
+        if (
+            reason is None
+            and allowed is not None
+            and not (
+                allowed.accepts(raw, pack=pack) and allowed.accepts(before[row.address], pack=pack)
+            )
+        ):
+            reason = "invalid value"
         if reason is not None:
             return {"ok": False, "readBack": None, "message": reason}
         if before[row.address] != raw:
@@ -1198,9 +1252,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
 
         async def matches(values):
             words = await _read_window(session, base, self._timeout_s)
-            if setting in P2_CONTROLS and not await self._classic_matches(
-                session, 0x2300, P2_FIRMWARE
-            ):
+            if setting in P2_CONTROLS and await self._live_allows(session, 2, setting.key) is None:
                 return False
             protocol = await session.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
             device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
@@ -1425,16 +1477,18 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                 return await self._write_window(session, payload)
             if key in BATTERY_BY_KEY:
                 return await self._write_battery_row(session, BATTERY_BY_KEY[key], payload["value"])
-            # EyeBond 1972 lists discrete ratings for this device only.
-            if protocol_number == 11 and current.get("deviceType") == 0x7804:
-                ratings = {"outputVoltage": (220, 230, 240), "outputFrequency": (50, 60)}
-                choices = ratings.get(key)
-                if choices and payload.get("value") not in choices:
-                    return {
-                        "ok": False,
-                        "readBack": None,
-                        "message": "writeRefusedOutOfRange:unsupported rating",
-                    }
+            # D-4266: where the identity allows fewer words than the
+            # catalogue (EyeBond 1972 lists discrete ratings for 0x7804),
+            # a value outside them is refused before any read.
+            choice = rating_choice(
+                protocol_number, current.get("deviceType"), self._nominal_pack_voltage, key
+            )
+            if choice is not None and not choice.accepts_manual_value(payload.get("value")):
+                return {
+                    "ok": False,
+                    "readBack": None,
+                    "message": "writeRefusedOutOfRange:unsupported rating",
+                }
         inner = SmgSettingsExecutor(
             link=session,
             protocol_number=protocol_number,
@@ -1442,6 +1496,10 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             device_type=current.get("deviceType"),
             timeout_s=self._timeout_s,
         )
+        # D-4266: each control joins the catalogue only where the allowlist
+        # opens it on this identity, narrowed to its codes and bounds, and is
+        # written only after the identity read just now opens it again.
+        pack = self._nominal_pack_voltage
         if matches_p2_controls(current):
             if command_name == "set_inverter_setting" and MANUAL_SMG_BY_KEY.get(key) in P2_RATINGS:
                 return await self._write_classic_group(
@@ -1450,27 +1508,28 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             if (
                 command_name == "set_inverter_setting"
                 and MANUAL_SMG_BY_KEY.get(key) in P2_CONTROLS
-                and not await self._classic_matches(session, 0x2300, P2_FIRMWARE)
+                and await self._live_allows(session, 2, key) is None
             ):
                 return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
-            inner.settings.extend(P2_CONTROLS)
+            inner.settings.extend(allowed_settings(current, P2_CONTROLS, pack))
         if matches_p1_controls(current):
             if command_name == "set_inverter_setting" and MANUAL_SMG_BY_KEY.get(key) in P1_CONTROLS:
                 setting = MANUAL_SMG_BY_KEY[key]
                 if setting in CLASSIC_RATINGS or setting == P1_BULK:
                     return await self._write_classic_group(session, setting, payload["value"])
-                if not await self._classic_matches(session, 0x3501, P1_FIRMWARE):
+                if await self._live_allows(session, 1, key) is None:
                     return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
-            inner.settings.extend(P1_CONTROLS)
+            inner.settings.extend(allowed_settings(current, P1_CONTROLS, pack))
         if matches_p11_priorities(current):
-            # Read the type again: only 0x7803 has sourced priority codes.
+            # Read the type again: the allowlist opens the priority codes on
+            # the types a public profile names them for.
             if command_name == "set_inverter_setting" and MANUAL_SMG_BY_KEY.get(key) in (
                 P11_PRIORITIES
             ):
-                device = await session.read_registers(REG_DEVICE_TYPE, 1, timeout_s=self._timeout_s)
-                if device != [P11_PRIORITY_DEVICE_TYPE]:
+                live = await self._live_identity(session, firmware=False)
+                if live is None or allowlist.allows(protocol_number, live[0], None, key) is None:
                     return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
-            inner.settings.extend(P11_PRIORITIES)
+            inner.settings.extend(allowed_settings(current, P11_PRIORITIES, pack))
         result = await inner.dispatch(command_name, payload)
         if command_name == "read_inverter_settings":
             # In cloud mode no settings mirror reaches the app, so the raw sync
