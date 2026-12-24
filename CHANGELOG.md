@@ -26,6 +26,11 @@
   for the search. Until now such an inverter was silently never read.
 
 ### Fixed
+- **"Enable grid start value" of a single-phase Deye stays on while "Bat
+  Supply@Grid Cut" is on.** Without the start value, the inverter has no battery
+  level at which to take the grid back. Home Assistant now refuses to turn it
+  off, as an ED board and the phone do, and it can turn "Bat Supply@Grid Cut"
+  off. It doesn't turn that setting on yet (svitgrid D-3856).
 - **A deleted station lets its Wi-Fi stick go.** After you deleted the station
   in the app, Home Assistant stopped reading an inverter on a SmartESS Wi-Fi
   stick (Anenji, Anern), but it kept calling the stick until it restarted, so

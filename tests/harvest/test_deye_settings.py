@@ -193,6 +193,77 @@ async def test_refuses_anything_but_a_whole_number(value):
     assert inv.writes == []
 
 
+# ── Bat Supply@Grid Cut (svitgrid D-3856): bit 2 of 232, 1-phase only ──
+
+
+@pytest.mark.asyncio
+async def test_grid_cut_is_refused_on_three_phase_unread():
+    inv = _three_phase()
+    r = await _apply(inv, "deye_sg04lp3", "batSupplyAtGridCut", 0)
+    assert r["ok"] is False and "not on this inverter family" in r["message"]
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_grid_cut_is_not_turned_on_from_home_assistant():
+    # Home Assistant would show the open grid relay as an outage.
+    inv = FakeInverter({232: 0x0003})
+    r = await _apply(inv, "deye_sg03lp1", "batSupplyAtGridCut", 1)
+    assert r["ok"] is False and "Home Assistant" in r["message"]
+    assert r["readBack"] == 0
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_grid_cut_goes_off_and_keeps_the_other_bits():
+    inv = FakeInverter({232: 0x0007})
+    r = await _apply(inv, "deye_sg03lp1", "batSupplyAtGridCut", 0)
+    assert r == {"ok": True, "message": None, "readBack": 0}
+    assert inv.writes == [(232, 0x0003)]
+
+
+@pytest.mark.asyncio
+async def test_grid_start_stays_on_while_the_grid_cut_is_on():
+    inv = FakeInverter({232: 0x0007})
+    r = await _apply(inv, "deye_sg03lp1", "gridChargeStartSocEnabled", 0)
+    assert r["ok"] is False and "needs Enable grid start value on" in r["message"]
+    assert r["readBack"] == 1
+    assert inv.writes == []
+
+
+@pytest.mark.asyncio
+async def test_grid_start_goes_off_while_the_grid_cut_is_off():
+    inv = FakeInverter({232: 0x0003})
+    r = await _apply(inv, "deye_sg03lp1", "gridChargeStartSocEnabled", 0)
+    assert r["ok"] is True
+    assert inv.writes == [(232, 0x0001)]
+
+
+@pytest.mark.asyncio
+async def test_grid_start_on_three_phase_ignores_the_grid_cut_rule():
+    inv = _three_phase({130: 0x0007})
+    r = await _apply(inv, "deye_sg04lp3", "gridChargeStartSocEnabled", 0)
+    assert r["ok"] is True
+    assert inv.writes == [(130, 0x0005)]
+
+
+def test_a_requirement_is_refused_while_its_partner_is_unread():
+    def plan(key, value, current):
+        return ds.CATALOGUE.plan_write(
+            key,
+            value,
+            model_id="deye_sg03lp1",
+            rated_power_w=None,
+            battery_mode=None,
+            current=current,
+        ).refusal
+
+    assert plan("gridChargeStartSocEnabled", 0, {}) == "partnerUnread"
+    assert plan("batSupplyAtGridCut", 1, {}) == "partnerUnread"
+    assert plan("batSupplyAtGridCut", 1, {"gridChargeStartSocEnabled": 0}) == "constraint"
+    assert plan("batSupplyAtGridCut", 1, {"gridChargeStartSocEnabled": 1}) is None
+
+
 @pytest.mark.asyncio
 async def test_a_value_already_set_writes_nothing():
     inv = _three_phase()
