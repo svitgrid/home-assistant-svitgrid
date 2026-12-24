@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **Anenji SMG writes use Svitgrid's one identity allowlist.** Which
+  settings open on which protocol 1, 2 and 11 inverter (protocol, device type
+  and, where it matters, the exact firmware) now comes from
+  `eybond_at/smg_identity_allowlist.json`, a copy of the file the app, the
+  API and the ED-1 boards read (svitgrid D-4266). A key's codes and bounds
+  limit the new word and the word the inverter holds. Every write still
+  re-reads the identity first, writes one word and trusts only the read-back.
+  The decisions are the same as before: a recorded test compares them over
+  every identity, setting and sample word.
+
 ## 0.38.0 — unreleased
 
 ### Added

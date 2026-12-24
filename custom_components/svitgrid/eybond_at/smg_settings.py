@@ -32,6 +32,9 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
+from . import smg_identity_allowlist as _allowlist
+from .smg_identity_allowlist import AllowedKey
+
 
 class SmgRisk(StrEnum):
     """How much damage a wrong value here can do."""
@@ -71,6 +74,12 @@ class SmgSetting:
     # Shown but never written: no source gives its definition and bounds.
     read_only: bool = False
 
+    # The only raw words an inverter identity allows here, from
+    # `smg_identity_allowlist.json` (svitgrid D-4266), or None for the
+    # catalogue's own. Left out of equality: a narrowed setting is still the
+    # same setting to every `in` and `==` check of the write paths.
+    allowed_codes: tuple[int, ...] | None = field(default=None, compare=False)
+
     @property
     def is_measured_pack_setpoint(self) -> bool:
         """A DC setpoint whose bounds were measured on the pack itself."""
@@ -106,6 +115,11 @@ class SmgSetting:
         return round(display / self.scale)
 
     def contains(self, raw: int) -> bool:
+        if self.allowed_codes is not None and raw not in self.allowed_codes:
+            return False
+        return self._catalogue_contains(raw)
+
+    def _catalogue_contains(self, raw: int) -> bool:
         if self.key == "bulkTimeP1":
             return type(raw) is int and 0 <= raw <= 900 and raw % 5 == 0
         if self.unit == "HHMM":
@@ -489,21 +503,58 @@ P1_PRIORITIES = (
     SmgSetting("chargerPriorityP1", 331, 1, "", 0, 1, 3, SmgRisk.PROTECTIVE),
 )
 P1_CONTROLS = (*P1_SWITCHES, *P1_MODES, *P1_RATINGS, P1_BULK, *P1_PRIORITIES)
-P1_FIRMWARE = "3501_A6250322v1"
 
 
-def matches_p1_controls(identity: dict) -> bool:
-    return (
-        type(identity.get("protocolNumber")) is int
-        and identity["protocolNumber"] == 1
-        and type(identity.get("deviceType")) is int
-        and identity["deviceType"] == 0x3501
-        and identity.get("firmware") == P1_FIRMWARE
+def identity_allows(identity: dict, key: str) -> AllowedKey | None:
+    """The allowlist entry that opens `key` on this identity, or None
+    (svitgrid D-4266). `identity` holds protocolNumber, deviceType and
+    firmware as a payload or the session reports them."""
+    return _allowlist.allows(
+        identity.get("protocolNumber"), identity.get("deviceType"), identity.get("firmware"), key
     )
 
 
+def narrowed(setting: SmgSetting, allowed: AllowedKey, pack: int | None = None) -> SmgSetting:
+    """`setting` limited to the words `allowed` permits. When they permit
+    every word the catalogue does, `setting` comes back unchanged."""
+    if not allowed.limits:
+        return setting
+    words = [raw for raw in range(setting.raw_min, setting.raw_max + 1) if setting.contains(raw)]
+    codes = tuple(raw for raw in words if allowed.accepts(raw, pack=pack))
+    return setting if len(codes) == len(words) else replace(setting, allowed_codes=codes)
+
+
+def allowed_settings(
+    identity: dict,
+    settings: tuple[SmgSetting, ...],
+    pack: int | None = None,
+    *,
+    narrow: bool = True,
+) -> list[SmgSetting]:
+    """The `settings` the allowlist opens on this identity, each narrowed to
+    the words it allows unless `narrow` is False."""
+    out = []
+    for s in settings:
+        allowed = identity_allows(identity, s.key)
+        if allowed is not None:
+            out.append(narrowed(s, allowed, pack) if narrow else s)
+    return out
+
+
+def _opens_any(identity: dict, protocol: int, keys) -> bool:
+    return identity.get("protocolNumber") == protocol and any(
+        identity_allows(identity, key) is not None for key in keys
+    )
+
+
+def matches_p1_controls(identity: dict) -> bool:
+    """Whether the allowlist opens a protocol 1 control or battery row on
+    this identity. The first identity was the owner capture in
+    groove-max/ha-eybond-local#88."""
+    return _opens_any(identity, 1, (*(s.key for s in P1_CONTROLS), *_row_keys(1)))
+
+
 # GM6200 protocol 2 uses some P1 addresses but has a separate catalogue.
-P2_FIRMWARE = "2300_B0250426p1"
 P2_RATINGS = (
     SmgSetting("outputVoltageP2", 320, 0.1, "V", 1, 2200, 2400, SmgRisk.PROTECTIVE),
     SmgSetting("outputFrequencyP2", 321, 0.01, "Hz", 2, 5000, 6000, SmgRisk.PROTECTIVE),
@@ -529,18 +580,12 @@ P2_WORDS = {s.address: s for s in P2_CONTROLS}
 
 
 def matches_p2_controls(identity: dict) -> bool:
-    return (
-        type(identity.get("protocolNumber")) is int
-        and identity["protocolNumber"] == 2
-        and type(identity.get("deviceType")) is int
-        and identity["deviceType"] == 0x2300
-        and identity.get("firmware") == P2_FIRMWARE
-    )
+    """The same for protocol 2: the GM6200 controls, schedules and battery rows."""
+    return _opens_any(identity, 2, (*(s.key for s in P2_CONTROLS), *_row_keys(2)))
 
 
-# Protocol 11 names these codes only on type 0x7803: 301 is 0 UTI, 1 SOL,
-# 2 SBU, 3 SUB, 4 SUF and 331 is 1 CSO, 2 SNU, 3 OSO.
-P11_PRIORITY_DEVICE_TYPE = 0x7803
+# 301 is 0 UTI, 1 SOL, 2 SBU, 3 SUB, 4 SUF and 331 is 1 CSO, 2 SNU, 3 OSO.
+# The allowlist opens them where a public profile names these codes.
 P11_PRIORITIES = (
     SmgSetting("outputPriorityP11", 301, 1, "", 0, 0, 4, SmgRisk.PROTECTIVE),
     SmgSetting("chargerPriorityP11", 331, 1, "", 0, 1, 3, SmgRisk.PROTECTIVE),
@@ -550,12 +595,7 @@ PRIMARY_PRIORITIES = (*P1_PRIORITIES, *P2_PRIORITIES, *A11_PRIORITIES, *P11_PRIO
 
 
 def matches_p11_priorities(identity: dict) -> bool:
-    return (
-        type(identity.get("protocolNumber")) is int
-        and identity["protocolNumber"] == smg_ii_protocol_number
-        and type(identity.get("deviceType")) is int
-        and identity["deviceType"] == P11_PRIORITY_DEVICE_TYPE
-    )
+    return _opens_any(identity, smg_ii_protocol_number, (s.key for s in P11_PRIORITIES))
 
 
 # Battery and HEL setting rows on SmartESS protocols 1, 2, 3 to 6 and 11
@@ -738,14 +778,17 @@ class BatteryRow(SmgSetting):
         return 0 < device < 0xFFFF if not types else device in types
 
     def applies_to(self, identity: dict) -> bool:
-        """Protocol, device type and, for P1 and P2, the exact firmware."""
-        spec = self.spec
+        """Protocol, device type and firmware. On protocols 1, 2 and 11
+        `smg_identity_allowlist.json` decides (svitgrid D-4266); the Com A11
+        rows keep their variant's rule."""
         number = identity.get("protocolNumber")
-        return (
-            type(number) is int
-            and number in self.row_protocols
-            and self.allows_device_type(identity.get("deviceType"))
-            and (spec.firmware is None or identity.get("firmware") == spec.firmware)
+        if type(number) is not int or number not in self.row_protocols:
+            return False
+        if _allowlist.governs(number):
+            return identity_allows(identity, self.key) is not None
+        spec = self.spec
+        return self.allows_device_type(identity.get("deviceType")) and (
+            spec.firmware is None or identity.get("firmware") == spec.firmware
         )
 
     def for_target(self, pack: int | None, device_type: int | None) -> BatteryRow | None:
@@ -871,6 +914,10 @@ BATTERY_ROWS: tuple[BatteryRow, ...] = tuple(_row(r) for r in _DATA["rows"])
 BATTERY_BY_KEY = {row.key: row for row in BATTERY_ROWS}
 
 
+def _row_keys(protocol: int) -> tuple[str, ...]:
+    return tuple(r.key for r in BATTERY_ROWS if protocol in r.row_protocols)
+
+
 def battery_rows_for(identity: dict, nominal_pack_voltage: int | None) -> list[BatteryRow]:
     """The rows for this identity, each with its pack's and type's bounds."""
     rows = []
@@ -917,17 +964,34 @@ def valid_manual_smg_target(payload: dict) -> bool:
     value = payload.get("value")
     setting = MANUAL_SMG_BY_KEY[payload["setting"]]
     if isinstance(setting, BatteryRow):
-        return setting.applies_to(payload) and setting.accepts_manual_value(value)
-    if setting in P2_CONTROLS:
-        return matches_p2_controls(payload) and (
-            valid_window_change(setting, payload)
-            if setting in P2_WINDOWS
-            else setting.accepts_manual_value(value)
-        )
-    if setting in P1_CONTROLS:
-        return matches_p1_controls(payload) and setting.accepts_manual_value(value)
-    if setting in P11_PRIORITIES:
-        return matches_p11_priorities(payload) and setting.accepts_manual_value(value)
+        if not setting.applies_to(payload) or not setting.accepts_manual_value(value):
+            return False
+        # D-4266: the identity's own codes or bounds. The pack is the host's.
+        allowed = identity_allows(payload, setting.key)
+        return allowed is None or allowed.accepts(setting.raw_for(value))
+    family = (
+        (2, P2_CONTROLS)
+        if setting in P2_CONTROLS
+        else (1, P1_CONTROLS)
+        if setting in P1_CONTROLS
+        else (smg_ii_protocol_number, P11_PRIORITIES)
+        if setting in P11_PRIORITIES
+        else None
+    )
+    if family is not None:
+        # D-4266: the key must be open on this identity, and the words take
+        # its codes and bounds.
+        allowed = identity_allows(payload, setting.key) if number == family[0] else None
+        if allowed is None:
+            return False
+        if setting in P2_WINDOWS:
+            group = WINDOW_GROUPS[WINDOW_BASE[setting.key]]
+            expected = [payload.get(f) for f in WINDOW_FIELDS]
+            return valid_window_change(narrowed(setting, allowed), payload) and all(
+                (a := identity_allows(payload, g.key)) is None or a.accepts(v)
+                for g, v in zip(group, expected, strict=True)
+            )
+        return narrowed(setting, allowed).accepts_manual_value(value)
     return (
         type(number) is int
         and number in ((3, 4, 5, 6) if setting in _SHARED_A11 else (4, 6))
@@ -941,13 +1005,11 @@ def valid_manual_smg_target(payload: dict) -> bool:
     )
 
 
-# svitgrid D-4092 (R-105): protocol 11 device types on which no public source
-# backs the general settings rows. The research records no write or readback
-# of those rows on 0x7804; EyeBond lists only the 320 and 321 choices for it.
-# 0x7801, 0x7901 and 0x7903 have the same gap and are not decided yet. The
-# API, the app and the S3 hold the same rule.
-P11_UNSOURCED_DEVICE_TYPES = frozenset({0x7804})
-_P11_SOURCED_KEYS = frozenset({"outputVoltage", "outputFrequency"})
+# svitgrid D-4092 (R-105): `smg_identity_allowlist.json` marks protocol 11
+# type 0x7804 noPublicSource and lists only outputVoltage and outputFrequency
+# there. The research records no write or readback of the other rows on it;
+# EyeBond lists only the 320 and 321 choices. The API, the app and the S3
+# read the same file.
 NO_PUBLIC_SOURCE = "no_public_source"
 NO_PUBLIC_SOURCE_DETAIL = (
     "no_public_source:No public source confirms this setting on this model yet"
@@ -957,13 +1019,8 @@ NO_PUBLIC_SOURCE_DETAIL = (
 def smg_no_public_source(protocol_number: object, device_type: object, key: object) -> bool:
     """Whether no public source backs *key* on this unit. Only a known device
     type answers True."""
-    return (
-        type(protocol_number) is int
-        and protocol_number == smg_ii_protocol_number
-        and type(device_type) is int
-        and device_type in P11_UNSOURCED_DEVICE_TYPES
-        and isinstance(key, str)
-        and key not in _P11_SOURCED_KEYS
+    return isinstance(key, str) and _allowlist.no_public_source(
+        protocol_number, device_type, None, key
     )
 
 
@@ -979,12 +1036,20 @@ def smg_settings_for(
     A pack voltage with no bounds table still gets every pack-independent
     setting, because those are correct regardless of what the battery is.
     """
-    classic_display = [
+    classic_display = (
         SmgSetting("backlight", 305, 1, "", 0, 0, 1),
         SmgSetting("autoReturn", 306, 1, "", 0, 0, 1),
-    ]
+    )
+    # svitgrid D-4266: protocols 1, 2 and 11 open a key only where an
+    # identity in `smg_identity_allowlist.json` lists it. The catalogue keeps
+    # its own bounds, as in the app: a write checks the identity's codes
+    # (`rating_choice`). The protocol 1 and 2 controls and the protocol 11
+    # priorities join in the executor, after their own identity check.
+    identity = {"protocolNumber": protocol_number}
+    if type(device_type) is int:
+        identity["deviceType"] = device_type
     if protocol_number in (1, 2):
-        return classic_display
+        return allowed_settings(identity, classic_display, narrow=False)
     # Com A11 lists only 0 (timed off) and 1 (always on) for register 679.
     if protocol_number in (3, 4, 5, 6):
         return [
@@ -999,11 +1064,33 @@ def smg_settings_for(
     if protocol_number != smg_ii_protocol_number:
         return []
     pack_dependent = _pack_dependent_for(nominal_pack_voltage)
-    return [
-        s
-        for s in (*classic_display, *_PACK_INDEPENDENT, *pack_dependent)
-        if not smg_no_public_source(protocol_number, device_type, s.key)
-    ]
+    return allowed_settings(
+        identity, (*classic_display, *_PACK_INDEPENDENT, *pack_dependent), narrow=False
+    )
+
+
+def rating_choice(
+    protocol_number: int, device_type: int | None, nominal_pack_voltage: int, key: str
+) -> SmgSetting | None:
+    """The catalogue setting narrowed to the words the identity allows, when
+    they are fewer than the catalogue's (svitgrid D-4266). EyeBond 1972
+    lists discrete ratings for protocol 11 type 0x7804 only. None: the
+    catalogue's own bounds decide."""
+    if not _allowlist.governs(protocol_number):
+        return None
+    identity = {"protocolNumber": protocol_number}
+    if type(device_type) is int:
+        identity["deviceType"] = device_type
+    for s in smg_settings_for(
+        protocol_number=protocol_number,
+        nominal_pack_voltage=nominal_pack_voltage,
+        device_type=device_type,
+    ):
+        if s.key == key:
+            allowed = identity_allows(identity, key)
+            choice = narrowed(s, allowed, nominal_pack_voltage)
+            return None if choice is s else choice
+    return None
 
 
 @dataclass(frozen=True)

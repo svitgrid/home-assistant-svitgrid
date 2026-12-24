@@ -1,0 +1,1428 @@
+{
+  "schemaVersion": 1,
+  "note": "D-4266: which SmartESS settings may be written on which inverter identity, read by every host (phone harvester, API, S3, Home Assistant add-on). An identity is the protocol number at register 184, the device type at 171 and the firmware text at 626-633. deviceTypes null matches any device type, an unread one included, except exceptDeviceTypes; firmware null matches any build. A key is writable on an inverter when an identity that matches it lists the key. level is the evidence behind the key: W+R (a named user wrote and read back on this protocol and type), W+R(blanket), CLOUD (the vendor app was seen writing it), VENDOR (a vendor table or manual), BENCH (our own bench unit), READ (a read only), REJECT (the hardware refused a write) or NONE; a key at READ, REJECT or NONE is recorded but stays closed. codes lists the only raw words a write may set and the current word must hold; min and max bound them instead; packs ({\"12\": [min, max], \"24\": ..., \"48\": ...}) bounds them per nominal pack voltage, and a pack it does not name is refused (the API, which does not know the pack, leaves that check to the host); with neither, the catalogue's own bounds apply (pack-dependent voltages, HHMM clocks, OFF/AUt/FUL zeros). The catalogue bounds and every other host rule (battery type, relations, standby, S3 version) still apply. noPublicSource true: the keys this identity does not list are refused with the reason no_public_source. Protocols 3 to 6 gate on the protocol number alone and are not listed. Adding a firmware: copy the identity with the new firmware and only the keys the owner of that inverter confirmed, each with its evidence, then run packages/inverter_protocol/tool/export_smg_identity_allowlist.dart.",
+  "identities": [
+    {
+      "id": "p1-any",
+      "protocol": 1,
+      "deviceTypes": null,
+      "exceptDeviceTypes": [],
+      "firmware": null,
+      "noPublicSource": false,
+      "evidence": "docs/inverter-research/2026-12-11-anenji-settings-coverage.md",
+      "keys": [
+        {
+          "key": "backlight",
+          "address": 305,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-12-11-anenji-settings-coverage.md"
+        },
+        {
+          "key": "autoReturn",
+          "address": 306,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-12-11-anenji-settings-coverage.md"
+        }
+      ]
+    },
+    {
+      "id": "p1-3501-A6250322v1",
+      "protocol": 1,
+      "deviceTypes": [
+        13569
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": "3501_A6250322v1",
+      "noPublicSource": false,
+      "evidence": "docs/inverter-research/2026-12-17-anenji-ha-evidence.md#protocol-1-switches-on-firmware-3501_a6250322v1",
+      "keys": [
+        {
+          "key": "outputPriorityP1",
+          "address": 301,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "chargerPriorityP1",
+          "address": 331,
+          "level": "W+R",
+          "codes": [
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "bulkTimeP1",
+          "address": 330,
+          "level": "W+R",
+          "codes": null,
+          "min": 0,
+          "max": 900,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/e85406f6f20e94f7847ba15b36657541e6357d11/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/anenji_4200_protocol_1.json"
+        },
+        {
+          "key": "outputVoltageP1",
+          "address": 320,
+          "level": "W+R",
+          "codes": [
+            2200,
+            2300,
+            2400
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-7267501073"
+        },
+        {
+          "key": "outputFrequencyP1",
+          "address": 321,
+          "level": "W+R",
+          "codes": [
+            5000,
+            6000
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-7267501073"
+        },
+        {
+          "key": "acInputRangeP1",
+          "address": 302,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/e85406f6f20e94f7847ba15b36657541e6357d11/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/anenji_4200_protocol_1.json"
+        },
+        {
+          "key": "buzzerModeP1",
+          "address": 303,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/e85406f6f20e94f7847ba15b36657541e6357d11/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/anenji_4200_protocol_1.json"
+        },
+        {
+          "key": "autoMainsOutputP1",
+          "address": 338,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/e85406f6f20e94f7847ba15b36657541e6357d11/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/anenji_4200_protocol_1.json"
+        },
+        {
+          "key": "overloadRestartP1",
+          "address": 308,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-7267501073"
+        },
+        {
+          "key": "overTempRestartP1",
+          "address": 309,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-7267501073"
+        },
+        {
+          "key": "overloadBypassP1",
+          "address": 310,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-7267501073"
+        },
+        {
+          "key": "maxChargeCurrentP1",
+          "address": 332,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 50,
+          "max": 1000,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "maxMainsChargeCurrentP1",
+          "address": 333,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 50,
+          "max": 800,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "socBackToUtilityP1",
+          "address": 341,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 5,
+          "max": 50,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "socBackToBatteryP1",
+          "address": 342,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 60,
+          "max": 100,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "socLowDcCutoffP1",
+          "address": 343,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 3,
+          "max": 30,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "equalizationEnabledP1",
+          "address": 313,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "equalizationMinutesP1",
+          "address": 335,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 0,
+          "max": 900,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "equalizationTimeoutMinutesP1",
+          "address": 336,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 0,
+          "max": 900,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "equalizationIntervalDaysP1",
+          "address": 337,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 1,
+          "max": 90,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "lithiumAutoActivationP1",
+          "address": 339,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "maxDischargeCurrentP1",
+          "address": 351,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "batteryTypeP1",
+          "address": 322,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            4,
+            6,
+            8
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "maxChargeVoltageP1",
+          "address": 324,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "floatChargeVoltageP1",
+          "address": 325,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "backToBatteryVoltageP1",
+          "address": 326,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "lowVoltageCutoffOnMainsP1",
+          "address": 327,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "lowVoltageCutoffOffGridP1",
+          "address": 329,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "equalizationVoltageP1",
+          "address": 334,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        }
+      ]
+    },
+    {
+      "id": "p2-any",
+      "protocol": 2,
+      "deviceTypes": null,
+      "exceptDeviceTypes": [],
+      "firmware": null,
+      "noPublicSource": false,
+      "evidence": "docs/inverter-research/2026-12-11-anenji-settings-coverage.md",
+      "keys": [
+        {
+          "key": "backlight",
+          "address": 305,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-12-11-anenji-settings-coverage.md"
+        },
+        {
+          "key": "autoReturn",
+          "address": 306,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-12-11-anenji-settings-coverage.md"
+        }
+      ]
+    },
+    {
+      "id": "p2-2300-B0250426p1",
+      "protocol": 2,
+      "deviceTypes": [
+        8960
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": "2300_B0250426p1",
+      "noPublicSource": false,
+      "evidence": "docs/inverter-research/2026-12-17-anenji-ha-evidence.md#protocol-2-controls-on-firmware-2300_b0250426p1",
+      "keys": [
+        {
+          "key": "outputPriorityP2",
+          "address": 301,
+          "level": "W+R",
+          "codes": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/51"
+        },
+        {
+          "key": "chargerPriorityP2",
+          "address": 331,
+          "level": "VENDOR",
+          "codes": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "outputVoltageP2",
+          "address": 320,
+          "level": "VENDOR",
+          "codes": [
+            2200,
+            2300,
+            2400
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "outputFrequencyP2",
+          "address": 321,
+          "level": "VENDOR",
+          "codes": [
+            5000,
+            6000
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "acInputRangeP2",
+          "address": 302,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1,
+            2
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "buzzerModeP2",
+          "address": 303,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "powerSavingP2",
+          "address": 307,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "overloadRestartP2",
+          "address": 308,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "overTempRestartP2",
+          "address": 309,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "overloadBypassP2",
+          "address": 310,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "secondaryOutputModeP2",
+          "address": 318,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "secondaryOutputStartP2",
+          "address": 345,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "secondaryOutputEndP2",
+          "address": 346,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "secondaryChargeModeP2",
+          "address": 319,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "secondaryChargeStartP2",
+          "address": 347,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "secondaryChargeEndP2",
+          "address": 348,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "maxChargeCurrentP2",
+          "address": 332,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 100,
+          "max": 800,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "maxMainsChargeCurrentP2",
+          "address": 333,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 20,
+          "max": 800,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "socBackToUtilityP2",
+          "address": 341,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 20,
+          "max": 50,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "socBackToBatteryP2",
+          "address": 342,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 60,
+          "max": 100,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "socLowDcCutoffP2",
+          "address": 343,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 3,
+          "max": 30,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "equalizationEnabledP2",
+          "address": 313,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "equalizationMinutesP2",
+          "address": 335,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 0,
+          "max": 900,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "equalizationTimeoutMinutesP2",
+          "address": 336,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 0,
+          "max": 900,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "equalizationIntervalDaysP2",
+          "address": 337,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 1,
+          "max": 90,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "maxDischargeCurrentP2",
+          "address": 351,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "bulkTimeP2",
+          "address": 330,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "batteryTypeP2",
+          "address": 322,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "autoMainsOutputP2",
+          "address": 338,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "pvGridMaxPowerP2",
+          "address": 344,
+          "level": "VENDOR",
+          "codes": null,
+          "min": 200,
+          "max": 6200,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "maxChargeVoltageP2",
+          "address": 324,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "floatChargeVoltageP2",
+          "address": 325,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "backToBatteryVoltageP2",
+          "address": 326,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "lowVoltageCutoffOnMainsP2",
+          "address": 327,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "lowVoltageCutoffOffGridP2",
+          "address": 329,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        },
+        {
+          "key": "equalizationVoltageP2",
+          "address": 334,
+          "level": "VENDOR",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/syssi/esphome-smg-ii/blob/e4fdd9a89bca8a01b6c3bdbc8ff703771928022d/docs/GM6200%2BCommunication%2BProtocol%2B2_CN.html"
+        }
+      ]
+    },
+    {
+      "id": "p11-any",
+      "protocol": 11,
+      "deviceTypes": null,
+      "exceptDeviceTypes": [
+        30724
+      ],
+      "firmware": null,
+      "noPublicSource": false,
+      "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md",
+      "keys": [
+        {
+          "key": "backlight",
+          "address": 305,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-12-11-anenji-settings-coverage.md"
+        },
+        {
+          "key": "autoReturn",
+          "address": 306,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-12-11-anenji-settings-coverage.md"
+        },
+        {
+          "key": "maxChargeCurrent",
+          "address": 332,
+          "level": "BENCH",
+          "codes": null,
+          "min": 0,
+          "max": 1200,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "maxMainsChargeCurrent",
+          "address": 333,
+          "level": "BENCH",
+          "codes": null,
+          "min": 0,
+          "max": 1200,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "socBackToUtility",
+          "address": 341,
+          "level": "BENCH",
+          "codes": null,
+          "min": 0,
+          "max": 100,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "socBackToBattery",
+          "address": 342,
+          "level": "BENCH",
+          "codes": null,
+          "min": 0,
+          "max": 100,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "socLowDcCutoff",
+          "address": 343,
+          "level": "BENCH",
+          "codes": null,
+          "min": 0,
+          "max": 100,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "equalizationEnabled",
+          "address": 313,
+          "level": "BENCH",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "equalizationMinutes",
+          "address": 335,
+          "level": "BENCH",
+          "codes": null,
+          "min": 5,
+          "max": 900,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "equalizationTimeoutMinutes",
+          "address": 336,
+          "level": "BENCH",
+          "codes": null,
+          "min": 5,
+          "max": 900,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "equalizationIntervalDays",
+          "address": 337,
+          "level": "BENCH",
+          "codes": null,
+          "min": 0,
+          "max": 90,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "outputVoltage",
+          "address": 320,
+          "level": "BENCH",
+          "codes": null,
+          "min": 2000,
+          "max": 2400,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "outputFrequency",
+          "address": 321,
+          "level": "BENCH",
+          "codes": null,
+          "min": 5000,
+          "max": 6000,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "buzzerMode",
+          "address": 303,
+          "level": "BENCH",
+          "codes": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "maxChargeVoltage",
+          "address": 324,
+          "level": "BENCH",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "floatChargeVoltage",
+          "address": 325,
+          "level": "BENCH",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "batteryOverVoltage",
+          "address": 323,
+          "level": "BENCH",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "lowVoltageCutoffOnMains",
+          "address": 327,
+          "level": "BENCH",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "lowVoltageCutoffOffGrid",
+          "address": 329,
+          "level": "BENCH",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        },
+        {
+          "key": "equalizationVoltage",
+          "address": 334,
+          "level": "BENCH",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "docs/inverter-research/2026-08-20-anenji-smg-ii-register-families.md"
+        }
+      ]
+    },
+    {
+      "id": "p11-7801",
+      "protocol": 11,
+      "deviceTypes": [
+        30721
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": null,
+      "noPublicSource": false,
+      "evidence": "docs/inverter-research/2026-12-17-anenji-ha-evidence.md#protocol-11-hel-rows",
+      "keys": [
+        {
+          "key": "acInputRangeP11",
+          "address": 302,
+          "level": "CLOUD",
+          "codes": null,
+          "min": 0,
+          "max": 2,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        },
+        {
+          "key": "bulkTimeP11",
+          "address": 330,
+          "level": "CLOUD",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        },
+        {
+          "key": "autoMainsOutputP11",
+          "address": 338,
+          "level": "CLOUD",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        },
+        {
+          "key": "lithiumAutoActivationP11",
+          "address": 339,
+          "level": "CLOUD",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        },
+        {
+          "key": "op2CutoffSocP11",
+          "address": 344,
+          "level": "CLOUD",
+          "codes": null,
+          "min": 3,
+          "max": 30,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        },
+        {
+          "key": "maxDischargeCurrentP11",
+          "address": 351,
+          "level": "CLOUD",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        },
+        {
+          "key": "op1CutoffVoltageP11",
+          "address": 352,
+          "level": "CLOUD",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        },
+        {
+          "key": "op2OverloadWarningP11",
+          "address": 353,
+          "level": "CLOUD",
+          "codes": null,
+          "min": 10,
+          "max": 100,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        },
+        {
+          "key": "op2OutputP11",
+          "address": 354,
+          "level": "CLOUD",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        },
+        {
+          "key": "batteryTypeP11",
+          "address": 322,
+          "level": "CLOUD",
+          "codes": [
+            0,
+            1,
+            2,
+            4,
+            6,
+            8
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        },
+        {
+          "key": "overloadRestartP11",
+          "address": 308,
+          "level": "CLOUD",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        },
+        {
+          "key": "overTempRestartP11",
+          "address": 309,
+          "level": "CLOUD",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        },
+        {
+          "key": "overloadBypassP11",
+          "address": 310,
+          "level": "CLOUD",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        },
+        {
+          "key": "backToBatteryVoltageP11",
+          "address": 326,
+          "level": "CLOUD",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/smg_variant_4200.json"
+        }
+      ]
+    },
+    {
+      "id": "p11-7803",
+      "protocol": 11,
+      "deviceTypes": [
+        30723
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": null,
+      "noPublicSource": false,
+      "evidence": "docs/inverter-research/2026-12-17-anenji-ha-evidence.md#output-and-charger-source-priority-d-2304",
+      "keys": [
+        {
+          "key": "outputPriorityP11",
+          "address": 301,
+          "level": "VENDOR",
+          "codes": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/3670dcc4241b36f1728100303818f385bdf2641e/custom_components/eybond_local/protocol_catalogs/register_schemas/modbus_smg/models/aninerel_anl_4200t_24l_w_pro.json"
+        },
+        {
+          "key": "chargerPriorityP11",
+          "address": 331,
+          "level": "VENDOR",
+          "codes": [
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/3670dcc4241b36f1728100303818f385bdf2641e/custom_components/eybond_local/protocol_catalogs/register_schemas/modbus_smg/models/aninerel_anl_4200t_24l_w_pro.json"
+        },
+        {
+          "key": "op2CutoffSocP11",
+          "address": 344,
+          "level": "CLOUD",
+          "codes": null,
+          "min": 3,
+          "max": 30,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/aninerel_anl_4200t_24l_w_pro.json"
+        },
+        {
+          "key": "maxDischargeCurrentP11",
+          "address": 351,
+          "level": "CLOUD",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/aninerel_anl_4200t_24l_w_pro.json"
+        },
+        {
+          "key": "overloadRestartP11",
+          "address": 308,
+          "level": "CLOUD",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/aninerel_anl_4200t_24l_w_pro.json"
+        },
+        {
+          "key": "overTempRestartP11",
+          "address": 309,
+          "level": "CLOUD",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/aninerel_anl_4200t_24l_w_pro.json"
+        },
+        {
+          "key": "overloadBypassP11",
+          "address": 310,
+          "level": "CLOUD",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/aninerel_anl_4200t_24l_w_pro.json"
+        },
+        {
+          "key": "backToBatteryVoltageP11",
+          "address": 326,
+          "level": "CLOUD",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/eb2484321d417cdc4750e4309f4b75f71f57159b/custom_components/eybond_local/protocol_catalogs/profiles/modbus_smg/models/aninerel_anl_4200t_24l_w_pro.json"
+        }
+      ]
+    },
+    {
+      "id": "p11-7804",
+      "protocol": 11,
+      "deviceTypes": [
+        30724
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": null,
+      "noPublicSource": true,
+      "evidence": "https://github.com/groove-max/ha-eybond-local/blob/3670dcc4241b36f1728100303818f385bdf2641e/custom_components/eybond_local/protocol_catalogs/register_schemas/modbus_smg/models/anenji_anj_4200w_24v_w.json",
+      "keys": [
+        {
+          "key": "outputVoltage",
+          "address": 320,
+          "level": "VENDOR",
+          "codes": [
+            2200,
+            2300,
+            2400
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/3670dcc4241b36f1728100303818f385bdf2641e/custom_components/eybond_local/protocol_catalogs/register_schemas/modbus_smg/models/anenji_anj_4200w_24v_w.json"
+        },
+        {
+          "key": "outputFrequency",
+          "address": 321,
+          "level": "VENDOR",
+          "codes": [
+            5000,
+            6000
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/blob/3670dcc4241b36f1728100303818f385bdf2641e/custom_components/eybond_local/protocol_catalogs/register_schemas/modbus_smg/models/anenji_anj_4200w_24v_w.json"
+        }
+      ]
+    }
+  ]
+}
