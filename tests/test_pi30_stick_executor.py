@@ -548,6 +548,7 @@ class TestASnapshot:
             "qmchgcr": "010 020 060 070",
             "qmuchgcr": "002 010",
             "framing": "binary",
+            "collectorPn": PN,
         }
         assert stick.asked == ["QMN", "QPIRI", *OPTIONAL]
 
@@ -555,7 +556,7 @@ class TestASnapshot:
         stick = AnernStick(qflag="Eak", binary=False)
         stick.replies |= {"QMOD": "NAK", "QMCHGCR": "ACK"}
         (body,), _ = self.read(stick)
-        assert set(body) == {"protocol", "qpiri", "qmuchgcr", "framing"}
+        assert set(body) == {"protocol", "qpiri", "qmuchgcr", "framing", "collectorPn"}
         assert body["framing"] == "at"
 
     @pytest.mark.parametrize(

@@ -81,7 +81,9 @@ from .pairing_client import (
     PairingRefused,
 )
 from .settings_read_plan import CLOUD_STICK_MODELS
+from .settings_sync import _cloud_ingest_enabled
 from .signing import generate_keypair, serialize_private_key
+from .stick_number import stick_number
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -148,6 +150,8 @@ class EybondCollectorSteps:
     _eybond_name: str | None = None
     # Picked earlier in this flow, for another inverter of the same claim.
     _eybond_taken: tuple[str, ...] = ()
+    # The number that the picked stick told, for the cloud.
+    _eybond_picked: dict[str, str] = {}
     _eybond_search_task: asyncio.Task | None = None
     _eybond_search_shown: bool = False
     _eybond_found: list[DiscoveredCollector] | list[DiscoveredStick] | None = None
@@ -360,8 +364,8 @@ class EybondCollectorSteps:
         known_model = self._eybond_known_model_id()
         # A PI30 inverter tells no serial, so its stick is picked instead.
         field = "collector_pn" if known_model in PI30_MODELS else "inverter_serial"
+        listed = {getattr(c, "pn", None) or c.serial for c in self._eybond_found or ()}
         if user_input is not None and (other := user_input.get("other")):
-            listed = {getattr(c, "pn", None) or c.serial for c in self._eybond_found or ()}
             self._eybond_seen |= listed
             self._eybond_found = None
             return await getattr(self, f"async_step_eybond_{other}")()
@@ -372,6 +376,8 @@ class EybondCollectorSteps:
             elif not known_model and not (user_input.get("model_id") or "").strip():
                 errors["model_id"] = "required"
             else:
+                told = "collectorPn" if field == "collector_pn" else "collectorSerial"
+                self._eybond_picked = stick_number(told, picked) if picked in listed else {}
                 self._eybond_found = None
                 self._eybond_seen = frozenset()
                 self._eybond_taken = (*self._eybond_taken, picked)
@@ -1894,6 +1900,8 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
                 integration_version=await async_integration_version(self.hass),
                 preset_id=preset_id,
                 model_id=model_id,
+                # The number stays here when the owner keeps the readings here.
+                stick=self._eybond_picked if _cloud_ingest_enabled(self._entry) else {},
             )
         except AddInverterRefused as err:
             return await self._add_refused(err)
@@ -1901,21 +1909,40 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
             _LOGGER.exception("add_inverter API call failed")
             return self.async_abort(reason="cannot_connect")
         inverters = self._inverters_listening_as(harvest_config)
-        inverters.append(
-            {
-                "inverter_id": resp["inverterId"],
-                "harvest_config": harvest_config,
-                "command_recipes": resp.get("commands") or [],
-                "brand": resp.get("brand"),
-                "model": resp.get("model"),
-                "phases": resp.get("phases"),
-                "has_battery": resp.get("hasBattery"),
-                "pv_strings": resp.get("pvStrings"),
-                "preset_id": resp.get("presetId"),
-            }
-        )
+        added = {
+            "inverter_id": resp["inverterId"],
+            "harvest_config": harvest_config,
+            "command_recipes": resp.get("commands") or [],
+            "brand": resp.get("brand"),
+            "model": resp.get("model"),
+            "phases": resp.get("phases"),
+            "has_battery": resp.get("hasBattery"),
+            "pv_strings": resp.get("pvStrings"),
+            "preset_id": resp.get("presetId"),
+        }
+        # The cloud continues an old inverter of the same stick, and that one can
+        # be here still. Listed twice, it would be read and reported twice.
+        here = next((i for i in inverters if i["inverter_id"] == added["inverter_id"]), None)
+        if here is None:
+            inverters.append(added)
+        elif self._on_another_stick(here, harvest_config):
+            return self.async_abort(
+                reason="stick_of_another",
+                description_placeholders={"inverter": _preset_name(here) or here["inverter_id"]},
+            )
+        else:
+            here.update(added)
         self._persist_inverters(inverters)
         return self.async_create_entry(title="", data=dict(self._entry.options))
+
+    @staticmethod
+    def _on_another_stick(inverter: dict, harvest_config: dict) -> bool:
+        own = inverter.get("harvest_config")
+        numbers = [
+            {c[k] for k in ("inverter_serial", "collector_pn") if c.get(k)}
+            for c in (own if is_eybond_harvest(own) else {}, harvest_config)
+        ]
+        return bool(numbers[0]) and numbers[0] != numbers[1]
 
     # ── edit: pick inverter, then re-map (scoped to the selection) ───────
     async def async_step_edit_inverter(

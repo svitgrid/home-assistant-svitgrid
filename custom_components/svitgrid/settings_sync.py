@@ -34,6 +34,7 @@ from .settings_read_plan import (
     settings_snapshot_kind_for,
 )
 from .settings_reports import SettingsReports
+from .stick_number import stick_number
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -945,6 +946,8 @@ async def sync_inverter_once(
             _note_read_failure(inverter_id, model_id, cfg, read_errors, failing)
             return False
         _note_read_success(inverter_id, failing)
+        # For the cloud alone: it is neither stored nor served here.
+        pn_told = snapshot["body"].pop("collectorPn", None)
         if snapshots is not None:
             snapshots[inverter_id] = snapshot
         if plan.kind == "srne":
@@ -973,7 +976,7 @@ async def sync_inverter_once(
                 api_key,
                 inverter_id,
                 model_id,
-                snapshot["body"],
+                snapshot["body"] | stick_number("collectorPn", pn_told),
                 cache,
                 now,
                 heartbeat_s,
@@ -1008,6 +1011,7 @@ async def sync_inverter_once(
         checked["deviceType"] = device
         if "firmware" in body:
             checked["firmware"] = body["firmware"]
+        checked |= stick_number("collectorSerial", getattr(session, "serial", None))
         # The same words may describe another layout or optional block.
         digest = registers_hash(list(json.dumps([model_id, checked], sort_keys=True).encode()))
         return await _upload_if_due(

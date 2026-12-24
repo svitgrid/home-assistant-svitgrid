@@ -514,6 +514,72 @@ class TestARunningStation:
         assert (result["type"], result["reason"]) == (FlowResultType.ABORT, reason)
         assert len(entry.data["inverters"]) == 1
 
+    @pytest.mark.parametrize(
+        ("preset", "stick", "pick", "number"),
+        [
+            (EVO_6200, STICK, {"collector_pn": PN}, {"collectorPn": PN}),
+            (ANENJI, COLLECTOR, {"inverter_serial": SERIAL}, {"collectorSerial": SERIAL}),
+        ],
+    )
+    async def test_the_cloud_learns_the_stick_that_was_picked(
+        self, hass, search, station, cloud, preset, stick, pick, number
+    ):
+        """It continues the old inverter when it knows the stick (D-4281)."""
+        entry, search.answers = station(inverters=[]), [[stick]]
+        await configure(hass, entry, self.ADD[0], {"preset_id": preset}, pick)
+        assert cloud.add_inverter.await_args.kwargs["stick"] == number
+
+    async def test_a_number_that_was_not_found_is_not_sent(self, hass, search, station, cloud):
+        entry, search.answers = station(inverters=[]), [[STICK]]
+        flow = config_flow.SvitgridOptionsFlow(entry)
+        flow.hass, flow._add_preset = hass, load_bundled_preset(EVO_6200)
+        flow._eybond_found = [STICK]
+        await flow.async_step_eybond_collector({"collector_pn": OTHER_PN})
+        assert cloud.add_inverter.await_args.kwargs["stick"] == {}
+
+    async def test_the_number_stays_here_with_the_cloud_copy_off(
+        self, hass, search, station, cloud
+    ):
+        entry = station(inverters=[], cloud_ingest_enabled=False)
+        search.answers = [[STICK]]
+        await configure(hass, entry, *self.ADD, {"collector_pn": PN})
+        assert cloud.add_inverter.await_args.kwargs["stick"] == {}
+
+    async def test_an_old_inverter_keeps_its_id(self, hass, search, station, cloud):
+        """It can come from a board, so without the `ha-`."""
+        entry, search.answers = station(), [[STICK]]
+        cloud.add_inverter.return_value = inverter("Xq7bOldBoardId", EVO_6200)
+        await configure(hass, entry, *self.ADD, {"collector_pn": PN})
+        assert [i["inverter_id"] for i in entry.data["inverters"]] == [
+            "ha-anenji",
+            "Xq7bOldBoardId",
+        ]
+
+    @pytest.mark.parametrize("config", [None, {"protocol": "eybond_at", "listen_port": 8900}])
+    async def test_one_that_is_here_without_its_stick_gets_it(
+        self, hass, search, station, cloud, config
+    ):
+        old = {"inverter_id": "old", "entity_map": {"batterySoc": "sensor.soc"}}
+        entry = station(inverters=[old | ({"harvest_config": config} if config else {})])
+        search.answers = [[STICK]]
+        cloud.add_inverter.return_value = inverter("old", EVO_6200)
+        result = await configure(hass, entry, *self.ADD, {"collector_pn": PN})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        (one,) = entry.data["inverters"]
+        assert one["harvest_config"]["collector_pn"] == PN
+        assert (one["entity_map"], one["model"]) == (old["entity_map"], "EVO-6200")
+
+    async def test_one_that_is_read_through_another_stick_stays(self, hass, search, station, cloud):
+        """Its stick was replaced by edit, and the cloud keeps the first number.
+        Two inverters never share an id, and the working one is not lost."""
+        entry, search.answers = station(), [[STICK]]
+        before = dict(entry.data)
+        cloud.add_inverter.return_value = inverter("ha-anenji", EVO_6200)
+        result = await configure(hass, entry, *self.ADD, {"collector_pn": PN})
+        assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "stick_of_another")
+        assert result["description_placeholders"]["inverter"] == "Anenji ANJ-6200"
+        assert dict(entry.data) == before
+
     async def test_a_replaced_stick_is_picked_by_edit(self, hass, search, station, cloud):
         entry, search.answers = (
             station(),

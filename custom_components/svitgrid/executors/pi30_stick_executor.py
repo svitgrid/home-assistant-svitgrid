@@ -491,6 +491,8 @@ class Pi30StickExecutor(BaseExecutor):
     async def read_snapshot(self) -> dict[str, str]:
         """The body of `sync-settings`, without the ids of the inverter.
 
+        `collectorPn` is what the stick that answered told about itself.
+
         Raises `SnapshotFailed`. Makes way for a write.
         """
         async with self._lock:
@@ -536,7 +538,7 @@ class Pi30StickExecutor(BaseExecutor):
         if qid is not None and seen != qid:
             raise SnapshotFailed("another inverter came back in the middle")
         self._qid = seen or self._qid
-        return body | {"framing": session.framing.value}
+        return body | {"framing": session.framing.value, "collectorPn": session.collector_pn}
 
     def _paused(self, command: str) -> bool:
         times, at = self._silences.get(command, (0, 0.0))

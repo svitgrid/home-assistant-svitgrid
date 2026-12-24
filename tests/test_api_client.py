@@ -451,6 +451,13 @@ class TestAddInverter:
         await client.add_inverter(api_key="k", preset_id="p", model_id="anenji_new")
         assert session.post.call_args.kwargs["json"] == {"presetId": "p", "modelId": "anenji_new"}
 
+    @pytest.mark.parametrize("stick", [{"collectorPn": "E50000200000000001"}, {}, None])
+    async def test_the_stick_goes_beside_the_preset(self, stick):
+        session, _ = _mock_session_with_response(200, {"inverterId": "old"})
+        client = SvitgridApiClient(session, api_base="https://api.example")
+        await client.add_inverter(api_key="k", preset_id="p", stick=stick)
+        assert session.post.call_args.kwargs["json"] == {"presetId": "p", **(stick or {})}
+
     async def test_it_says_which_build_this_is(self):
         session, _ = _mock_session_with_response(200, {"inverterId": "ha-x"})
         client = SvitgridApiClient(session, api_base="https://api.example")

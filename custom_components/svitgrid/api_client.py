@@ -581,7 +581,7 @@ class SvitgridApiClient:
     ) -> bool:
         """Send the settings of an Anern EVO behind its Wi-Fi stick (svitgrid
         D-3743): ``{protocol: "pi30", qpiri, qflag?, qmod?, qmchgcr?, qmuchgcr?,
-        framing}``, each reply as its text alone."""
+        framing, collectorPn?}``, each reply as its text alone."""
         return await self._post_settings(
             api_key, {**body, "inverterId": inverter_id, "modelId": model_id}
         )
@@ -658,11 +658,14 @@ class SvitgridApiClient:
         inverter: dict[str, Any] | None = None,
         integration_version: str | None = None,
         model_id: str | None = None,
+        stick: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """POST /api/v1/ha/inverters — register an additional inverter under
         this add-on's edge device. Exactly one of preset_id / inverter.
         `model_id` is for a stick inverter whose preset names no model; one
-        that the cloud does not know is a 400.
+        that the cloud does not know is a 400. `stick` is the number of a found
+        stick (`stick_number`): the cloud continues the inverter that it knows
+        by it, so `inverterId` can be an old id of any form.
         Returns {inverterId, entityMap, brand, model, phases, hasBattery,
         pvStrings, commands, presetId}."""
         if bool(preset_id) == bool(inverter):
@@ -670,6 +673,7 @@ class SvitgridApiClient:
         body: dict[str, Any] = {"presetId": preset_id} if preset_id else {"inverter": inverter}
         if model_id:
             body["modelId"] = model_id
+        body.update(stick or {})
         url = f"{self._base}/api/v1/ha/inverters"
         headers = {"x-api-key": api_key, **version_header(integration_version)}
         async with self._session.post(url, headers=headers, json=body) as resp:

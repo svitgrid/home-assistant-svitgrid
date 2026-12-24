@@ -23,6 +23,13 @@
   minutes in all, and then leaves it to your phone. If the values are still not
   back, a repair notice names each program and your value. The notice goes away by
   itself if the stick returns before the hold ends and the values are given back.
+- **An inverter that you add again through the same SmartESS Wi-Fi stick
+  continues the old one.** Home Assistant now tells the Svitgrid cloud which
+  stick it reads: the PN of an Anern's stick, or the serial of an Anenji. The
+  cloud can then give the inverter its old place back, with its history,
+  instead of a second one. The number goes along with requests that are sent
+  anyway. A station that works without the cloud, or with the cloud copy off,
+  does not send it (svitgrid D-4281).
 - **Before you go back to a version below 0.40.0**, wait until no rule or event
   holds a setting of an Anern. An older version does not give your values back.
 
