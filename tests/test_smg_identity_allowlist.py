@@ -36,7 +36,7 @@ _VENDORED = (
 )
 _PRODUCT_PATH = "packages/inverter_protocol/smg-identity-allowlist.json"
 _P1 = "3501_A6250322v1"
-_P1_NEW = "3501_A6251128v1"
+_P1_NEW = "3501_A6260601v1"
 _P2 = "2300_B0250426p1"
 
 
@@ -232,16 +232,20 @@ def test_the_evidence_opens_0x3700_mains_current_on_its_build_only():
 
 
 def test_the_evidence_opens_the_p11_priorities_on_the_builds_it_names():
-    opened = {
-        (0x7801, "7801_A6260126v1"): (0, 1, 2, 3, 4),
-        (0x7801, "7801_A6251208v1"): (0, 1, 2, 3, 4),
-        (0x7901, "7901_A6260126v1"): (0, 1, 2, 3),
-        (0x7901, "7901_A6251208v1"): (0, 1, 2, 3),
-        (0x7903, "7903_A6260126v1"): (0, 1, 2, 3, 4),
-        (0x7904, "7904_A6260424v1"): (0, 1, 2, 3, 4),
-    }
-    for (device, fw), codes in opened.items():
-        assert allows(11, device, fw, "outputPriorityP11").codes == codes, fw
+    # 301 stops at 3 on protocol 11: svitgrid's profiles never wrote 4 (SUF),
+    # and the vendor Protocol No. 11 v1.1 (2025-09) lists 0-3 only.
+    opened = (
+        (0x7801, "7801_A6260126v1"),
+        (0x7801, "7801_A6251208v1"),
+        (0x7901, "7901_A6260126v1"),
+        (0x7901, "7901_A6251208v1"),
+        (0x7903, "7903_A6260126v1"),
+        (0x7904, "7904_A6260424v1"),
+    )
+    for device, fw in opened:
+        priority = allows(11, device, fw, "outputPriorityP11")
+        assert priority.codes == (0, 1, 2, 3), fw
+        assert not priority.accepts(4), fw
     assert allows(11, 0x7901, "7901_A6260126v1", "chargerPriorityP11").codes == (1, 2, 3)
     assert allows(11, 0x7801, "7801_A6260126v1", "chargerPriorityP11") is None
     for device, fw in (
@@ -271,3 +275,24 @@ def test_0x7804_keeps_no_public_source_on_every_build_but_the_named_one():
         assert no_public_source(11, 0x7804, None, key)
     assert allows(11, 0x7804, fw, "batteryTypeP11").codes == (0, 1, 2, 4, 6, 8)
     assert no_public_source(11, 0x7804, fw, "maxChargeCurrent")
+
+
+def test_round_4_opens_3501_A6251128v1_without_its_soc_rows():
+    fw = "3501_A6251128v1"
+    assert allows(1, 0x3501, fw, "outputPriorityP1").codes == (0, 1, 2, 3, 4)
+    assert allows(1, 0x3501, fw, "batteryTypeP1").codes == (0, 1, 2, 4, 6, 8)
+    assert allows(1, 0x3501, fw, "maxDischargeCurrentP1").max == 500
+    for closed in ("socBackToUtilityP1", "socBackToBatteryP1", "socLowDcCutoffP1"):
+        assert allows(1, 0x3501, fw, closed) is None, closed
+    bulk = allows(1, 0x3501, fw, "bulkTimeP1")
+    assert [bulk.accepts(v) for v in (0, 2, 900, 901)] == [True, True, True, False]
+    assert not allows(1, 0x3501, fw, "chargerPriorityP1").accepts(0)
+    volts = allows(1, 0x3501, fw, "maxChargeVoltageP1")
+    assert volts.accepts(282, pack=24) and not volts.accepts(564, pack=48)
+
+
+def test_round_4_opens_the_p2_output_priority_on_2300_B0260313p1_only():
+    assert allows(2, 0x2300, "2300_B0260313p1", "outputPriorityP2").codes == (1, 2, 3, 4)
+    assert allows(2, 0x2300, "2300_B0260313p1", "chargerPriorityP2") is None
+    assert allows(2, 0x2300, "2300_B0260313p1", "pvGridMaxPowerP2") is None
+    assert allows(2, 0x2300, "2300_B0251127p1", "outputPriorityP2") is None

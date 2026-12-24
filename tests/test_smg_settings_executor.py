@@ -1413,7 +1413,7 @@ async def test_p1_control_requires_observed_identity_and_preimage(key, address, 
     for number, device, fw in [
         (11, 0x3501, payload["firmware"]),
         (1, 0x3501, ""),
-        (1, 0x3501, "3501_A6251128v1"),
+        (1, 0x3501, "3501_A6260601v1"),
         (1, 0x3501, "3501_A6250322v1 "),
         (1, 0x3502, payload["firmware"]),
     ]:
