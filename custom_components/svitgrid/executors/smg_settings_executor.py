@@ -992,6 +992,24 @@ class EybondSmgSettingsExecutor(BaseExecutor):
     async def set_battery_charge(self, payload: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError("EybondSmgSettingsExecutor does not support set_battery_charge")
 
+    async def read_settings_dump(self) -> dict:
+        """The read-only settings dump of the unit on this inverter's collector.
+
+        For the operator probe's unsigned ``read_inverter_settings``
+        (svitgrid D-4285): reads only, through ``settings_dump.ReadOnlyWindow``.
+        Holds the command lock, so it never runs beside another command.
+        Raises ``NoCollectorConnected`` while no collector reports the serial.
+        """
+        from ..settings_dump import read_settings_dump
+
+        async with self._group_lock:
+            session = self._hub.session_for(self._inverter_serial)
+            if session is None:
+                raise NoCollectorConnected(
+                    f"no collector connected for serial {self._inverter_serial!r}"
+                )
+            return await read_settings_dump(session, timeout_s=self._timeout_s)
+
     async def _session_after_loss(self, lost: RegisterLink) -> RegisterLink | None:
         """The identified session that replaced `lost`, or None in time."""
         loop = asyncio.get_running_loop()

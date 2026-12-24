@@ -75,6 +75,7 @@ from .log_upload import _UPLOAD_LOCK, run_upload, window_error
 from .mqtt_control import apply_cadence
 from .ocpp.command_check import ocpp_command_check
 from .ocpp.contract import COMMAND_TYPE as OCPP_COMMAND_TYPE
+from .settings_dump import DumpLimiter, SettingsDumpError
 from .signing import public_key_to_hex, sign_payload
 
 if TYPE_CHECKING:
@@ -104,6 +105,12 @@ async def apply_cloud_endpoint_change(hass, entry, url):
 
     return await _real(hass, entry, url)
 
+
+# svitgrid D-4285: one unsigned settings dump per inverter an hour, for the
+# life of this Home Assistant process.
+SETTINGS_DUMP_LIMITER = DumpLimiter()
+
+READ_INVERTER_SETTINGS_COMMAND = "read_inverter_settings"
 
 # 2025-01-01 UTC: a host clock before it is not set (the board's and the
 # phone's rule for skipping the signed window).
@@ -1139,6 +1146,25 @@ async def process_command(
         )
         return
 
+    # === Arm 1g: unsigned read_inverter_settings (svitgrid D-4285) ===
+    # The operator's read-only probe. No owner signed it, so it runs only the
+    # fixed reads of `settings_dump.read_settings_dump` (the identity and the
+    # protocol's settings spans, function code 03, no write), only on an SMG II
+    # inverter on an EyBond collector, and at most once an hour per inverter.
+    # A signed read_inverter_settings goes on to Arm 2 as before.
+    if cmd_type == READ_INVERTER_SETTINGS_COMMAND and not command.get("signature"):
+        await _run_settings_dump(
+            command=command,
+            executors_by_inverter=executors_by_inverter,
+            hass=hass,
+            api_client=api_client,
+            api_key=api_key,
+            our_private_key=our_private_key,
+            our_signing_key_id=our_signing_key_id,
+            executor_version=executor_version,
+        )
+        return
+
     # === Arms 2 and 3 require a verified admin signature ===
     sig = command.get("signature")
     sig_key_id = command.get("signingKeyId")
@@ -1357,6 +1383,66 @@ async def process_command(
         success=False,
         rejected=True,
         reason="unsupported",
+        our_private_key=our_private_key,
+        our_signing_key_id=our_signing_key_id,
+        executor_version=executor_version,
+    )
+
+
+async def _run_settings_dump(
+    *,
+    command: dict[str, Any],
+    executors_by_inverter: dict[str, BaseExecutor] | None,
+    hass: HomeAssistant | None,
+    api_client: SvitgridApiClient,
+    api_key: str,
+    our_private_key: ec.EllipticCurvePrivateKey,
+    our_signing_key_id: str,
+    executor_version: str,
+) -> None:
+    """Runs the probe's unsigned settings dump and acks it (svitgrid D-4285).
+
+    The ack carries the cloud's ``sync-settings`` body plus ``modelId``; the
+    API stores it as the settings mirror, with the same checks as a sweep.
+    Every refusal acks false with its reason.
+    """
+    from .executors.smg_settings_executor import EybondSmgSettingsExecutor
+    from .settings_sync import find_known_inverter, known_inverter_model_id
+
+    cmd_id = command["commandId"]
+    payload = command.get("payload") or {}
+    inverter_id = payload.get("inverterId") if isinstance(payload, dict) else None
+    executor = (executors_by_inverter or {}).get(inverter_id) if inverter_id else None
+    success = False
+    result: dict[str, Any]
+    if executor is None:
+        result = {"rejected": True, "reason": "unknown_inverter"}
+    elif not isinstance(executor, EybondSmgSettingsExecutor):
+        result = {"rejected": True, "reason": "unsupported_inverter"}
+    elif (refusal := SETTINGS_DUMP_LIMITER.refusal(inverter_id)) is not None:
+        result = refusal
+    else:
+        # Counted when it starts: a failed dump still used the hour.
+        SETTINGS_DUMP_LIMITER.record(inverter_id)
+        try:
+            dump = await executor.read_settings_dump()
+        except SettingsDumpError as err:
+            result = {"error": err.reason, **({"detail": err.detail} if err.detail else {})}
+        except Exception as err:  # noqa: BLE001 — any collector failure is the ack's reason
+            result = {"error": str(err) or type(err).__name__}
+        else:
+            known = find_known_inverter(hass, inverter_id) if hass is not None else None
+            model_id = known_inverter_model_id(known) if known else None
+            result = {**({"modelId": model_id} if model_id else {}), **dump}
+            success = True
+    if not success:
+        _LOGGER.info("Unsigned settings dump %s for %s: %s", cmd_id, inverter_id, result)
+    await _send_signed_ack(
+        api_client=api_client,
+        api_key=api_key,
+        command_id=cmd_id,
+        success=success,
+        result=result,
         our_private_key=our_private_key,
         our_signing_key_id=our_signing_key_id,
         executor_version=executor_version,
