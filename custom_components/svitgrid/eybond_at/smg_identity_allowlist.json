@@ -1767,13 +1767,12 @@
             0,
             1,
             2,
-            3,
-            4
+            3
           ],
           "min": null,
           "max": null,
           "packs": null,
-          "evidence": "D-4266 fleet evidence (2026-12-24): our priority profile wrote 301 0 -> 1 -> 0 on a 0x7801 on this build and read it back"
+          "evidence": "D-4266 fleet evidence (2026-12-24): our priority profile wrote 301 0 -> 1 -> 0 on a 0x7801 on this build and read it back; narrowed to 0-3 on 2026-12-24: our profiles never wrote 4 on protocol 11, and the vendor Protocol No. 11 Modbus RTU v1.1 (2025-09) lists 0-3 only; only cloud agreement 1972 lists 4 = SUF"
         }
       ]
     },
@@ -1796,13 +1795,12 @@
             0,
             1,
             2,
-            3,
-            4
+            3
           ],
           "min": null,
           "max": null,
           "packs": null,
-          "evidence": "D-4266 fleet evidence (2026-12-24): type-level: our write with read-back on 0x7801 7801_A6260126v1; a settings mirror of this build holds 3"
+          "evidence": "D-4266 fleet evidence (2026-12-24): type-level: our write with read-back on 0x7801 7801_A6260126v1; a settings mirror of this build holds 3; narrowed to 0-3 on 2026-12-24: our profiles never wrote 4 on protocol 11, and the vendor Protocol No. 11 Modbus RTU v1.1 (2025-09) lists 0-3 only; only cloud agreement 1972 lists 4 = SUF"
         }
       ]
     },
@@ -1909,13 +1907,12 @@
             0,
             1,
             2,
-            3,
-            4
+            3
           ],
           "min": null,
           "max": null,
           "packs": null,
-          "evidence": "D-4266 fleet evidence (2026-12-24): our priority profile wrote 301 0 -> 1 -> 0 on a 0x7903 on this build and read it back"
+          "evidence": "D-4266 fleet evidence (2026-12-24): our priority profile wrote 301 0 -> 1 -> 0 on a 0x7903 on this build and read it back; narrowed to 0-3 on 2026-12-24: our profiles never wrote 4 on protocol 11, and the vendor Protocol No. 11 Modbus RTU v1.1 (2025-09) lists 0-3 only; only cloud agreement 1972 lists 4 = SUF"
         }
       ]
     },
@@ -1938,13 +1935,12 @@
             0,
             1,
             2,
-            3,
-            4
+            3
           ],
           "min": null,
           "max": null,
           "packs": null,
-          "evidence": "D-4266 fleet evidence (2026-12-24): our priority profiles wrote 301 0 -> 1 -> 0 and 3 -> 1 -> 3 on two 0x7904 units on this build and read it back"
+          "evidence": "D-4266 fleet evidence (2026-12-24): our priority profiles wrote 301 0 -> 1 -> 0 and 3 -> 1 -> 3 on two 0x7904 units on this build and read it back; narrowed to 0-3 on 2026-12-24: our profiles never wrote 4 on protocol 11, and the vendor Protocol No. 11 Modbus RTU v1.1 (2025-09) lists 0-3 only; only cloud agreement 1972 lists 4 = SUF"
         },
         {
           "key": "op2OverloadWarningP11",
@@ -2000,6 +1996,305 @@
           "max": null,
           "packs": null,
           "evidence": "https://github.com/oktirus/anenji-local-bridge/blob/7a3d8258cc/app/bridge.py"
+        }
+      ]
+    },
+    {
+      "id": "p1-3501-A6251128v1",
+      "protocol": 1,
+      "deviceTypes": [
+        13569
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": "3501_A6251128v1",
+      "noPublicSource": false,
+      "evidence": "D-4266 verdicts of 2026-12-24, rounds 1, 3 and 4: OPEN rows of 0x3501 (public writes with read-back on this device type; two settings mirrors of this build hold values inside them). 341, 342 and 343 stay closed: two vendor range sets disagree and this build holds values only the newer one allows. 12 V and 48 V voltage rows stay closed.",
+      "keys": [
+        {
+          "key": "outputPriorityP1",
+          "address": 301,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "acInputRangeP1",
+          "address": 302,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "buzzerModeP1",
+          "address": 303,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "overloadRestartP1",
+          "address": 308,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "overTempRestartP1",
+          "address": 309,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "overloadBypassP1",
+          "address": 310,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "outputVoltageP1",
+          "address": 320,
+          "level": "W+R",
+          "codes": [
+            2200,
+            2300,
+            2400
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-7267501073"
+        },
+        {
+          "key": "outputFrequencyP1",
+          "address": 321,
+          "level": "W+R",
+          "codes": [
+            5000,
+            6000
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-7267501073"
+        },
+        {
+          "key": "batteryTypeP1",
+          "address": 322,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            4,
+            6,
+            8
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "maxChargeVoltageP1",
+          "address": 324,
+          "level": "W+R",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": {
+            "24": [
+              240,
+              300
+            ]
+          },
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/17#issuecomment-6442857765"
+        },
+        {
+          "key": "floatChargeVoltageP1",
+          "address": 325,
+          "level": "W+R",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": {
+            "24": [
+              240,
+              300
+            ]
+          },
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/17#issuecomment-6442857765"
+        },
+        {
+          "key": "backToBatteryVoltageP1",
+          "address": 326,
+          "level": "W+R",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": {
+            "24": [
+              0,
+              306
+            ]
+          },
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/17#issuecomment-6442857765"
+        },
+        {
+          "key": "lowVoltageCutoffOnMainsP1",
+          "address": 327,
+          "level": "W+R",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": {
+            "24": [
+              220,
+              286
+            ]
+          },
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/17#issuecomment-6442857765"
+        },
+        {
+          "key": "bulkTimeP1",
+          "address": 330,
+          "level": "W+R",
+          "codes": null,
+          "min": 0,
+          "max": 900,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130; vendor apps SmartESS 3.45.0.0 and SmartClient 3.48.13.0 (struct ureg_0948) write 330 as plain minutes, a stored 0 shows as 10 min; vendor protocol 1 documents give 1-900 min, 0 = default 10"
+        },
+        {
+          "key": "chargerPriorityP1",
+          "address": 331,
+          "level": "W+R",
+          "codes": [
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "maxMainsChargeCurrentP1",
+          "address": 333,
+          "level": "W+R",
+          "codes": null,
+          "min": 50,
+          "max": 800,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/17#issuecomment-6442857765"
+        },
+        {
+          "key": "autoMainsOutputP1",
+          "address": 338,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "lithiumAutoActivationP1",
+          "address": 339,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/vilyam/ha-hybrid-inverter/blob/36ebb3fa86f2/docs/support-matrix.md"
+        },
+        {
+          "key": "maxDischargeCurrentP1",
+          "address": 351,
+          "level": "W+R",
+          "codes": null,
+          "min": 0,
+          "max": 500,
+          "packs": null,
+          "evidence": "https://github.com/vilyam/ha-hybrid-inverter/blob/36ebb3fa86f2/docs/support-matrix.md"
+        }
+      ]
+    },
+    {
+      "id": "p2-2300-B0260313p1",
+      "protocol": 2,
+      "deviceTypes": [
+        8960
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": "2300_B0260313p1",
+      "noPublicSource": false,
+      "evidence": "D-4266 verdicts of 2026-12-24, round 4: a public raw read on this exact build (groove-max/ha-eybond-local #92: 171 = 8960, 184 = 2, 626 = 2300_B0260313p1) fits the vendor protocol 2 table field by field. Only the row with a write on a strong model link opens. 2300_B0251127p1 has no data and stays closed.",
+      "keys": [
+        {
+          "key": "outputPriorityP2",
+          "address": 301,
+          "level": "W+R",
+          "codes": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/51 (type-level write with read-back, 1-4); https://github.com/groove-max/ha-eybond-local/issues/92 (this build holds 1)"
         }
       ]
     }

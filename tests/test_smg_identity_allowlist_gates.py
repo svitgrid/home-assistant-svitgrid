@@ -29,7 +29,7 @@ from custom_components.svitgrid.eybond_at.smg_settings import (
 )
 from tests.smg_identity_gate_matrix import P1_FW, _dispatch
 
-P1_NEW = "3501_A6251128v1"
+P1_NEW = "3501_A6260601v1"
 _UNITS = json.loads((Path(__file__).parent / "fixtures" / "smg-real-registers.json").read_text())
 _REAL_10 = next(u for u in _UNITS["units"] if u["label"] == "real-10")
 _WORDS = {int(a): w for a, w in _REAL_10["registers"].items()}
@@ -48,12 +48,12 @@ def _limited(key: str, **limits) -> tuple:
 
 @pytest.fixture
 def new_p1_firmware(monkeypatch):
-    """The P1 identity copied for firmware 3501_A6251128v1, as an owner
+    """The P1 identity copied for firmware 3501_A6260601v1, as an owner
     confirmation would add it."""
     monkeypatch.setattr(
         allowlist,
         "ALLOWLIST",
-        _with(replace(_P1_IDENTITY, id="p1-3501-A6251128v1", firmware=P1_NEW)),
+        _with(replace(_P1_IDENTITY, id="p1-3501-A6260601v1", firmware=P1_NEW)),
     )
 
 
@@ -90,7 +90,7 @@ def test_a_new_firmware_identity_opens_the_classic_gates(new_p1_firmware):
 
 
 async def test_a_new_firmware_identity_writes_as_the_old_one_does(new_p1_firmware):
-    """Every P1 write decides on 3501_A6251128v1 as on 3501_A6250322v1."""
+    """Every P1 write decides on 3501_A6260601v1 as on 3501_A6250322v1."""
     keys = [k.key for k in _P1_IDENTITY.keys]
     assert len(keys) == 29
     for key in keys:

@@ -3649,9 +3649,9 @@
 "30 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|acInputRangeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
-"2 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 302=0",
+"1 => ok 1",
+"2 => ok 2 302=2",
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|acInputRangeP2": [
@@ -3661,8 +3661,8 @@
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|autoMainsOutputP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 338=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|autoReturn": [
@@ -3671,10 +3671,10 @@
 "2 => refused 'Expected a mode from 0 to 1.' None {'refusal': None}"
 ],
 "real-10|0x3501|3501_A6251128v1|None|backToBatteryVoltageP1": [
-"0 => refused 'Invalid SMG setting or target' None",
+"0 => refused 'cells_mismatch' None",
 "23.9 => refused 'Invalid SMG setting or target' None",
-"24 => refused 'Invalid SMG setting or target' None",
-"30.6 => refused 'Invalid SMG setting or target' None",
+"24 => refused 'cells_mismatch' None",
+"30.6 => refused 'cells_mismatch' None",
 "30.7 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|backlight": [
@@ -3683,19 +3683,19 @@
 "2 => refused 'Expected a mode from 0 to 1.' None {'refusal': None}"
 ],
 "real-10|0x3501|3501_A6251128v1|None|batteryTypeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"2 => refused 'Invalid SMG setting or target' None",
-"8 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 322=0",
+"2 => ok 2",
+"8 => ok 8 322=8",
 "9 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|bulkTimeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"900 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"900 => ok 900 330=900",
 "901 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|buzzerModeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"3 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"3 => ok 3 303=3",
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|buzzerModeP2": [
@@ -3705,9 +3705,9 @@
 ],
 "real-10|0x3501|3501_A6251128v1|None|chargerPriorityP1": [
 "0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
-"2 => refused 'Invalid SMG setting or target' None",
-"3 => refused 'Invalid SMG setting or target' None",
+"1 => ok 1 331=1",
+"2 => ok 2",
+"3 => ok 3 331=3",
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|chargerPriorityP11": [
@@ -3757,14 +3757,14 @@
 ],
 "real-10|0x3501|3501_A6251128v1|None|floatChargeVoltageP1": [
 "23.9 => refused 'Invalid SMG setting or target' None",
-"24 => refused 'Invalid SMG setting or target' None",
-"26.7 => refused 'Invalid SMG setting or target' None",
-"30 => refused 'Invalid SMG setting or target' None",
+"24 => refused 'cells_mismatch' None",
+"26.7 => refused 'cells_mismatch' None",
+"30 => refused 'cells_mismatch' None",
 "30.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|lithiumAutoActivationP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"1 => ok 1 339=1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|lowVoltageCutoffOffGridP1": [
@@ -3776,9 +3776,9 @@
 ],
 "real-10|0x3501|3501_A6251128v1|None|lowVoltageCutoffOnMainsP1": [
 "21.9 => refused 'Invalid SMG setting or target' None",
-"22 => refused 'Invalid SMG setting or target' None",
-"24 => refused 'Invalid SMG setting or target' None",
-"28.6 => refused 'Invalid SMG setting or target' None",
+"22 => refused 'cells_mismatch' None",
+"24 => refused 'cells_mismatch' None",
+"28.6 => refused 'cells_mismatch' None",
 "28.7 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|maxChargeCurrentP1": [
@@ -3790,23 +3790,23 @@
 ],
 "real-10|0x3501|3501_A6251128v1|None|maxChargeVoltageP1": [
 "23.9 => refused 'Invalid SMG setting or target' None",
-"24 => refused 'Invalid SMG setting or target' None",
-"27.5 => refused 'Invalid SMG setting or target' None",
-"30 => refused 'Invalid SMG setting or target' None",
+"24 => refused 'cells_mismatch' None",
+"27.5 => refused 'cells_mismatch' None",
+"30 => refused 'cells_mismatch' None",
 "30.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|maxDischargeCurrentP1": [
-"0 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
 "19 => refused 'Invalid SMG setting or target' None",
-"20 => refused 'Invalid SMG setting or target' None",
-"500 => refused 'Invalid SMG setting or target' None",
+"20 => ok 20 351=20",
+"500 => ok 500 351=500",
 "501 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|maxMainsChargeCurrentP1": [
 "4.9 => refused 'Invalid SMG setting or target' None",
-"5 => refused 'Invalid SMG setting or target' None",
-"29 => refused 'Invalid SMG setting or target' None",
-"80 => refused 'Invalid SMG setting or target' None",
+"5 => ok 5 333=50",
+"29 => ok 29",
+"80 => refused 'relation_violated' None",
 "80.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|op2OutputA11": [
@@ -3816,8 +3816,8 @@
 ],
 "real-10|0x3501|3501_A6251128v1|None|outputFrequencyP1": [
 "49.99 => refused 'Invalid SMG setting or target' None",
-"50 => refused 'Invalid SMG setting or target' None",
-"60 => refused 'Invalid SMG setting or target' None",
+"50 => refused 'Standby required' None",
+"60 => refused 'Standby required' None",
 "60.01 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|outputFrequencyP2": [
@@ -3833,8 +3833,8 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|outputPriorityP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"4 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"4 => ok 4 301=4",
 "5 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|outputPriorityP11": [
@@ -3850,9 +3850,9 @@
 ],
 "real-10|0x3501|3501_A6251128v1|None|outputVoltageP1": [
 "219.9 => refused 'Invalid SMG setting or target' None",
-"220 => refused 'Invalid SMG setting or target' None",
-"230 => refused 'Invalid SMG setting or target' None",
-"240 => refused 'Invalid SMG setting or target' None",
+"220 => refused 'Standby required' None",
+"230 => refused 'Standby required' None",
+"240 => refused 'Standby required' None",
 "240.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|outputVoltageP2": [
@@ -3863,8 +3863,8 @@
 "240.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|overTempRestartP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 309=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|overTempRestartP2": [
@@ -3873,8 +3873,8 @@
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|overloadBypassP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 310=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|overloadBypassP2": [
@@ -3883,8 +3883,8 @@
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|overloadRestartP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 308=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|None|overloadRestartP2": [
@@ -3949,37 +3949,37 @@
 "31 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|acInputRangeP1": [
-"2 => refused 'Invalid SMG setting or target' None"
+"2 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|acInputRangeP2": [
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|autoMainsOutputP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|autoReturn": [
 "1 => ok 1 306=1"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|backToBatteryVoltageP1": [
-"30.6 => refused 'Invalid SMG setting or target' None"
+"30.6 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|backlight": [
 "1 => ok 1 305=1"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|batteryTypeP1": [
-"8 => refused 'Invalid SMG setting or target' None"
+"8 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|bulkTimeP1": [
-"900 => refused 'Invalid SMG setting or target' None"
+"900 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|buzzerModeP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|buzzerModeP2": [
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|chargerPriorityP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|chargerPriorityP11": [
 "3 => refused 'Invalid SMG setting or target' None"
@@ -4003,34 +4003,34 @@
 "30 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|floatChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|lithiumAutoActivationP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|lowVoltageCutoffOffGridP1": [
 "27 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|lowVoltageCutoffOnMainsP1": [
-"28.6 => refused 'Invalid SMG setting or target' None"
+"28.6 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|maxChargeCurrentP1": [
 "100 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|maxChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|maxDischargeCurrentP1": [
-"500 => refused 'Invalid SMG setting or target' None"
+"500 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|maxMainsChargeCurrentP1": [
-"80 => refused 'Invalid SMG setting or target' None"
+"80 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|op2OutputA11": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|outputFrequencyP1": [
-"60 => refused 'Invalid SMG setting or target' None"
+"60 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|outputFrequencyP2": [
 "60 => refused 'Invalid SMG setting or target' None"
@@ -4039,7 +4039,7 @@
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|outputPriorityP1": [
-"4 => refused 'Invalid SMG setting or target' None"
+"4 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|outputPriorityP11": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -4048,25 +4048,25 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|outputVoltageP1": [
-"240 => refused 'Invalid SMG setting or target' None"
+"240 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|outputVoltageP2": [
 "240 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|overTempRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|overTempRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|overloadBypassP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|overloadBypassP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|overloadRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|firmware|overloadRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
@@ -4102,6 +4102,7 @@
 "30 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|read": {
+"batteryTypeRaw": 2,
 "blocks": [
 {
 "registers": [
@@ -4175,43 +4176,62 @@
 "firmware": "3501_A6251128v1",
 "protocolNumber": 1,
 "settings": {
+"acInputRangeP1": 1,
+"autoMainsOutputP1": 1,
 "autoReturn": 0,
-"backlight": 0
+"backToBatteryVoltageP1": 0.0,
+"backlight": 0,
+"batteryTypeP1": 2,
+"bulkTimeP1": 0,
+"buzzerModeP1": 0,
+"chargerPriorityP1": 2,
+"floatChargeVoltageP1": 26.7,
+"lithiumAutoActivationP1": 0,
+"lowVoltageCutoffOnMainsP1": 24.0,
+"maxChargeVoltageP1": 27.5,
+"maxDischargeCurrentP1": 0,
+"maxMainsChargeCurrentP1": 29,
+"outputFrequencyP1": 50.0,
+"outputPriorityP1": 0,
+"outputVoltageP1": 230.0,
+"overTempRestartP1": 1,
+"overloadBypassP1": 1,
+"overloadRestartP1": 1
 },
 "unconfirmed": []
 },
 "real-10|0x3501|3501_A6251128v1|type|acInputRangeP1": [
-"2 => refused 'Invalid SMG setting or target' None"
+"2 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|acInputRangeP2": [
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|autoMainsOutputP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|autoReturn": [
 "1 => ok 1 306=1"
 ],
 "real-10|0x3501|3501_A6251128v1|type|backToBatteryVoltageP1": [
-"30.6 => refused 'Invalid SMG setting or target' None"
+"30.6 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|backlight": [
 "1 => ok 1 305=1"
 ],
 "real-10|0x3501|3501_A6251128v1|type|batteryTypeP1": [
-"8 => refused 'Invalid SMG setting or target' None"
+"8 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|bulkTimeP1": [
-"900 => refused 'Invalid SMG setting or target' None"
+"900 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|buzzerModeP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|buzzerModeP2": [
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|chargerPriorityP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|chargerPriorityP11": [
 "3 => refused 'Invalid SMG setting or target' None"
@@ -4235,34 +4255,34 @@
 "30 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|floatChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|lithiumAutoActivationP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|lowVoltageCutoffOffGridP1": [
 "27 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|lowVoltageCutoffOnMainsP1": [
-"28.6 => refused 'Invalid SMG setting or target' None"
+"28.6 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|maxChargeCurrentP1": [
 "100 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|maxChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|maxDischargeCurrentP1": [
-"500 => refused 'Invalid SMG setting or target' None"
+"500 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|maxMainsChargeCurrentP1": [
-"80 => refused 'Invalid SMG setting or target' None"
+"80 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|op2OutputA11": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|outputFrequencyP1": [
-"60 => refused 'Invalid SMG setting or target' None"
+"60 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|outputFrequencyP2": [
 "60 => refused 'Invalid SMG setting or target' None"
@@ -4271,7 +4291,7 @@
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|outputPriorityP1": [
-"4 => refused 'Invalid SMG setting or target' None"
+"4 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|outputPriorityP11": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -4280,25 +4300,25 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|outputVoltageP1": [
-"240 => refused 'Invalid SMG setting or target' None"
+"240 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|outputVoltageP2": [
 "240 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|overTempRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|overTempRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|overloadBypassP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|overloadBypassP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|overloadRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-10|0x3501|3501_A6251128v1|type|overloadRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
@@ -8470,9 +8490,9 @@
 "30 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|acInputRangeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
-"2 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 302=0",
+"1 => ok 1",
+"2 => ok 2 302=2",
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|acInputRangeP2": [
@@ -8482,8 +8502,8 @@
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|autoMainsOutputP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"1 => ok 1 338=1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|autoReturn": [
@@ -8492,10 +8512,10 @@
 "2 => refused 'Expected a mode from 0 to 1.' None {'refusal': None}"
 ],
 "real-11|0x3501|3501_A6251128v1|None|backToBatteryVoltageP1": [
-"0 => refused 'Invalid SMG setting or target' None",
+"0 => refused 'cells_mismatch' None",
 "23.9 => refused 'Invalid SMG setting or target' None",
-"24 => refused 'Invalid SMG setting or target' None",
-"30.6 => refused 'Invalid SMG setting or target' None",
+"24 => refused 'cells_mismatch' None",
+"30.6 => refused 'cells_mismatch' None",
 "30.7 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|backlight": [
@@ -8504,19 +8524,19 @@
 "2 => refused 'Expected a mode from 0 to 1.' None {'refusal': None}"
 ],
 "real-11|0x3501|3501_A6251128v1|None|batteryTypeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"6 => refused 'Invalid SMG setting or target' None",
-"8 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 322=0",
+"6 => ok 6",
+"8 => ok 8 322=8",
 "9 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|bulkTimeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"900 => refused 'Invalid SMG setting or target' None",
+"0 => refused 'USER battery required' None",
+"900 => refused 'USER battery required' None",
 "901 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|buzzerModeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"3 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 303=0",
+"3 => ok 3",
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|buzzerModeP2": [
@@ -8526,8 +8546,8 @@
 ],
 "real-11|0x3501|3501_A6251128v1|None|chargerPriorityP1": [
 "0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
-"3 => refused 'Invalid SMG setting or target' None",
+"1 => ok 1",
+"3 => ok 3 331=3",
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|chargerPriorityP11": [
@@ -8575,14 +8595,14 @@
 ],
 "real-11|0x3501|3501_A6251128v1|None|floatChargeVoltageP1": [
 "23.9 => refused 'Invalid SMG setting or target' None",
-"24 => refused 'Invalid SMG setting or target' None",
-"27.7 => refused 'Invalid SMG setting or target' None",
-"30 => refused 'Invalid SMG setting or target' None",
+"24 => refused 'cells_mismatch' None",
+"27.7 => refused 'cells_mismatch' None",
+"30 => refused 'cells_mismatch' None",
 "30.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|lithiumAutoActivationP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"1 => ok 1 339=1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|lowVoltageCutoffOffGridP1": [
@@ -8594,9 +8614,9 @@
 ],
 "real-11|0x3501|3501_A6251128v1|None|lowVoltageCutoffOnMainsP1": [
 "21.9 => refused 'Invalid SMG setting or target' None",
-"22 => refused 'Invalid SMG setting or target' None",
-"23 => refused 'Invalid SMG setting or target' None",
-"28.6 => refused 'Invalid SMG setting or target' None",
+"22 => refused 'cells_mismatch' None",
+"23 => refused 'cells_mismatch' None",
+"28.6 => refused 'cells_mismatch' None",
 "28.7 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|maxChargeCurrentP1": [
@@ -8608,23 +8628,23 @@
 ],
 "real-11|0x3501|3501_A6251128v1|None|maxChargeVoltageP1": [
 "23.9 => refused 'Invalid SMG setting or target' None",
-"24 => refused 'Invalid SMG setting or target' None",
-"28.1 => refused 'Invalid SMG setting or target' None",
-"30 => refused 'Invalid SMG setting or target' None",
+"24 => refused 'cells_mismatch' None",
+"28.1 => refused 'cells_mismatch' None",
+"30 => refused 'cells_mismatch' None",
 "30.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|maxDischargeCurrentP1": [
-"0 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
 "19 => refused 'Invalid SMG setting or target' None",
-"20 => refused 'Invalid SMG setting or target' None",
-"500 => refused 'Invalid SMG setting or target' None",
+"20 => ok 20 351=20",
+"500 => ok 500 351=500",
 "501 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|maxMainsChargeCurrentP1": [
 "4.9 => refused 'Invalid SMG setting or target' None",
-"5 => refused 'Invalid SMG setting or target' None",
-"70 => refused 'Invalid SMG setting or target' None",
-"80 => refused 'Invalid SMG setting or target' None",
+"5 => ok 5 333=50",
+"70 => ok 70",
+"80 => ok 80 333=800",
 "80.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|op2OutputA11": [
@@ -8634,8 +8654,8 @@
 ],
 "real-11|0x3501|3501_A6251128v1|None|outputFrequencyP1": [
 "49.99 => refused 'Invalid SMG setting or target' None",
-"50 => refused 'Invalid SMG setting or target' None",
-"60 => refused 'Invalid SMG setting or target' None",
+"50 => refused 'Standby required' None",
+"60 => refused 'Standby required' None",
 "60.01 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|outputFrequencyP2": [
@@ -8651,8 +8671,8 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|outputPriorityP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"4 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"4 => ok 4 301=4",
 "5 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|outputPriorityP11": [
@@ -8668,9 +8688,9 @@
 ],
 "real-11|0x3501|3501_A6251128v1|None|outputVoltageP1": [
 "219.9 => refused 'Invalid SMG setting or target' None",
-"220 => refused 'Invalid SMG setting or target' None",
-"230 => refused 'Invalid SMG setting or target' None",
-"240 => refused 'Invalid SMG setting or target' None",
+"220 => refused 'Standby required' None",
+"230 => refused 'Standby required' None",
+"240 => refused 'Standby required' None",
 "240.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|outputVoltageP2": [
@@ -8681,8 +8701,8 @@
 "240.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|overTempRestartP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 309=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|overTempRestartP2": [
@@ -8691,8 +8711,8 @@
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|overloadBypassP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 310=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|overloadBypassP2": [
@@ -8701,8 +8721,8 @@
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|overloadRestartP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 308=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|None|overloadRestartP2": [
@@ -8767,37 +8787,37 @@
 "31 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|acInputRangeP1": [
-"2 => refused 'Invalid SMG setting or target' None"
+"2 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|acInputRangeP2": [
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|autoMainsOutputP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|autoReturn": [
 "1 => ok 1 306=1"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|backToBatteryVoltageP1": [
-"30.6 => refused 'Invalid SMG setting or target' None"
+"30.6 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|backlight": [
 "1 => ok 1 305=1"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|batteryTypeP1": [
-"8 => refused 'Invalid SMG setting or target' None"
+"8 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|bulkTimeP1": [
-"900 => refused 'Invalid SMG setting or target' None"
+"900 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|buzzerModeP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|buzzerModeP2": [
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|chargerPriorityP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|chargerPriorityP11": [
 "3 => refused 'Invalid SMG setting or target' None"
@@ -8821,34 +8841,34 @@
 "30 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|floatChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|lithiumAutoActivationP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|lowVoltageCutoffOffGridP1": [
 "27 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|lowVoltageCutoffOnMainsP1": [
-"28.6 => refused 'Invalid SMG setting or target' None"
+"28.6 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|maxChargeCurrentP1": [
 "100 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|maxChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|maxDischargeCurrentP1": [
-"500 => refused 'Invalid SMG setting or target' None"
+"500 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|maxMainsChargeCurrentP1": [
-"80 => refused 'Invalid SMG setting or target' None"
+"80 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|op2OutputA11": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|outputFrequencyP1": [
-"60 => refused 'Invalid SMG setting or target' None"
+"60 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|outputFrequencyP2": [
 "60 => refused 'Invalid SMG setting or target' None"
@@ -8857,7 +8877,7 @@
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|outputPriorityP1": [
-"4 => refused 'Invalid SMG setting or target' None"
+"4 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|outputPriorityP11": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -8866,25 +8886,25 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|outputVoltageP1": [
-"240 => refused 'Invalid SMG setting or target' None"
+"240 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|outputVoltageP2": [
 "240 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|overTempRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|overTempRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|overloadBypassP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|overloadBypassP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|overloadRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|firmware|overloadRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
@@ -8920,6 +8940,7 @@
 "30 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|read": {
+"batteryTypeRaw": 6,
 "blocks": [
 {
 "registers": [
@@ -8993,43 +9014,61 @@
 "firmware": "3501_A6251128v1",
 "protocolNumber": 1,
 "settings": {
+"acInputRangeP1": 1,
+"autoMainsOutputP1": 0,
 "autoReturn": 0,
-"backlight": 0
+"backToBatteryVoltageP1": 0.0,
+"backlight": 0,
+"batteryTypeP1": 6,
+"buzzerModeP1": 3,
+"chargerPriorityP1": 1,
+"floatChargeVoltageP1": 27.7,
+"lithiumAutoActivationP1": 0,
+"lowVoltageCutoffOnMainsP1": 23.0,
+"maxChargeVoltageP1": 28.1,
+"maxDischargeCurrentP1": 0,
+"maxMainsChargeCurrentP1": 70,
+"outputFrequencyP1": 50.0,
+"outputPriorityP1": 0,
+"outputVoltageP1": 230.0,
+"overTempRestartP1": 1,
+"overloadBypassP1": 1,
+"overloadRestartP1": 1
 },
 "unconfirmed": []
 },
 "real-11|0x3501|3501_A6251128v1|type|acInputRangeP1": [
-"2 => refused 'Invalid SMG setting or target' None"
+"2 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|acInputRangeP2": [
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|autoMainsOutputP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|autoReturn": [
 "1 => ok 1 306=1"
 ],
 "real-11|0x3501|3501_A6251128v1|type|backToBatteryVoltageP1": [
-"30.6 => refused 'Invalid SMG setting or target' None"
+"30.6 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|backlight": [
 "1 => ok 1 305=1"
 ],
 "real-11|0x3501|3501_A6251128v1|type|batteryTypeP1": [
-"8 => refused 'Invalid SMG setting or target' None"
+"8 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|bulkTimeP1": [
-"900 => refused 'Invalid SMG setting or target' None"
+"900 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|buzzerModeP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|buzzerModeP2": [
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|chargerPriorityP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|chargerPriorityP11": [
 "3 => refused 'Invalid SMG setting or target' None"
@@ -9053,34 +9092,34 @@
 "30 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|floatChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|lithiumAutoActivationP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|lowVoltageCutoffOffGridP1": [
 "27 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|lowVoltageCutoffOnMainsP1": [
-"28.6 => refused 'Invalid SMG setting or target' None"
+"28.6 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|maxChargeCurrentP1": [
 "100 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|maxChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|maxDischargeCurrentP1": [
-"500 => refused 'Invalid SMG setting or target' None"
+"500 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|maxMainsChargeCurrentP1": [
-"80 => refused 'Invalid SMG setting or target' None"
+"80 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|op2OutputA11": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|outputFrequencyP1": [
-"60 => refused 'Invalid SMG setting or target' None"
+"60 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|outputFrequencyP2": [
 "60 => refused 'Invalid SMG setting or target' None"
@@ -9089,7 +9128,7 @@
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|outputPriorityP1": [
-"4 => refused 'Invalid SMG setting or target' None"
+"4 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|outputPriorityP11": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -9098,25 +9137,25 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|outputVoltageP1": [
-"240 => refused 'Invalid SMG setting or target' None"
+"240 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|outputVoltageP2": [
 "240 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|overTempRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|overTempRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|overloadBypassP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|overloadBypassP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|overloadRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-11|0x3501|3501_A6251128v1|type|overloadRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
@@ -11228,8 +11267,8 @@
 "30 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|acInputRangeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"2 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"2 => ok 2 302=2",
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|acInputRangeP2": [
@@ -11238,8 +11277,8 @@
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|autoMainsOutputP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"1 => ok 1 338=1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|autoReturn": [
@@ -11248,10 +11287,10 @@
 "2 => refused 'Expected a mode from 0 to 1.' None {'refusal': None}"
 ],
 "real-12|0x3501|3501_A6251128v1|None|backToBatteryVoltageP1": [
-"0 => refused 'Invalid SMG setting or target' None",
+"0 => refused 'cells_mismatch' None",
 "23.9 => refused 'Invalid SMG setting or target' None",
-"24 => refused 'Invalid SMG setting or target' None",
-"30.6 => refused 'Invalid SMG setting or target' None",
+"24 => refused 'cells_mismatch' None",
+"30.6 => refused 'cells_mismatch' None",
 "30.7 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|backlight": [
@@ -11260,19 +11299,19 @@
 "2 => refused 'Expected a mode from 0 to 1.' None {'refusal': None}"
 ],
 "real-12|0x3501|3501_A6251128v1|None|batteryTypeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"2 => refused 'Invalid SMG setting or target' None",
-"8 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 322=0",
+"2 => ok 2",
+"8 => ok 8 322=8",
 "9 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|bulkTimeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"900 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"900 => ok 900 330=900",
 "901 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|buzzerModeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"3 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"3 => ok 3 303=3",
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|buzzerModeP2": [
@@ -11282,9 +11321,9 @@
 ],
 "real-12|0x3501|3501_A6251128v1|None|chargerPriorityP1": [
 "0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
-"2 => refused 'Invalid SMG setting or target' None",
-"3 => refused 'Invalid SMG setting or target' None",
+"1 => ok 1 331=1",
+"2 => ok 2",
+"3 => ok 3 331=3",
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|chargerPriorityP11": [
@@ -11334,14 +11373,14 @@
 ],
 "real-12|0x3501|3501_A6251128v1|None|floatChargeVoltageP1": [
 "23.9 => refused 'Invalid SMG setting or target' None",
-"24 => refused 'Invalid SMG setting or target' None",
-"27.6 => refused 'Invalid SMG setting or target' None",
-"30 => refused 'Invalid SMG setting or target' None",
+"24 => refused 'cells_mismatch' None",
+"27.6 => refused 'cells_mismatch' None",
+"30 => refused 'cells_mismatch' None",
 "30.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|lithiumAutoActivationP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"1 => ok 1 339=1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|lowVoltageCutoffOffGridP1": [
@@ -11353,9 +11392,9 @@
 ],
 "real-12|0x3501|3501_A6251128v1|None|lowVoltageCutoffOnMainsP1": [
 "21.9 => refused 'Invalid SMG setting or target' None",
-"22 => refused 'Invalid SMG setting or target' None",
-"23 => refused 'Invalid SMG setting or target' None",
-"28.6 => refused 'Invalid SMG setting or target' None",
+"22 => refused 'cells_mismatch' None",
+"23 => refused 'cells_mismatch' None",
+"28.6 => refused 'cells_mismatch' None",
 "28.7 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|maxChargeCurrentP1": [
@@ -11367,23 +11406,23 @@
 ],
 "real-12|0x3501|3501_A6251128v1|None|maxChargeVoltageP1": [
 "23.9 => refused 'Invalid SMG setting or target' None",
-"24 => refused 'Invalid SMG setting or target' None",
-"27.6 => refused 'Invalid SMG setting or target' None",
-"30 => refused 'Invalid SMG setting or target' None",
+"24 => refused 'cells_mismatch' None",
+"27.6 => refused 'cells_mismatch' None",
+"30 => refused 'cells_mismatch' None",
 "30.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|maxDischargeCurrentP1": [
-"0 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
 "19 => refused 'Invalid SMG setting or target' None",
-"20 => refused 'Invalid SMG setting or target' None",
-"500 => refused 'Invalid SMG setting or target' None",
+"20 => ok 20 351=20",
+"500 => ok 500 351=500",
 "501 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|maxMainsChargeCurrentP1": [
 "4.9 => refused 'Invalid SMG setting or target' None",
-"5 => refused 'Invalid SMG setting or target' None",
-"50 => refused 'Invalid SMG setting or target' None",
-"80 => refused 'Invalid SMG setting or target' None",
+"5 => ok 5 333=50",
+"50 => ok 50",
+"80 => refused 'relation_violated' None",
 "80.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|op2OutputA11": [
@@ -11393,8 +11432,8 @@
 ],
 "real-12|0x3501|3501_A6251128v1|None|outputFrequencyP1": [
 "49.99 => refused 'Invalid SMG setting or target' None",
-"50 => refused 'Invalid SMG setting or target' None",
-"60 => refused 'Invalid SMG setting or target' None",
+"50 => refused 'Standby required' None",
+"60 => refused 'Standby required' None",
 "60.01 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|outputFrequencyP2": [
@@ -11410,8 +11449,8 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|outputPriorityP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"4 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"4 => ok 4 301=4",
 "5 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|outputPriorityP11": [
@@ -11427,9 +11466,9 @@
 ],
 "real-12|0x3501|3501_A6251128v1|None|outputVoltageP1": [
 "219.9 => refused 'Invalid SMG setting or target' None",
-"220 => refused 'Invalid SMG setting or target' None",
-"230 => refused 'Invalid SMG setting or target' None",
-"240 => refused 'Invalid SMG setting or target' None",
+"220 => refused 'Standby required' None",
+"230 => refused 'Standby required' None",
+"240 => refused 'Standby required' None",
 "240.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|outputVoltageP2": [
@@ -11440,8 +11479,8 @@
 "240.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|overTempRestartP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 309=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|overTempRestartP2": [
@@ -11450,8 +11489,8 @@
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|overloadBypassP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 310=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|overloadBypassP2": [
@@ -11460,8 +11499,8 @@
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|overloadRestartP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 308=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|None|overloadRestartP2": [
@@ -11525,37 +11564,37 @@
 "31 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|acInputRangeP1": [
-"2 => refused 'Invalid SMG setting or target' None"
+"2 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|acInputRangeP2": [
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|autoMainsOutputP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|autoReturn": [
 "1 => ok 1"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|backToBatteryVoltageP1": [
-"30.6 => refused 'Invalid SMG setting or target' None"
+"30.6 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|backlight": [
 "1 => ok 1 305=1"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|batteryTypeP1": [
-"8 => refused 'Invalid SMG setting or target' None"
+"8 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|bulkTimeP1": [
-"900 => refused 'Invalid SMG setting or target' None"
+"900 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|buzzerModeP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|buzzerModeP2": [
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|chargerPriorityP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|chargerPriorityP11": [
 "3 => refused 'Invalid SMG setting or target' None"
@@ -11579,34 +11618,34 @@
 "30 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|floatChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|lithiumAutoActivationP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|lowVoltageCutoffOffGridP1": [
 "27 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|lowVoltageCutoffOnMainsP1": [
-"28.6 => refused 'Invalid SMG setting or target' None"
+"28.6 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|maxChargeCurrentP1": [
 "100 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|maxChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|maxDischargeCurrentP1": [
-"500 => refused 'Invalid SMG setting or target' None"
+"500 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|maxMainsChargeCurrentP1": [
-"80 => refused 'Invalid SMG setting or target' None"
+"80 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|op2OutputA11": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|outputFrequencyP1": [
-"60 => refused 'Invalid SMG setting or target' None"
+"60 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|outputFrequencyP2": [
 "60 => refused 'Invalid SMG setting or target' None"
@@ -11615,7 +11654,7 @@
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|outputPriorityP1": [
-"4 => refused 'Invalid SMG setting or target' None"
+"4 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|outputPriorityP11": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -11624,25 +11663,25 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|outputVoltageP1": [
-"240 => refused 'Invalid SMG setting or target' None"
+"240 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|outputVoltageP2": [
 "240 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|overTempRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|overTempRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|overloadBypassP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|overloadBypassP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|overloadRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|firmware|overloadRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
@@ -11678,6 +11717,7 @@
 "30 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|read": {
+"batteryTypeRaw": 2,
 "blocks": [
 {
 "registers": [
@@ -11751,43 +11791,62 @@
 "firmware": "3501_A6251128v1",
 "protocolNumber": 1,
 "settings": {
+"acInputRangeP1": 0,
+"autoMainsOutputP1": 0,
 "autoReturn": 1,
-"backlight": 0
+"backToBatteryVoltageP1": 0.0,
+"backlight": 0,
+"batteryTypeP1": 2,
+"bulkTimeP1": 0,
+"buzzerModeP1": 0,
+"chargerPriorityP1": 2,
+"floatChargeVoltageP1": 27.6,
+"lithiumAutoActivationP1": 0,
+"lowVoltageCutoffOnMainsP1": 23.0,
+"maxChargeVoltageP1": 27.6,
+"maxDischargeCurrentP1": 0,
+"maxMainsChargeCurrentP1": 50,
+"outputFrequencyP1": 50.0,
+"outputPriorityP1": 0,
+"outputVoltageP1": 230.0,
+"overTempRestartP1": 1,
+"overloadBypassP1": 1,
+"overloadRestartP1": 1
 },
 "unconfirmed": []
 },
 "real-12|0x3501|3501_A6251128v1|type|acInputRangeP1": [
-"2 => refused 'Invalid SMG setting or target' None"
+"2 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|acInputRangeP2": [
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|autoMainsOutputP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|autoReturn": [
 "1 => ok 1"
 ],
 "real-12|0x3501|3501_A6251128v1|type|backToBatteryVoltageP1": [
-"30.6 => refused 'Invalid SMG setting or target' None"
+"30.6 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|backlight": [
 "1 => ok 1 305=1"
 ],
 "real-12|0x3501|3501_A6251128v1|type|batteryTypeP1": [
-"8 => refused 'Invalid SMG setting or target' None"
+"8 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|bulkTimeP1": [
-"900 => refused 'Invalid SMG setting or target' None"
+"900 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|buzzerModeP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|buzzerModeP2": [
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|chargerPriorityP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|chargerPriorityP11": [
 "3 => refused 'Invalid SMG setting or target' None"
@@ -11811,34 +11870,34 @@
 "30 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|floatChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|lithiumAutoActivationP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|lowVoltageCutoffOffGridP1": [
 "27 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|lowVoltageCutoffOnMainsP1": [
-"28.6 => refused 'Invalid SMG setting or target' None"
+"28.6 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|maxChargeCurrentP1": [
 "100 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|maxChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|maxDischargeCurrentP1": [
-"500 => refused 'Invalid SMG setting or target' None"
+"500 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|maxMainsChargeCurrentP1": [
-"80 => refused 'Invalid SMG setting or target' None"
+"80 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|op2OutputA11": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|outputFrequencyP1": [
-"60 => refused 'Invalid SMG setting or target' None"
+"60 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|outputFrequencyP2": [
 "60 => refused 'Invalid SMG setting or target' None"
@@ -11847,7 +11906,7 @@
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|outputPriorityP1": [
-"4 => refused 'Invalid SMG setting or target' None"
+"4 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|outputPriorityP11": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -11856,25 +11915,25 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|outputVoltageP1": [
-"240 => refused 'Invalid SMG setting or target' None"
+"240 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|outputVoltageP2": [
 "240 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|overTempRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|overTempRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|overloadBypassP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|overloadBypassP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|overloadRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-12|0x3501|3501_A6251128v1|type|overloadRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
@@ -13274,9 +13333,9 @@
 "30 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|acInputRangeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
-"2 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 302=0",
+"1 => ok 1",
+"2 => ok 2 302=2",
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|acInputRangeP2": [
@@ -13286,8 +13345,8 @@
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|autoMainsOutputP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 338=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|autoReturn": [
@@ -13296,10 +13355,10 @@
 "2 => refused 'Expected a mode from 0 to 1.' None {'refusal': None}"
 ],
 "real-13|0x3501|3501_A6251128v1|None|backToBatteryVoltageP1": [
-"0 => refused 'Invalid SMG setting or target' None",
+"0 => refused 'Invalid battery setting' None",
 "23.9 => refused 'Invalid SMG setting or target' None",
-"24 => refused 'Invalid SMG setting or target' None",
-"30.6 => refused 'Invalid SMG setting or target' None",
+"24 => refused 'Invalid battery setting' None",
+"30.6 => refused 'Invalid battery setting' None",
 "30.7 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|backlight": [
@@ -13308,19 +13367,19 @@
 "2 => refused 'Expected a mode from 0 to 1.' None {'refusal': None}"
 ],
 "real-13|0x3501|3501_A6251128v1|None|batteryTypeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"2 => refused 'Invalid SMG setting or target' None",
-"8 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 322=0",
+"2 => ok 2",
+"8 => ok 8 322=8",
 "9 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|bulkTimeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"900 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"900 => ok 900 330=900",
 "901 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|buzzerModeP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"3 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 303=0",
+"3 => ok 3",
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|buzzerModeP2": [
@@ -13330,9 +13389,9 @@
 ],
 "real-13|0x3501|3501_A6251128v1|None|chargerPriorityP1": [
 "0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
-"2 => refused 'Invalid SMG setting or target' None",
-"3 => refused 'Invalid SMG setting or target' None",
+"1 => ok 1 331=1",
+"2 => ok 2",
+"3 => ok 3 331=3",
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|chargerPriorityP11": [
@@ -13383,13 +13442,13 @@
 "real-13|0x3501|3501_A6251128v1|None|floatChargeVoltageP1": [
 "13.5 => refused 'Invalid SMG setting or target' None",
 "23.9 => refused 'Invalid SMG setting or target' None",
-"24 => refused 'Invalid SMG setting or target' None",
-"30 => refused 'Invalid SMG setting or target' None",
+"24 => refused 'Invalid battery setting' None",
+"30 => refused 'Invalid battery setting' None",
 "30.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|lithiumAutoActivationP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"1 => ok 1 339=1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|lowVoltageCutoffOffGridP1": [
@@ -13402,8 +13461,8 @@
 "real-13|0x3501|3501_A6251128v1|None|lowVoltageCutoffOnMainsP1": [
 "11 => refused 'Invalid SMG setting or target' None",
 "21.9 => refused 'Invalid SMG setting or target' None",
-"22 => refused 'Invalid SMG setting or target' None",
-"28.6 => refused 'Invalid SMG setting or target' None",
+"22 => refused 'Invalid battery setting' None",
+"28.6 => refused 'Invalid battery setting' None",
 "28.7 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|maxChargeCurrentP1": [
@@ -13416,22 +13475,22 @@
 "real-13|0x3501|3501_A6251128v1|None|maxChargeVoltageP1": [
 "14.2 => refused 'Invalid SMG setting or target' None",
 "23.9 => refused 'Invalid SMG setting or target' None",
-"24 => refused 'Invalid SMG setting or target' None",
-"30 => refused 'Invalid SMG setting or target' None",
+"24 => refused 'Invalid battery setting' None",
+"30 => refused 'Invalid battery setting' None",
 "30.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|maxDischargeCurrentP1": [
-"0 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
 "19 => refused 'Invalid SMG setting or target' None",
-"20 => refused 'Invalid SMG setting or target' None",
-"500 => refused 'Invalid SMG setting or target' None",
+"20 => ok 20 351=20",
+"500 => ok 500 351=500",
 "501 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|maxMainsChargeCurrentP1": [
 "4.9 => refused 'Invalid SMG setting or target' None",
-"5 => refused 'Invalid SMG setting or target' None",
-"30 => refused 'Invalid SMG setting or target' None",
-"80 => refused 'Invalid SMG setting or target' None",
+"5 => ok 5 333=50",
+"30 => ok 30",
+"80 => refused 'relation_violated' None",
 "80.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|op2OutputA11": [
@@ -13441,8 +13500,8 @@
 ],
 "real-13|0x3501|3501_A6251128v1|None|outputFrequencyP1": [
 "49.99 => refused 'Invalid SMG setting or target' None",
-"50 => refused 'Invalid SMG setting or target' None",
-"60 => refused 'Invalid SMG setting or target' None",
+"50 => refused 'Standby required' None",
+"60 => refused 'Standby required' None",
 "60.01 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|outputFrequencyP2": [
@@ -13458,8 +13517,8 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|outputPriorityP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"4 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0",
+"4 => ok 4 301=4",
 "5 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|outputPriorityP11": [
@@ -13475,9 +13534,9 @@
 ],
 "real-13|0x3501|3501_A6251128v1|None|outputVoltageP1": [
 "219.9 => refused 'Invalid SMG setting or target' None",
-"220 => refused 'Invalid SMG setting or target' None",
-"230 => refused 'Invalid SMG setting or target' None",
-"240 => refused 'Invalid SMG setting or target' None",
+"220 => refused 'Standby required' None",
+"230 => refused 'Standby required' None",
+"240 => refused 'Standby required' None",
 "240.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|outputVoltageP2": [
@@ -13488,8 +13547,8 @@
 "240.1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|overTempRestartP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 309=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|overTempRestartP2": [
@@ -13498,8 +13557,8 @@
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|overloadBypassP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 310=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|overloadBypassP2": [
@@ -13508,8 +13567,8 @@
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|overloadRestartP1": [
-"0 => refused 'Invalid SMG setting or target' None",
-"1 => refused 'Invalid SMG setting or target' None",
+"0 => ok 0 308=0",
+"1 => ok 1",
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|None|overloadRestartP2": [
@@ -13573,37 +13632,37 @@
 "31 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|acInputRangeP1": [
-"2 => refused 'Invalid SMG setting or target' None"
+"2 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|acInputRangeP2": [
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|autoMainsOutputP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|autoReturn": [
 "1 => ok 1 306=1"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|backToBatteryVoltageP1": [
-"30.6 => refused 'Invalid SMG setting or target' None"
+"30.6 => refused 'Invalid battery setting' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|backlight": [
 "1 => ok 1"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|batteryTypeP1": [
-"8 => refused 'Invalid SMG setting or target' None"
+"8 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|bulkTimeP1": [
-"900 => refused 'Invalid SMG setting or target' None"
+"900 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|buzzerModeP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|buzzerModeP2": [
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|chargerPriorityP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|chargerPriorityP11": [
 "3 => refused 'Invalid SMG setting or target' None"
@@ -13627,34 +13686,34 @@
 "30 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|floatChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Invalid battery setting' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|lithiumAutoActivationP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|lowVoltageCutoffOffGridP1": [
 "27 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|lowVoltageCutoffOnMainsP1": [
-"28.6 => refused 'Invalid SMG setting or target' None"
+"28.6 => refused 'Invalid battery setting' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|maxChargeCurrentP1": [
 "100 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|maxChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Invalid battery setting' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|maxDischargeCurrentP1": [
-"500 => refused 'Invalid SMG setting or target' None"
+"500 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|maxMainsChargeCurrentP1": [
-"80 => refused 'Invalid SMG setting or target' None"
+"80 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|op2OutputA11": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|outputFrequencyP1": [
-"60 => refused 'Invalid SMG setting or target' None"
+"60 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|outputFrequencyP2": [
 "60 => refused 'Invalid SMG setting or target' None"
@@ -13663,7 +13722,7 @@
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|outputPriorityP1": [
-"4 => refused 'Invalid SMG setting or target' None"
+"4 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|outputPriorityP11": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -13672,25 +13731,25 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|outputVoltageP1": [
-"240 => refused 'Invalid SMG setting or target' None"
+"240 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|outputVoltageP2": [
 "240 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|overTempRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|overTempRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|overloadBypassP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|overloadBypassP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|overloadRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|firmware|overloadRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
@@ -13726,6 +13785,7 @@
 "30 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|read": {
+"batteryTypeRaw": 2,
 "blocks": [
 {
 "registers": [
@@ -13799,43 +13859,58 @@
 "firmware": "3501_A6251128v1",
 "protocolNumber": 1,
 "settings": {
+"acInputRangeP1": 1,
+"autoMainsOutputP1": 1,
 "autoReturn": 0,
-"backlight": 1
+"backlight": 1,
+"batteryTypeP1": 2,
+"bulkTimeP1": 0,
+"buzzerModeP1": 3,
+"chargerPriorityP1": 2,
+"lithiumAutoActivationP1": 0,
+"maxDischargeCurrentP1": 0,
+"maxMainsChargeCurrentP1": 30,
+"outputFrequencyP1": 50.0,
+"outputPriorityP1": 0,
+"outputVoltageP1": 230.0,
+"overTempRestartP1": 1,
+"overloadBypassP1": 1,
+"overloadRestartP1": 1
 },
 "unconfirmed": []
 },
 "real-13|0x3501|3501_A6251128v1|type|acInputRangeP1": [
-"2 => refused 'Invalid SMG setting or target' None"
+"2 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|acInputRangeP2": [
 "2 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|autoMainsOutputP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|autoReturn": [
 "1 => ok 1 306=1"
 ],
 "real-13|0x3501|3501_A6251128v1|type|backToBatteryVoltageP1": [
-"30.6 => refused 'Invalid SMG setting or target' None"
+"30.6 => refused 'Invalid battery setting' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|backlight": [
 "1 => ok 1"
 ],
 "real-13|0x3501|3501_A6251128v1|type|batteryTypeP1": [
-"8 => refused 'Invalid SMG setting or target' None"
+"8 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|bulkTimeP1": [
-"900 => refused 'Invalid SMG setting or target' None"
+"900 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|buzzerModeP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|buzzerModeP2": [
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|chargerPriorityP1": [
-"3 => refused 'Invalid SMG setting or target' None"
+"3 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|chargerPriorityP11": [
 "3 => refused 'Invalid SMG setting or target' None"
@@ -13859,34 +13934,34 @@
 "30 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|floatChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Invalid battery setting' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|lithiumAutoActivationP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|lowVoltageCutoffOffGridP1": [
 "27 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|lowVoltageCutoffOnMainsP1": [
-"28.6 => refused 'Invalid SMG setting or target' None"
+"28.6 => refused 'Invalid battery setting' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|maxChargeCurrentP1": [
 "100 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|maxChargeVoltageP1": [
-"30 => refused 'Invalid SMG setting or target' None"
+"30 => refused 'Invalid battery setting' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|maxDischargeCurrentP1": [
-"500 => refused 'Invalid SMG setting or target' None"
+"500 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|maxMainsChargeCurrentP1": [
-"80 => refused 'Invalid SMG setting or target' None"
+"80 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|op2OutputA11": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|outputFrequencyP1": [
-"60 => refused 'Invalid SMG setting or target' None"
+"60 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|outputFrequencyP2": [
 "60 => refused 'Invalid SMG setting or target' None"
@@ -13895,7 +13970,7 @@
 "3 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|outputPriorityP1": [
-"4 => refused 'Invalid SMG setting or target' None"
+"4 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|outputPriorityP11": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -13904,25 +13979,25 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|outputVoltageP1": [
-"240 => refused 'Invalid SMG setting or target' None"
+"240 => refused 'Unconfirmed inverter settings' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|outputVoltageP2": [
 "240 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|overTempRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|overTempRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|overloadBypassP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|overloadBypassP2": [
 "1 => refused 'Invalid SMG setting or target' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|overloadRestartP1": [
-"1 => refused 'Invalid SMG setting or target' None"
+"1 => refused 'Inverter identity changed' None"
 ],
 "real-13|0x3501|3501_A6251128v1|type|overloadRestartP2": [
 "1 => refused 'Invalid SMG setting or target' None"
@@ -16465,7 +16540,7 @@
 "real-4|0x7801|7801_A6251208v1|None|outputPriorityP11": [
 "0 => ok 0 301=0",
 "3 => ok 3",
-"4 => ok 4 301=4",
+"4 => refused 'Invalid SMG setting or target' None",
 "5 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7801|7801_A6251208v1|None|outputPriorityP2": [
@@ -16718,7 +16793,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7801|7801_A6251208v1|firmware|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7801|7801_A6251208v1|firmware|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -17033,7 +17108,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7801|7801_A6251208v1|type|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7801|7801_A6251208v1|type|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -17355,7 +17430,7 @@
 "real-4|0x7801|7801_A6260126v1|None|outputPriorityP11": [
 "0 => ok 0 301=0",
 "3 => ok 3",
-"4 => ok 4 301=4",
+"4 => refused 'Invalid SMG setting or target' None",
 "5 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7801|7801_A6260126v1|None|outputPriorityP2": [
@@ -17608,7 +17683,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7801|7801_A6260126v1|firmware|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7801|7801_A6260126v1|firmware|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -17923,7 +17998,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7801|7801_A6260126v1|type|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7801|7801_A6260126v1|type|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -26992,7 +27067,7 @@
 "real-4|0x7903|7903_A6260126v1|None|outputPriorityP11": [
 "0 => ok 0 301=0",
 "3 => ok 3",
-"4 => ok 4 301=4",
+"4 => refused 'Invalid SMG setting or target' None",
 "5 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7903|7903_A6260126v1|None|outputPriorityP2": [
@@ -27245,7 +27320,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7903|7903_A6260126v1|firmware|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7903|7903_A6260126v1|firmware|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -27548,7 +27623,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7903|7903_A6260126v1|type|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7903|7903_A6260126v1|type|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -31377,7 +31452,7 @@
 "real-4|0x7904|7904_A6260424v1|None|outputPriorityP11": [
 "0 => ok 0 301=0",
 "3 => ok 3",
-"4 => ok 4 301=4",
+"4 => refused 'Invalid SMG setting or target' None",
 "5 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7904|7904_A6260424v1|None|outputPriorityP2": [
@@ -31630,7 +31705,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7904|7904_A6260424v1|firmware|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7904|7904_A6260424v1|firmware|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -31934,7 +32009,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7904|7904_A6260424v1|type|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-4|0x7904|7904_A6260424v1|type|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -37529,7 +37604,7 @@
 ],
 "real-6|0x7801|7801_A6251208v1|None|outputPriorityP11": [
 "0 => ok 0",
-"4 => ok 4 301=4",
+"4 => refused 'Invalid SMG setting or target' None",
 "5 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7801|7801_A6251208v1|None|outputPriorityP2": [
@@ -37783,7 +37858,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7801|7801_A6251208v1|firmware|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7801|7801_A6251208v1|firmware|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -38099,7 +38174,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7801|7801_A6251208v1|type|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7801|7801_A6251208v1|type|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -38418,7 +38493,7 @@
 ],
 "real-6|0x7801|7801_A6260126v1|None|outputPriorityP11": [
 "0 => ok 0",
-"4 => ok 4 301=4",
+"4 => refused 'Invalid SMG setting or target' None",
 "5 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7801|7801_A6260126v1|None|outputPriorityP2": [
@@ -38672,7 +38747,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7801|7801_A6260126v1|firmware|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7801|7801_A6260126v1|firmware|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -38988,7 +39063,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7801|7801_A6260126v1|type|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7801|7801_A6260126v1|type|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -48035,7 +48110,7 @@
 ],
 "real-6|0x7903|7903_A6260126v1|None|outputPriorityP11": [
 "0 => ok 0",
-"4 => ok 4 301=4",
+"4 => refused 'Invalid SMG setting or target' None",
 "5 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7903|7903_A6260126v1|None|outputPriorityP2": [
@@ -48289,7 +48364,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7903|7903_A6260126v1|firmware|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7903|7903_A6260126v1|firmware|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -48592,7 +48667,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7903|7903_A6260126v1|type|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7903|7903_A6260126v1|type|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -52410,7 +52485,7 @@
 ],
 "real-6|0x7904|7904_A6260424v1|None|outputPriorityP11": [
 "0 => ok 0",
-"4 => ok 4 301=4",
+"4 => refused 'Invalid SMG setting or target' None",
 "5 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7904|7904_A6260424v1|None|outputPriorityP2": [
@@ -52664,7 +52739,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7904|7904_A6260424v1|firmware|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7904|7904_A6260424v1|firmware|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -52969,7 +53044,7 @@
 "4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7904|7904_A6260424v1|type|outputPriorityP11": [
-"4 => refused 'Inverter identity changed' None"
+"4 => refused 'Invalid SMG setting or target' None"
 ],
 "real-6|0x7904|7904_A6260424v1|type|outputPriorityP2": [
 "4 => refused 'Invalid SMG setting or target' None"
@@ -67005,6 +67080,114 @@
 30
 ]
 },
+"{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}": {
+"acInputRangeP1": [
+0,
+1,
+2
+],
+"autoMainsOutputP1": [
+0,
+1
+],
+"backToBatteryVoltageP1": [
+0,
+24,
+24.1,
+27.3,
+30.5,
+30.6
+],
+"batteryTypeP1": [
+0,
+1,
+2,
+4,
+8
+],
+"bulkTimeP1": [
+0,
+5,
+330,
+450,
+900
+],
+"buzzerModeP1": [
+0,
+1,
+2,
+3
+],
+"chargerPriorityP1": [
+1,
+2,
+3
+],
+"floatChargeVoltageP1": [
+24,
+24.1,
+27,
+29.9,
+30
+],
+"lithiumAutoActivationP1": [
+0,
+1
+],
+"lowVoltageCutoffOnMainsP1": [
+22,
+22.1,
+25.3,
+28.5,
+28.6
+],
+"maxChargeVoltageP1": [
+24,
+24.1,
+27,
+29.9,
+30
+],
+"maxDischargeCurrentP1": [
+0,
+20,
+260,
+500
+],
+"maxMainsChargeCurrentP1": [
+5,
+33,
+80
+],
+"outputFrequencyP1": [
+50,
+60
+],
+"outputPriorityP1": [
+0,
+1,
+2,
+3,
+4
+],
+"outputVoltageP1": [
+220,
+230,
+240
+],
+"overTempRestartP1": [
+0,
+1
+],
+"overloadBypassP1": [
+0,
+1
+],
+"overloadRestartP1": [
+0,
+1
+]
+},
 "{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 4}": {
 "acInputRangeA11": [
 0,
@@ -72813,8 +72996,7 @@
 0,
 1,
 2,
-3,
-4
+3
 ],
 "overTempRestartP11": [
 0,
@@ -72901,8 +73083,7 @@
 0,
 1,
 2,
-3,
-4
+3
 ],
 "overTempRestartP11": [
 0,
@@ -81076,8 +81257,7 @@
 0,
 1,
 2,
-3,
-4
+3
 ]
 },
 "{\"deviceType\": 30980, \"firmware\": \"7904_A6260424v1\", \"protocolNumber\": 11}": {
@@ -81092,8 +81272,7 @@
 0,
 1,
 2,
-3,
-4
+3
 ]
 },
 "{\"deviceType\": 33793, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 4}": {
@@ -84213,6 +84392,14 @@
 30
 ]
 },
+"{\"deviceType\": 8960, \"firmware\": \"2300_B0260313p1\", \"protocolNumber\": 2}": {
+"outputPriorityP2": [
+1,
+2,
+3,
+4
+]
+},
 "{\"deviceType\": 8960, \"firmware\": \"3501_A6250322v1 \", \"protocolNumber\": 4}": {
 "acInputRangeA11": [
 0,
@@ -86362,7 +86549,7 @@ false,
 false
 ],
 "{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}": [
-false,
+true,
 false,
 false
 ],
@@ -87276,6 +87463,16 @@ false,
 false,
 false
 ],
+"{\"deviceType\": 8960, \"firmware\": \"2300_B0251127p1\", \"protocolNumber\": 2}": [
+false,
+false,
+false
+],
+"{\"deviceType\": 8960, \"firmware\": \"2300_B0260313p1\", \"protocolNumber\": 2}": [
+false,
+true,
+false
+],
 "{\"deviceType\": 8960, \"firmware\": \"3501_A6250322v1 \", \"protocolNumber\": 11}": [
 false,
 false,
@@ -88126,7 +88323,9 @@ false
 "{\"deviceType\": 30980, \"firmware\": \"7904_A6251230v1\", \"protocolNumber\": 11}": [],
 "{\"deviceType\": 30980, \"firmware\": \"7904_A6260126v1\", \"protocolNumber\": 11}": [],
 "{\"deviceType\": 30980, \"firmware\": \"7904_A6260424v1\", \"protocolNumber\": 11}": [],
-"{\"deviceType\": 30980, \"protocolNumber\": 11}": []
+"{\"deviceType\": 30980, \"protocolNumber\": 11}": [],
+"{\"deviceType\": 8960, \"firmware\": \"2300_B0251127p1\", \"protocolNumber\": 2}": [],
+"{\"deviceType\": 8960, \"firmware\": \"2300_B0260313p1\", \"protocolNumber\": 2}": []
 },
 "rowApplies": [
 "acInputRangeP11|{\"deviceType\": 30721, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 11}",
@@ -88231,6 +88430,7 @@ false
 "backToBatteryVoltageP11|{\"deviceType\": 30723, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 11}",
 "backToBatteryVoltageP11|{\"deviceType\": 30723, \"protocolNumber\": 11}",
 "backToBatteryVoltageP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6250322v1\", \"protocolNumber\": 1}",
+"backToBatteryVoltageP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}",
 "backToBatteryVoltageP2|{\"deviceType\": 8960, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 2}",
 "backToUtilityVoltageA11|{\"deviceType\": 13569, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 4}",
 "backToUtilityVoltageA11|{\"deviceType\": 13569, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 6}",
@@ -88398,6 +88598,7 @@ false
 "batteryTypeP11|{\"deviceType\": 30721, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 11}",
 "batteryTypeP11|{\"deviceType\": 30721, \"protocolNumber\": 11}",
 "batteryTypeP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6250322v1\", \"protocolNumber\": 1}",
+"batteryTypeP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}",
 "batteryTypeP2|{\"deviceType\": 8960, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 2}",
 "bulkTimeP11|{\"deviceType\": 30721, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 11}",
 "bulkTimeP11|{\"deviceType\": 30721, \"firmware\": \"3501_A6250322v1 \", \"protocolNumber\": 11}",
@@ -88576,6 +88777,7 @@ false
 "floatChargeVoltageA11|{\"deviceType\": 8960, \"protocolNumber\": 4}",
 "floatChargeVoltageA11|{\"deviceType\": 8960, \"protocolNumber\": 6}",
 "floatChargeVoltageP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6250322v1\", \"protocolNumber\": 1}",
+"floatChargeVoltageP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}",
 "floatChargeVoltageP2|{\"deviceType\": 8960, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 2}",
 "lithiumAutoActivationP11|{\"deviceType\": 30721, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 11}",
 "lithiumAutoActivationP11|{\"deviceType\": 30721, \"firmware\": \"3501_A6250322v1 \", \"protocolNumber\": 11}",
@@ -88583,6 +88785,7 @@ false
 "lithiumAutoActivationP11|{\"deviceType\": 30721, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 11}",
 "lithiumAutoActivationP11|{\"deviceType\": 30721, \"protocolNumber\": 11}",
 "lithiumAutoActivationP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6250322v1\", \"protocolNumber\": 1}",
+"lithiumAutoActivationP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}",
 "lowVoltageCutoffOffGridA11|{\"deviceType\": 13569, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 4}",
 "lowVoltageCutoffOffGridA11|{\"deviceType\": 13569, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 6}",
 "lowVoltageCutoffOffGridA11|{\"deviceType\": 13569, \"firmware\": \"3501_A6250322v1 \", \"protocolNumber\": 4}",
@@ -88666,6 +88869,7 @@ false
 "lowVoltageCutoffOffGridP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6250322v1\", \"protocolNumber\": 1}",
 "lowVoltageCutoffOffGridP2|{\"deviceType\": 8960, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 2}",
 "lowVoltageCutoffOnMainsP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6250322v1\", \"protocolNumber\": 1}",
+"lowVoltageCutoffOnMainsP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}",
 "lowVoltageCutoffOnMainsP2|{\"deviceType\": 8960, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 2}",
 "maxChargeCurrentA11|{\"deviceType\": 13569, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 4}",
 "maxChargeCurrentA11|{\"deviceType\": 13569, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 6}",
@@ -88830,6 +89034,7 @@ false
 "maxChargeVoltageA11|{\"deviceType\": 8960, \"protocolNumber\": 4}",
 "maxChargeVoltageA11|{\"deviceType\": 8960, \"protocolNumber\": 6}",
 "maxChargeVoltageP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6250322v1\", \"protocolNumber\": 1}",
+"maxChargeVoltageP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}",
 "maxChargeVoltageP2|{\"deviceType\": 8960, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 2}",
 "maxDischargeCurrentP11|{\"deviceType\": 30721, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 11}",
 "maxDischargeCurrentP11|{\"deviceType\": 30721, \"firmware\": \"3501_A6250322v1 \", \"protocolNumber\": 11}",
@@ -88842,6 +89047,7 @@ false
 "maxDischargeCurrentP11|{\"deviceType\": 30723, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 11}",
 "maxDischargeCurrentP11|{\"deviceType\": 30723, \"protocolNumber\": 11}",
 "maxDischargeCurrentP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6250322v1\", \"protocolNumber\": 1}",
+"maxDischargeCurrentP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}",
 "maxDischargeCurrentP2|{\"deviceType\": 8960, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 2}",
 "maxMainsChargeCurrentA11|{\"deviceType\": 13569, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 4}",
 "maxMainsChargeCurrentA11|{\"deviceType\": 13569, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 6}",
@@ -88924,6 +89130,7 @@ false
 "maxMainsChargeCurrentA11|{\"deviceType\": 8960, \"protocolNumber\": 4}",
 "maxMainsChargeCurrentA11|{\"deviceType\": 8960, \"protocolNumber\": 6}",
 "maxMainsChargeCurrentP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6250322v1\", \"protocolNumber\": 1}",
+"maxMainsChargeCurrentP1|{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}",
 "maxMainsChargeCurrentP2|{\"deviceType\": 8960, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 2}",
 "op1CutoffSocA11|{\"deviceType\": 13569, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 4}",
 "op1CutoffSocA11|{\"deviceType\": 13569, \"firmware\": \"2300_B0250426p1\", \"protocolNumber\": 6}",
@@ -89588,6 +89795,44 @@ false
 "socBackToUtilityP1@341#3",
 "socBackToBatteryP1@342#4",
 "socLowDcCutoffP1@343#5",
+"lithiumAutoActivationP1@339#0",
+"maxDischargeCurrentP1@351#8",
+"batteryTypeP1@322#9"
+],
+"{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}|12": [
+"maxMainsChargeCurrentP1@333#2",
+"lithiumAutoActivationP1@339#0",
+"maxDischargeCurrentP1@351#8",
+"batteryTypeP1@322#9"
+],
+"{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}|24": [
+"maxMainsChargeCurrentP1@333#2",
+"lithiumAutoActivationP1@339#0",
+"maxDischargeCurrentP1@351#8",
+"batteryTypeP1@322#9",
+"maxChargeVoltageP1@324#10",
+"floatChargeVoltageP1@325#10",
+"backToBatteryVoltageP1@326#11",
+"lowVoltageCutoffOnMainsP1@327#12"
+],
+"{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}|36": [
+"maxMainsChargeCurrentP1@333#2",
+"lithiumAutoActivationP1@339#0",
+"maxDischargeCurrentP1@351#8",
+"batteryTypeP1@322#9"
+],
+"{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}|48": [
+"maxMainsChargeCurrentP1@333#2",
+"lithiumAutoActivationP1@339#0",
+"maxDischargeCurrentP1@351#8",
+"batteryTypeP1@322#9",
+"maxChargeVoltageP1@324#14",
+"floatChargeVoltageP1@325#14",
+"backToBatteryVoltageP1@326#15",
+"lowVoltageCutoffOnMainsP1@327#16"
+],
+"{\"deviceType\": 13569, \"firmware\": \"3501_A6251128v1\", \"protocolNumber\": 1}|None": [
+"maxMainsChargeCurrentP1@333#2",
 "lithiumAutoActivationP1@339#0",
 "maxDischargeCurrentP1@351#8",
 "batteryTypeP1@322#9"
