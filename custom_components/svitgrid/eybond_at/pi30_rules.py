@@ -269,17 +269,22 @@ def read_set(
         revert_at, unit_ms = payload.get("revertAtMs"), 1
     if not is_number(revert_at):
         raise PayloadRefused("bad_payload")
-    if now_ms is None:
-        raise PayloadRefused("clock_unset")
     revert_at_ms = int(revert_at * unit_ms)
-    if revert_at_ms <= now_ms:
-        raise PayloadRefused("bad_payload")
+    check_end(revert_at_ms, now_ms)
     told = _told(family, payload, revert_at_ms) if read_told else None
     if family is PRIORITY:
         values = _profile(payload.get("profile"), "unsupported_profile")
     else:
         values = _numbers(payload, family.fields)
     return SetCommand(family, values, revert_at_ms, told)
+
+
+def check_end(revert_at_ms: int, now_ms: int | None) -> None:
+    """Raises `PayloadRefused` for a set whose end is not ahead."""
+    if now_ms is None:
+        raise PayloadRefused("clock_unset")
+    if revert_at_ms <= now_ms:
+        raise PayloadRefused("bad_payload")
 
 
 def read_restore(family: Family, payload: dict[str, Any]) -> dict[str, Row]:

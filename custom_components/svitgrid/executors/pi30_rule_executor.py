@@ -35,6 +35,7 @@ from ..eybond_at.pi30_rules import (
     Tries,
     after_owner_write,
     answer_of,
+    check_end,
     check_restore,
     ended_with,
     family_of_command,
@@ -51,6 +52,7 @@ from ..eybond_at.pi30_settings import ANERN_QMN, UnitView, same, step_for
 from ..pi30_holds import HoldsUnavailable, Pi30HoldStore
 from .pi30_stick_executor import (
     READ_BACKS,
+    RETURN_S,
     WAITS_S,
     Pi30StickExecutor,
     _Lost,
@@ -262,7 +264,8 @@ class Pi30RuleExecutor(Pi30StickExecutor):
             return await self._work_in_turn(work)
 
     async def _work_in_turn(self, work) -> dict[str, Any] | None:
-        if not await self._take_turn():
+        # The one before it may wait for the stick first. No app waits for a rule.
+        if not await self._take_turn(WAITS_S + RETURN_S):
             return {"ok": False, "error": "bus_busy"}
         try:
             return await work()
@@ -424,6 +427,8 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         prev = {key: row.prior for key, row in plan.rows.items()}
         if base is None and not plan.steps:
             return _done(family, unit, skipped="already_held", prev=prev)
+        # The end may have passed while the set waited for its turn or the stick.
+        check_end(command.revert_at_ms, self._now_ms())
 
         empty = base or Hold(own_id, command.revert_at_ms, {}, qid)
         written = await self._write_set(session, job, plan, hold, empty, unit, ended)

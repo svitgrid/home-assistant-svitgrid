@@ -780,7 +780,7 @@ def right_after_a_reload(tmp_path, scenario, stick):
             model_id=MODEL,
             inverter_id=INVERTER,
             holds=store_at(tmp_path / "holds.db"),
-            now_ms=Clock(),
+            now_ms=lambda: NOW + int(bench.now * 1000),
         )
         assert bench.hub.session_for_pn(PN) is None
         await scenario(bench, executor)
@@ -851,6 +851,50 @@ def test_commands_that_wait_for_the_stick_hold_up_no_other_and_keep_their_order(
         assert answers == {"c-3": True, "c-1": True, "c-2": True}
 
     assert right_after_a_reload(tmp_path, scenario, stick).setters == ["MCHGC080", "MCHGC060"]
+
+
+def test_an_event_that_ends_while_its_set_waits_is_not_begun(tmp_path):
+    stick = AnernStick()
+    stick.powerless = True
+
+    async def scenario(bench, executor):
+        async def ends_at(seconds):
+            return await executor.dispatch_rule("c-1", *current(80, until=NOW + seconds * 1000))
+
+        waiting = asyncio.ensure_future(ends_at(10))
+        await asyncio.sleep(20)
+        stick.return_from_power_loss()
+        answer = await waiting
+        assert answer == await ends_at(5) == (False, {"error": "bad_payload"})
+        assert (await saved(tmp_path))[0] is None
+
+    assert right_after_a_reload(tmp_path, scenario, stick).setters == []
+
+
+def test_every_command_of_a_poll_gets_its_turn_when_the_stick_comes_late(tmp_path):
+    stick = AnernStick()
+    stick.powerless = True
+
+    async def scenario(bench, executor):
+        back = {"inverterId": INVERTER, "prev": {"outputPriority": 1, "chargerPriority": 1}}
+        rules = [
+            asyncio.ensure_future(executor.dispatch_rule(cmd_id, *command))
+            for cmd_id, command in (
+                ("c-1", profile()),
+                ("c-2", ("restore_priority_profile", back | {"cmdId": "c-1"})),
+                ("c-3", current(80)),
+                ("c-4", current_back("c-3")),
+            )
+        ]
+        await asyncio.sleep(0)
+        owner = asyncio.ensure_future(executor.write("buzzer", 0))
+        await asyncio.sleep(36)
+        stick.return_from_power_loss()
+        assert [ok for ok, _answer in await asyncio.gather(*rules)] == [True] * 4
+        assert (await owner)["error"] == "bus_busy", "the app waits for the owner's write"
+
+    wire = ["POP02", "PCP02", "POP01", "PCP01", "MCHGC080", "MCHGC060"]
+    assert right_after_a_reload(tmp_path, scenario, stick).setters == wire
 
 
 # ── the file and the reload ────────────────────────────────────────────────

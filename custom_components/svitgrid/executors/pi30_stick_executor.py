@@ -302,11 +302,11 @@ class Pi30StickExecutor(BaseExecutor):
         )
         return result
 
-    async def _take_turn(self) -> bool:
+    async def _take_turn(self, limit_s: float = WAITS_S) -> bool:
         """The lock, for a command that writes. False when it did not get it."""
         self._writes_waiting += 1
         try:
-            async with asyncio.timeout(WAITS_S):
+            async with asyncio.timeout(limit_s):
                 await self._lock.acquire()
         except TimeoutError:
             return False
