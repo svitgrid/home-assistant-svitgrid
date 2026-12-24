@@ -17,13 +17,12 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.svitgrid import pi30_leaving, stick_issues
 from custom_components.svitgrid.const import DOMAIN
-from custom_components.svitgrid.executors.pi30_rule_executor import run_deadline_loop
 from custom_components.svitgrid.eybond_at import setup as eybond_setup
 from custom_components.svitgrid.eybond_at.hub import EybondAtHub
 from custom_components.svitgrid.eybond_at.pi30_rules import Hold, Row
 from custom_components.svitgrid.pi30_holds import pi30_hold_store
 
-from .eybond_bench import run_bench
+from .eybond_bench import AnenjiStick, run_bench
 from .eybond_pi30_stick import PN, AnernStick
 from .test_anern_rules import (
     CURRENT,
@@ -59,6 +58,7 @@ def entry_of(*inverters, entry_id="e1", disabled_by=None):
         data={"inverters": list(inverters)},
         disabled_by=disabled_by,
         state=ConfigEntryState.LOADED,
+        setup_lock=asyncio.Lock(),
     )
 
 
@@ -111,7 +111,6 @@ class Home:
         self.boxes: dict = {}
         self.data: dict = {}
         self.state: dict | None = None
-        self.closed = False
         self.forget_all()
 
     def forget_all(self):
@@ -125,6 +124,8 @@ class Home:
     def async_create_background_task(self, coro, name=None):
         return asyncio.ensure_future(coro)
 
+    async_create_task = async_create_background_task
+
     def make_hub(self, config, **_kw):
         self.bench.hub = OnePort(
             config,
@@ -135,13 +136,13 @@ class Home:
         return self.bench.hub
 
     async def setup(self, entry, *, closed=False):
-        self.entries, self.closed = [entry], closed
+        self.entries = [*(e for e in self.entries if e.entry_id != entry.entry_id), entry]
         on_board = {i for box in self.boxes.values() for i in box.inverter_ids}
         read = [] if closed else [i for i in entry.data["inverters"] if i["harvest_config"]]
         read = [i for i in read if i["inverter_id"] not in on_board]
         self.state = {}
         async with pi30_leaving.stick_port(self):
-            held_only = await pi30_leaving.holds_to_keep(self, entry, read, on_board)
+            held_only = await pi30_leaving.holds_to_keep(self, entry, read, on_board, closed=closed)
             if not (read or held_only):
                 return []
             hub, _ = await eybond_setup.start_eybond_hub(
@@ -156,27 +157,28 @@ class Home:
             ]
             for group in (read, held_only)
         )
-        everyone = served + kept
-
-        async def let_go():
-            others = [i for i in read if "collector_pn" not in i["harvest_config"]]
-            reads = bool(others if self.closed else read)
-            return await pi30_leaving.let_go(self, hub, kept, everyone, reads, self.closed)
-
-        loop = asyncio.ensure_future(run_deadline_loop(self, everyone, let_go))
-        self.state = {"pi30_executors": everyone, "pi30_deadline_task": loop, "hub": hub}
+        everyone = list(served)
+        self.sticks = pi30_leaving.StickHub(self, entry, hub, reads=bool(read))
+        self.sticks.watch(everyone, kept)
+        self.state |= {
+            "pi30_executors": everyone,
+            "pi30_deadline_task": self.sticks.task,
+            "hub": hub,
+            "eybond_hub": hub if self.sticks.serves else None,
+        }
+        self.data[DOMAIN][entry.entry_id] = self.state
+        if closed:
+            await self.sticks.station_deleted()
         return served
 
     async def unload(self, entry):
         await pi30_leaving.before_unload(self, entry, self.state)
-        if hub := self.state.get("hub"):
-            self.state["pi30_deadline_task"].cancel()
-            await hub.stop()
+        if self.state.get("hub"):
+            await self.sticks.stop()
 
     async def restart(self, entry, **kw):
-        if hub := self.state.get("hub"):
-            self.state["pi30_deadline_task"].cancel()
-            await hub.stop()
+        if self.state.get("hub"):
+            await self.sticks.stop()
         self.forget_all()
         return await self.setup(entry, **kw)
 
@@ -339,24 +341,6 @@ def test_a_removed_inverter_gets_its_value_when_the_stick_is_back(tmp_path, rest
     assert at_home(tmp_path, scenario).told == []
 
 
-def test_a_closed_station_still_gives_back_at_the_deadline(tmp_path):
-    async def scenario(home):
-        assert await home.restart(entry_of(anern()), closed=True) == []
-        home.stick.dial()  # by itself: nobody calls it before the deadline
-        await home.here()
-        await asyncio.sleep(120)
-        assert home.stick.setters == ["MCHGC080"], "the event runs to its end"
-        home.clock.now_ms += HOUR
-        await asyncio.sleep(120)
-        assert home.stick.setters == ["MCHGC080", "MCHGC060"]
-        assert home.state["pi30_deadline_task"].done()
-        assert home.bench.hub.listen_port is None or home.bench.hub._server is None
-        assert await home.restart(entry_of(anern()), closed=True) == []
-        assert home.state == {}, "nothing is owed, so nothing runs"
-
-    at_home(tmp_path, scenario)
-
-
 def test_an_inverter_that_is_added_again_takes_its_hold_over(tmp_path):
     async def scenario(home):
         await home.power_cut()
@@ -478,33 +462,142 @@ def test_a_start_after_the_limit_calls_nobody(tmp_path):
     assert len(at_home(tmp_path, scenario).told) == 1
 
 
+# ── the station is deleted in the app ──────────────────────────────────────
+
+
+@pytest.mark.parametrize("restarts", [False, True])
+def test_a_deleted_station_gives_back_at_once_and_stops(tmp_path, restarts):
+    """The phone reads the stick from now on: it cannot wait for the event."""
+
+    async def scenario(home):
+        entry, began = entry_of(anern()), home.bench.now
+        if restarts:
+            await home.restart(entry, closed=True)
+        else:
+            await home.sticks.station_deleted()
+        assert home.state["eybond_hub"] is None, "no form or loop may use it"
+        await home.bench.until(lambda: OnePort.taken_by is None, limit_s=90)
+        assert restarts or home.bench.now - began < 15
+        assert home.stick.setters == ["MCHGC080", "MCHGC060"] and await home.held() == {}
+        assert home.sticks.task.done()
+        stopped = home.bench.now
+        await asyncio.sleep(2 * HOUR / 1000)
+        assert home.calls(stopped + 0.1) == []
+        assert await home.restart(entry, closed=True) == []
+        assert home.state == {}, "nothing is owed, so nothing runs"
+
+    assert at_home(tmp_path, scenario).told == []
+
+
+@pytest.mark.parametrize("neighbour", [False, True])
+def test_a_deleted_station_that_owes_nothing_stops_at_once(tmp_path, neighbour):
+    async def scenario(home):
+        entry = entry_of(anern(), *([NEIGHBOUR] if neighbour else []))
+        (executor,) = home.state["pi30_executors"]
+        await executor.dispatch_rule("c", *in_i(current_back("cmd-0")))
+        assert await home.held() == {}
+        await home.restart(entry)
+        await home.here()
+        began = home.bench.now
+        await home.sticks.station_deleted()
+        assert OnePort.taken_by is None and home.bench.now - began < 1
+        assert home.stick.connection is None
+        stopped = home.bench.now
+        await asyncio.sleep(600)
+        assert home.calls(stopped + 0.1) == []
+
+    at_home(tmp_path, scenario)
+
+
 @pytest.mark.parametrize("restarts", [False, True])
 @pytest.mark.parametrize("returns", [False, True])
-def test_a_closed_station_calls_from_the_deadline_on(tmp_path, restarts, returns):
+def test_a_deleted_station_calls_a_stick_that_is_away_for_ten_minutes(tmp_path, restarts, returns):
     async def scenario(home):
         await home.power_cut()
-        if restarts:
-            await home.restart(entry_of(anern()), closed=True)
-        else:
-            home.closed = True  # the cloud closes it while it runs
-        await asyncio.sleep(70)
         began = home.bench.now
-        await asyncio.sleep(HOUR / 1000 - began - 5)
-        assert home.calls(began) == [], "the event still runs"
-        deadline = HOUR / 1000
-        await asyncio.sleep(300)
-        assert home.calls(deadline)
+        await home.sticks.station_deleted()
+        if restarts:
+            await asyncio.sleep(120)
+            await home.restart(entry_of(anern()), closed=True)
+        await asyncio.sleep(180)
         if returns:
             home.stick.powerless = False  # it hears the next call
             await home.here()
             await asyncio.sleep(130)
             assert home.stick.setters == ["MCHGC080", "MCHGC060"]
-        await asyncio.sleep(2 * LIMIT_S)
-        assert max(home.calls()) <= deadline + LIMIT_S + 1
-        assert await home.held() == {} and home.state["pi30_deadline_task"].done()
+            assert OnePort.taken_by is None
+        await asyncio.sleep(HOUR / 1000 + 2 * LIMIT_S)
+        assert max(home.calls()) <= began + LIMIT_S + 65
+        assert await home.held() == {} and OnePort.taken_by is None
 
     told = at_home(tmp_path, scenario).told
     assert told == ([] if returns else [("i", "maxChargeCurrent", "60 A", "80 A")])
+
+
+def test_a_deleted_station_lets_the_other_sticks_go_before_it_gives_back(tmp_path):
+    other = AnenjiStick(address="10.0.0.7", serial=NEIGHBOUR["harvest_config"]["inverter_serial"])
+
+    async def scenario(home):
+        home.bench.sticks.append(other)
+        other.bench = home.bench
+        await home.restart(entry_of(anern(), NEIGHBOUR))
+        await home.here()
+        await home.bench.until(lambda: home.bench.hub.session_for(other.serial) is not None)
+        await home.power_cut()
+        await home.sticks.station_deleted()
+        assert other.connection is None
+        assert home.bench.hub._config.expected_serials == ()
+        home.stick.return_from_power_loss()
+        await home.here()
+        await asyncio.sleep(130)
+        assert home.stick.setters == ["MCHGC080", "MCHGC060"]
+
+    at_home(tmp_path, scenario)
+
+
+def test_a_rule_at_work_when_the_station_is_deleted_is_undone(tmp_path):
+    async def scenario(home):
+        (executor,) = home.state["pi30_executors"]
+        await executor.dispatch_rule("c", *in_i(current_back("cmd-0")))
+        home.stick.asked.clear()
+        rule = asyncio.ensure_future(executor.dispatch_rule("cmd-9", *in_i(current(90))))
+        await asyncio.sleep(0.1)
+        assert await home.held() == {} and not rule.done()
+        await home.sticks.station_deleted()
+        assert (await rule)[0]
+        await asyncio.sleep(130)
+        assert home.stick.setters[-2:] == ["MCHGC090", "MCHGC060"]
+        assert await home.held() == {} and OnePort.taken_by is None
+
+    at_home(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("restarts", [False, True])
+@pytest.mark.parametrize("same_stick", [True, False])
+def test_a_new_pairing_takes_over_from_a_deleted_station(tmp_path, same_stick, restarts):
+    async def scenario(home):
+        await home.power_cut()
+        old = home.sticks
+        await old.station_deleted()
+        assert OnePort.taken_by is not None, "it still waits for the stick"
+        new = entry_of(anern("i-2") if same_stick else NEIGHBOUR, entry_id="e2")
+        await home.setup(new)
+        assert OnePort.taken_by is home.bench.hub and old.task.done()
+        assert set(await home.held()) == {"i-2" if same_stick else "i"}
+        if restarts:
+            # Home Assistant starts the old entry too.
+            mine = home.sticks, home.state
+            await home.setup(entry_of(anern()), closed=True)
+            assert home.state == {} and home.reloads == []
+            home.sticks, home.state = mine
+        home.stick.return_from_power_loss()
+        await home.here()
+        home.clock.now_ms += HOUR
+        await asyncio.sleep(130)
+        assert home.stick.setters == ["MCHGC080", "MCHGC060"]
+        assert await home.held() == {} and home.notices == set()
+
+    at_home(tmp_path, scenario)
 
 
 def test_a_pairing_still_looks_for_the_stick_that_was_let_go(tmp_path):
@@ -521,18 +614,6 @@ def test_a_pairing_still_looks_for_the_stick_that_was_let_go(tmp_path):
             assert home.calls(found) == [], "a call would make it redial"
 
     at_home(tmp_path, scenario)
-
-
-@pytest.mark.parametrize("neighbour", [False, True])
-@pytest.mark.parametrize("state", ["active", "paused", "deprovisioned"])
-async def test_only_a_closed_station_gives_up_its_anerns(neighbour, state):
-    from custom_components.svitgrid import _let_sticks_go
-
-    read = [anern(), *([NEIGHBOUR] if neighbour else [])]
-    with patch.object(pi30_leaving, "let_go", AsyncMock(return_value=False)) as let_go:
-        await _let_sticks_go(None, None, [], [], read, SimpleNamespace(state=state))
-    closed = state == "deprovisioned"
-    assert let_go.await_args.args[-2:] == (neighbour or not closed, closed)
 
 
 def test_no_stick_is_called_while_the_clock_is_not_set(tmp_path):

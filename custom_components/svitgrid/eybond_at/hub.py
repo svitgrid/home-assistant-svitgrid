@@ -481,6 +481,18 @@ class EybondAtHub:
         if session is not None:
             await session.close("its inverter is no longer set up here")
 
+    async def keep_only(self, pns: set[str]) -> None:
+        """Let everybody go but the sticks `pns`."""
+        config = self._config
+        config.expected_serials = ()
+        config.expected_pns = tuple(p for p in config.expected_pns if p in pns)
+        config.expected_collectors = len(config.expected_pns)
+        self._all_forgotten = not config.expected_pns
+        for session in list(self._sessions.values()):
+            # One that is still being identified may be one of them.
+            if session.route_id is not None and session.route_id not in pns:
+                await session.close("its station was deleted")
+
     def _signal_change(self) -> None:
         self._changed.set()
 

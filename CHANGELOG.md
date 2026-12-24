@@ -14,8 +14,8 @@
   in the app or on the inverter while a rule runs stays. When the values cannot
   be saved, for example on a full disk, the rule does not run.
 - **Your values come back before an Anern leaves Home Assistant.** When you
-  remove the inverter or the integration, disable it, or read the inverter in
-  another way, Home Assistant first gives back what a running rule changed. That
+  remove the inverter or the integration, disable it, delete the station in the
+  app, or read the inverter in another way, Home Assistant first gives back what a running rule changed. That
   takes a minute at most. If the stick is away, Home Assistant calls it for 10
   minutes in all, and then leaves it to your phone. If the values are still not
   back, a repair notice names each program and your value. The notice goes away by

@@ -14,6 +14,7 @@ counts as success.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable
@@ -157,6 +158,10 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         # Another inverter answers, so nobody gives the values of this hold back.
         self._on_lost = on_lost
         self.tries: dict[str, Tries] = {}
+        # The station was deleted: every hold is due, one that a rule is about
+        # to begin too.
+        self.leaving = False
+        self.rules_at_work = 0
         # By family: the hold and the error that was told last, and when.
         self._told_errors: dict[str, tuple[tuple, float]] = {}
 
@@ -171,10 +176,14 @@ class Pi30RuleExecutor(Pi30StickExecutor):
     async def run_rule(self, cmd_id: str, command: str, payload: dict[str, Any]) -> dict[str, Any]:
         """The result, in the parts that the contract names."""
         family = family_of_command(command)
-        if command == family.set_command:
-            parts = await self._in_turn(lambda: self._set(family, cmd_id, payload))
-        else:
-            parts = await self._in_turn(lambda: self._restore(family, payload))
+        self.rules_at_work += 1
+        try:
+            if command == family.set_command:
+                parts = await self._in_turn(lambda: self._set(family, cmd_id, payload))
+            else:
+                parts = await self._in_turn(lambda: self._restore(family, payload))
+        finally:
+            self.rules_at_work -= 1
         self._log(command, parts)
         return parts
 
@@ -543,7 +552,7 @@ class Pi30RuleExecutor(Pi30StickExecutor):
 
     def _is_due(self, hold: Hold) -> bool:
         now_ms = self._now_ms()
-        return hold.reached or now_ms is None or now_ms >= hold.revert_at_ms
+        return self.leaving or hold.reached or now_ms is None or now_ms >= hold.revert_at_ms
 
     async def _deadline(self, family: Family, *, at_once: bool = False) -> dict[str, Any] | None:
         hold, ended = await self._state(family)
@@ -641,6 +650,7 @@ async def run_deadline_loop(
     hass,
     executors: list[Pi30RuleExecutor],
     is_over: Callable[[], Awaitable[bool]] | None = None,
+    wake: asyncio.Event | None = None,
 ) -> None:
     """Gives back what a rule left on an Anern, with or without the cloud. A
     stick that is not here yet at the start is tried a minute later."""
@@ -651,4 +661,10 @@ async def run_deadline_loop(
                 return
         except Exception:  # noqa: BLE001 - the deadlines go on
             _LOGGER.exception("Whether the stick of an Anern may go could not be told")
-        await asyncio.sleep(CHECK_S)
+        if wake is None:
+            await asyncio.sleep(CHECK_S)
+            continue
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(CHECK_S):
+                await wake.wait()
+        wake.clear()

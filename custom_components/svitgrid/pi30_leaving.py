@@ -7,11 +7,11 @@ with the owner's value still on record (svitgrid D-3743):
   `after_removal`). That is over in `GIVE_BACK_S`, whatever the stick does.
 * What could not be given back is still due when the station runs again. Its
   stick is let in for that alone: no reading, no command (`holds_to_keep`).
-  This also covers a station that the cloud has closed.
+  This also covers a station that was deleted in the app (`StickHub`).
 * A stick obeys the last call it hears, and the owner may have moved it to a
   phone. So it is called for `CALL_MS` in all, restarts included: from when its
-  inverter left, or from the deadline on a closed station. The owner is told when
-  the calls end. The stick may come by itself until `CALL_MS` after both, and then
+  inverter left or its station was deleted. The owner is told when the calls
+  end. The stick may come by itself until `CALL_MS` after both, and then
   the hold ends.
 * An inverter that a board or another source reads now gets no write from here.
   An integration that is gone can send none. Then too the owner is told, in the
@@ -31,11 +31,13 @@ from homeassistant.core import HomeAssistant
 
 from . import stick_issues
 from .const import DOMAIN
-from .executors.pi30_rule_executor import Pi30RuleExecutor, wall_clock_ms
+from .executors.pi30_rule_executor import Pi30RuleExecutor, run_deadline_loop, wall_clock_ms
 from .eybond_at.pi30_rules import Family, Hold
 from .eybond_at.pi30_settings import on_screen
 from .eybond_at.setup import is_eybond_harvest, start_eybond_hub, with_shared_listener
+from .lifecycle import DEPROVISIONED
 from .pi30_holds import HoldsUnavailable, pi30_hold_store
+from .stick_port import async_pass_on
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,8 +46,8 @@ GIVE_BACK_S = 60.0
 CALL_MS = 600_000
 
 
-# In `hass.data`: how to end the hub of a deleted entry that waits for its sticks,
-# and the lock of `stick_port`.
+# In `hass.data`: how to end the hub of a deleted entry or station that waits for
+# its sticks, and the lock of `stick_port`.
 _REMOVAL = "svitgrid_pi30_removal"
 _PORT = "svitgrid_stick_port"
 # A hub closes its connections in much less.
@@ -120,15 +122,15 @@ def note_places(hass: HomeAssistant, entry: ConfigEntry, inverters: Iterable[dic
             pi30_hold_store(hass).set_place(inv["inverter_id"], place)
 
 
-def _note_left(hass: HomeAssistant, inverter_id: str, *, at_once: bool, called_ms: int = 0) -> None:
+def _note_left(hass: HomeAssistant, inverter_id: str, *, called_ms: int = 0) -> None:
     """When the inverter left, once. Not while the clock is not set."""
     store, now_ms = pi30_hold_store(hass), wall_clock_ms()
-    place = (store.place(inverter_id) or {}) | {"atOnce": at_once}
     if now_ms is not None:
+        place = dict(store.place(inverter_id) or {})
         # A clock that went back would give it more time.
         place["leftAtMs"] = min(place.get("leftAtMs", now_ms), now_ms)
         place["calledMs"] = place.get("calledMs", 0) + called_ms
-    store.set_place(inverter_id, place)
+        store.set_place(inverter_id, place)
 
 
 def _time_left(place: dict, holds: dict[str, Hold]) -> tuple[float, bool, bool]:
@@ -138,9 +140,8 @@ def _time_left(place: dict, holds: dict[str, Hold]) -> tuple[float, bool, bool]:
     if now_ms is None or left_at is None:
         return 0.0, False, False
     latest = max(left_at, *(hold.revert_at_ms for hold in holds.values()))
-    called_from = left_at if place["atOnce"] else latest
-    until = called_from + CALL_MS - place["calledMs"]
-    call_ms = until - now_ms if now_ms >= called_from else 0
+    until = left_at + CALL_MS - place["calledMs"]
+    call_ms = until - now_ms if now_ms >= left_at else 0
     return max(0.0, call_ms / 1000), now_ms >= until, now_ms >= latest + CALL_MS
 
 
@@ -166,20 +167,26 @@ async def _any_hold(hass: HomeAssistant) -> bool:
 
 async def _end_removal(hass: HomeAssistant) -> None:
     """What that hub did not give back is on record."""
-    if running := hass.data.get(_REMOVAL):
-        stop, stopped = running
-        stop.set()
-        try:
-            async with asyncio.timeout(END_REMOVAL_S):
-                await stopped.wait()
-        except TimeoutError:
-            _LOGGER.warning(
-                "The hub of a removed Anern did not stop in %d seconds. The port of the "
-                "Wi-Fi sticks may still be in use",
-                END_REMOVAL_S,
-            )
-            if hass.data.get(_REMOVAL) is running:
-                del hass.data[_REMOVAL]
+    make_way = hass.data.get(_REMOVAL)
+    if make_way is None:
+        return
+    try:
+        async with asyncio.timeout(END_REMOVAL_S):
+            await make_way()
+    except TimeoutError:
+        _LOGGER.warning(
+            "The hub of a removed Anern did not stop in %d seconds. The port of the "
+            "Wi-Fi sticks may still be in use",
+            END_REMOVAL_S,
+        )
+    except Exception:  # noqa: BLE001 - never block setup
+        _LOGGER.exception("The hub of a removed Anern did not stop well")
+    _no_way_needed(hass, make_way)
+
+
+def _no_way_needed(hass: HomeAssistant, make_way: Callable) -> None:
+    if hass.data.get(_REMOVAL) == make_way:
+        del hass.data[_REMOVAL]
 
 
 async def before_unload(hass: HomeAssistant, entry: ConfigEntry, state: dict) -> None:
@@ -207,7 +214,7 @@ async def before_unload(hass: HomeAssistant, entry: ConfigEntry, state: dict) ->
                 task.cancel()
         await _give_back(leaving)
         for executor in leaving:
-            _note_left(hass, executor.inverter_id, at_once=True)
+            _note_left(hass, executor.inverter_id)
         await pi30_hold_store(hass).flush()
         if entry.disabled_by:
             await _tell_what_is_left(hass, [e.inverter_id for e in leaving], "it is disabled")
@@ -252,28 +259,29 @@ async def after_removal(hass: HomeAssistant, entry: ConfigEntry) -> None:
         if not ours:
             return
         for inverter_id in ours:
-            _note_left(hass, inverter_id, at_once=True)
+            _note_left(hass, inverter_id)
         await store.flush()
         held_only = [
             {"inverter_id": i, "harvest_config": c, "call_s": GIVE_BACK_S} for i, c in ours.items()
         ]
         hub = None
-        stop, stopped = removal = (asyncio.Event(), asyncio.Event())
+        stop, stopped = asyncio.Event(), asyncio.Event()
+
+        async def make_way() -> None:
+            stop.set()
+            await stopped.wait()
+
         began = asyncio.get_running_loop().time()
         async with stick_port(hass):
-            others = [
-                e
-                for e in hass.config_entries.async_entries(DOMAIN)
-                if e.entry_id != entry.entry_id and e.state in _HAS_THE_PORT
-            ]
-            if others:  # its setup takes them. The reload waits for a setup that runs.
-                hass.config_entries.async_schedule_reload(others[0].entry_id)
+            if other := _with_the_port(hass, entry):
+                # Its setup takes them. The reload waits for a setup that runs.
+                hass.config_entries.async_schedule_reload(other.entry_id)
                 return
             try:
                 hub, _tasks = await start_eybond_hub(
                     hass=hass, inverters=[], store=None, cadence=None, held_only=held_only
                 )
-                hass.data[_REMOVAL] = removal
+                hass.data[_REMOVAL] = make_way
             except Exception:  # noqa: BLE001 - the owner is told below
                 _LOGGER.exception("The stick of a removed Anern could not be called")
         try:
@@ -288,12 +296,11 @@ async def after_removal(hass: HomeAssistant, entry: ConfigEntry) -> None:
                     await hub.stop()
                 called_ms = int((asyncio.get_running_loop().time() - began) * 1000)
                 for inverter_id in ours:
-                    _note_left(hass, inverter_id, at_once=True, called_ms=called_ms)
+                    _note_left(hass, inverter_id, called_ms=called_ms)
                 # Before another setup looks at the holds: it may take them.
                 await _tell_what_is_left(hass, ours, "Svitgrid was removed")
             finally:
-                if hass.data.get(_REMOVAL) is removal:
-                    del hass.data[_REMOVAL]
+                _no_way_needed(hass, make_way)
                 stopped.set()
         await store.flush()
     except HoldsUnavailable:
@@ -352,12 +359,18 @@ def _tell(
 
 
 async def holds_to_keep(
-    hass: HomeAssistant, entry: ConfigEntry, read: list[dict], on_board: set[str]
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    read: list[dict],
+    on_board: set[str],
+    *,
+    closed: bool = False,
 ) -> list[dict]:
     """The inverters that this setup does not read and still owes a value. As
-    `inverters` of `start_eybond_hub`. Never raises."""
+    `inverters` of `start_eybond_hub`. `closed`: the station was deleted in the
+    app. Never raises."""
     try:
-        return await _holds_to_keep(hass, entry, read, on_board)
+        return await _holds_to_keep(hass, entry, read, on_board, closed)
     except HoldsUnavailable:
         _LOGGER.error("Whether an event still holds a setting of an Anern cannot be read")
     except Exception:  # noqa: BLE001 - never block setup
@@ -365,7 +378,7 @@ async def holds_to_keep(
     return []
 
 
-async def _holds_to_keep(hass, entry, read, on_board) -> list[dict]:
+async def _holds_to_keep(hass, entry, read, on_board, closed) -> list[dict]:
     store = pi30_hold_store(hass)
     configured = _by_id(entry)
     here = {inv["inverter_id"] for inv in read if _pn(inv["harvest_config"])}
@@ -373,6 +386,7 @@ async def _holds_to_keep(hass, entry, read, on_board) -> list[dict]:
     living = {e.entry_id for e in hass.config_entries.async_entries(DOMAIN)} - {entry.entry_id}
     listeners = [inv["harvest_config"] for inv in read]
     keep: list[dict] = []
+    reload_for: set[str] = set()
     for inverter_id, holds in (await store.open_holds()).items():
         if inverter_id in here:
             continue
@@ -385,7 +399,12 @@ async def _holds_to_keep(hass, entry, read, on_board) -> list[dict]:
             _tell_once(hass, inverter_id, holds, "something else reads this inverter now")
             await store.drop(inverter_id)
             continue
-        if inverter is None and place.get("entryId") in living:
+        if place.get("entryId") in living and not place.get("closed"):
+            continue
+        if closed and (other := _with_the_port(hass, entry)):
+            # The owner paired again, and that setup has the port.
+            store.set_place(inverter_id, place | {"closed": True})
+            reload_for.add(other.entry_id)
             continue
         config = inverter["harvest_config"] if inverter else place.get("harvestConfig")
         if not _pn(config):
@@ -408,16 +427,16 @@ async def _holds_to_keep(hass, entry, read, on_board) -> list[dict]:
             _tell_once(hass, inverter_id, holds, "another Wi-Fi stick here has no number")
             continue
         note = {"entryId": entry.entry_id, "name": name, "harvestConfig": dict(config)}
+        note["closed"] = closed
         store.set_place(inverter_id, place | note)
-        _note_left(hass, inverter_id, at_once=inverter is None)
+        _note_left(hass, inverter_id)
         call_s, calls_ended, over = _time_left(store.place(inverter_id), holds)
         if calls_ended or over:
             _tell_once(hass, inverter_id, holds, _TOO_LATE)
         if over:
             await store.drop(inverter_id)
             continue
-        if inverter is None:
-            await _make_due(store, inverter_id, holds)
+        await _make_due(store, inverter_id, holds)
         config = with_shared_listener(config, listeners)
         listeners.append(config)
         by_pn[_pn(config)] = {"inverter_id": inverter_id, "harvest_config": config}
@@ -429,7 +448,20 @@ async def _holds_to_keep(hass, entry, read, on_board) -> list[dict]:
         )
         keep.append({"inverter_id": inverter_id, "harvest_config": config, "call_s": call_s})
     await store.flush()
+    for entry_id in reload_for:
+        hass.config_entries.async_schedule_reload(entry_id)
     return keep
+
+
+def _with_the_port(hass, entry: ConfigEntry) -> ConfigEntry | None:
+    """Another entry that is set up, and whose station was not deleted."""
+    for other in hass.config_entries.async_entries(DOMAIN):
+        state = hass.data.get(DOMAIN, {}).get(other.entry_id)
+        lifecycle = state.get("lifecycle") if isinstance(state, dict) else None
+        deleted = lifecycle is not None and lifecycle.state == DEPROVISIONED
+        if other.entry_id != entry.entry_id and other.state in _HAS_THE_PORT and not deleted:
+            return other
+    return None
 
 
 async def _make_due(store, inverter_id: str, holds: dict[str, Hold]) -> None:
@@ -459,10 +491,12 @@ async def let_go(
         return False
     for executor in list(kept):
         inverter_id = executor.inverter_id
+        if executor.rules_at_work:
+            continue  # it may begin a hold
         if holds := held.get(inverter_id):
             place = store.place(inverter_id) or {}
             if "leftAtMs" not in place:
-                _note_left(hass, inverter_id, at_once=place.get("atOnce", False))
+                _note_left(hass, inverter_id)
                 place = store.place(inverter_id) or {}
             call_s, calls_ended, over = _time_left(place, holds)
             if calls_ended or over:
@@ -479,3 +513,105 @@ async def let_go(
         return False
     await hub.stop()
     return True
+
+
+class StickHub:
+    """The hub of one entry, from its start until nobody needs it."""
+
+    def __init__(self, hass, entry: ConfigEntry, hub, *, reads: bool) -> None:
+        self._hass, self._entry, self._hub, self._reads = hass, entry, hub, reads
+        self._executors: list[Pi30RuleExecutor] = []
+        self._kept: list[Pi30RuleExecutor] = []
+        self._deleted = self._stopped = False
+        self._wake = asyncio.Event()
+        self.task: asyncio.Task | None = None
+
+    @property
+    def serves(self) -> bool:
+        """Whether a form or a loop may use the hub."""
+        return not (self._deleted or self._stopped)
+
+    def watch(self, executors: list[Pi30RuleExecutor], kept: list[Pi30RuleExecutor]) -> None:
+        """Check the deadlines of `executors`, those of the `kept` included,
+        which owe a value and are not read. On an island too: a hold may be
+        older than the island."""
+        executors += kept
+        self._executors, self._kept = executors, kept
+        if executors:
+            loop = run_deadline_loop(self._hass, executors, self._checked, self._wake)
+            self.task = self._hass.async_create_background_task(
+                loop, name="svitgrid_pi30_deadlines"
+            )
+
+    async def _checked(self) -> bool:
+        reads = self._reads and not self._deleted
+        over = await let_go(
+            self._hass, self._hub, self._kept, self._executors, reads, self._deleted
+        )
+        if over:
+            self._gone()
+        return over
+
+    async def station_deleted(self) -> None:
+        """The owner deleted the station in the app, and the phone may read its
+        Wi-Fi sticks now. A stick obeys the last call it hears, so the hub stops
+        at once. Only a stick that still has the value of an event stays, until
+        the owner's value is back, within the limits of an inverter that left."""
+        if not self.serves:
+            return
+        self._deleted = True
+        self._hide()
+        for executor in self._executors:
+            executor.leaving = True
+        await self._leave()
+        # A station that was paired in the meantime found the port in use. Its
+        # setup ends this hub, if a value is still owed.
+        self._hass.async_create_task(
+            async_pass_on(self._hass, self._entry), "svitgrid_pass_port_on"
+        )
+
+    async def _leave(self) -> None:
+        if not (owing := await self._owing()):
+            await self.stop()
+            _LOGGER.info("The station was deleted, so its Wi-Fi sticks are not called any more")
+            return
+        self._hass.data[_REMOVAL] = self._make_way
+        await self._hub.keep_only({e.pn for e in owing})
+        store = pi30_hold_store(self._hass)
+        for executor in owing:
+            place = store.place(executor.inverter_id) or {}
+            store.set_place(executor.inverter_id, place | {"closed": True})
+        self._wake.set()
+
+    async def _owing(self) -> list[Pi30RuleExecutor]:
+        try:
+            held = await pi30_hold_store(self._hass).open_holds()
+        except HoldsUnavailable:
+            return list(self._executors)
+        return [e for e in self._executors if e.inverter_id in held or e.rules_at_work]
+
+    async def _make_way(self) -> None:
+        """Another hub needs the port. What is owed is on record, and a setup
+        that has the stick takes it over."""
+        await self.stop()
+        await pi30_hold_store(self._hass).flush()
+        left = [e.inverter_id for e in self._executors]
+        await _tell_what_is_left(self._hass, left, "its station was deleted")
+
+    async def stop(self) -> None:
+        if self.task is not None and self.task is not asyncio.current_task():
+            self.task.cancel()
+        try:
+            await self._hub.stop()
+        finally:
+            self._gone()
+
+    def _gone(self) -> None:
+        self._stopped = True
+        self._hide()
+        _no_way_needed(self._hass, self._make_way)
+
+    def _hide(self) -> None:
+        state = self._hass.data.get(DOMAIN, {}).get(self._entry.entry_id)
+        if isinstance(state, dict) and state.get("eybond_hub") is self._hub:
+            state["eybond_hub"] = None

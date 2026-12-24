@@ -57,7 +57,7 @@ from .edge_entities import EdgeEntitiesCoordinator
 from .entry_reload import consume_listener_reload_skip
 from .executors import create_executor
 from .executors.edge_box import EdgeBoxExecutor
-from .executors.pi30_rule_executor import Pi30RuleExecutor, run_deadline_loop
+from .executors.pi30_rule_executor import Pi30RuleExecutor
 from .executors.smg_settings_executor import EybondSmgSettingsExecutor
 from .executors.yaml_dispatcher import YamlDispatcher
 from .eybond_at.setup import is_eybond_harvest, start_eybond_hub
@@ -1016,21 +1016,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     operations_journal = None
     sender_task = None
     cancel_rollup = None
-    eybond_hub = None
-
-    async def _let_sticks_go() -> None:
-        """The cloud deleted this station, and the phone may read its Wi-Fi
-        sticks now. A stick obeys the last call it hears, so no more calls."""
-        nonlocal eybond_hub
-        hub, eybond_hub = eybond_hub, None
-        if hub is None:
-            return
-        if state := hass.data.get(DOMAIN, {}).get(entry.entry_id):
-            state["eybond_hub"] = None  # a pairing form starts its own
-        await hub.stop()
-        _LOGGER.info("The station was deleted, so its Wi-Fi sticks are not called any more")
-        hass.async_create_task(stick_port.async_pass_on(hass, entry), "svitgrid_pass_port_on")
-
+    sticks: pi30_leaving.StickHub | None = None
     lifecycle = None
     # Task 3: shared MqttControlState, constructed in the `if inverters:` block
     # below and passed to BOTH the sender (_start_local_store -> drain_once)
@@ -1104,7 +1090,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass.async_create_task(
                 _revoke_entry_island_keys(hass, entry), "svitgrid_revoke_island_keys"
             )
-            hass.async_create_task(_let_sticks_go(), "svitgrid_let_sticks_go")
+            if sticks is not None:
+                hass.async_create_task(sticks.station_deleted(), "svitgrid_let_sticks_go")
 
         lifecycle.on_deprovision = _on_deprovision
         cadence.interval_s = _initial_cadence_seconds(dict(entry.data), local_only=local_only)
@@ -1207,7 +1194,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     scheduler_task = None
     settings_sync_task = None
     charge_cap_task = None
-    pi30_deadline_task = None
     # The model of each inverter the integration harvests itself, which the
     # island scheduler holds a battery charge current cap's target to.
     harvest_models: dict[str, str | None] = {}
@@ -1633,10 +1619,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Also for a station that the cloud has closed: it reads nothing, and an event
     # of before may still hold a setting (svitgrid D-3743).
-    eybond_tasks = None
+    eybond_hub = eybond_tasks = None
     async with pi30_leaving.stick_port(hass):
         held_only = await pi30_leaving.holds_to_keep(
-            hass, entry, eybond_inverters, edge_inverter_ids
+            hass, entry, eybond_inverters, edge_inverter_ids, closed=not loops_active
         )
         if eybond_inverters or held_only:
             # One hub, N sessions, routed by the serial each collector reports.
@@ -1662,6 +1648,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 )
     pi30_executors: list[Pi30RuleExecutor] = []
     if eybond_tasks is not None:
+        sticks = pi30_leaving.StickHub(hass, entry, eybond_hub, reads=bool(eybond_inverters))
         try:
             readings_tasks.update(eybond_tasks)
             pi30_leaving.note_places(hass, entry, eybond_inverters)
@@ -1730,29 +1717,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 )
                 for inv in held_only
             ]
-            pi30_executors += kept
-            if pi30_executors:
-                # On an island too: a hold may be older than the island.
-                pi30_deadline_task = hass.async_create_background_task(
-                    run_deadline_loop(
-                        hass,
-                        pi30_executors,
-                        functools.partial(
-                            _let_sticks_go,
-                            hass,
-                            eybond_hub,
-                            kept,
-                            pi30_executors,
-                            eybond_inverters,
-                            lifecycle,
-                        ),
-                    ),
-                    name="svitgrid_pi30_deadlines",
-                )
+            sticks.watch(pi30_executors, kept)
         except Exception:  # never block setup -- fail-open
             _LOGGER.exception("The commands of an EyBond inverter could not be set up")
         if lifecycle is not None and lifecycle.state == DEPROVISIONED:
-            await _let_sticks_go()  # the cloud answered while the hub started
+            # From an earlier run, or the cloud answered while the hub started.
+            await sticks.station_deleted()
 
     edge_queue = None
     zigbee_devices = None
@@ -1797,7 +1767,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMAIN][entry.entry_id] = {
         "api_client": api_client,
         "readings_tasks": readings_tasks,
-        "eybond_hub": eybond_hub,
+        # None once it serves nobody: a pairing form then starts its own.
+        "eybond_hub": eybond_hub if sticks is not None and sticks.serves else None,
+        "sticks": sticks,
         "command_task": command_task,
         "mqtt_wake_task": mqtt_wake_task,
         "ocpp_host": ocpp_host,
@@ -1805,7 +1777,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "scheduler_task": scheduler_task,
         "settings_sync_task": settings_sync_task,
         "charge_cap_task": charge_cap_task,
-        "pi30_deadline_task": pi30_deadline_task,
+        "pi30_deadline_task": sticks.task if sticks is not None else None,
         "pi30_executors": pi30_executors,
         "island_report_task": island_report_task,
         "outage_schedule_task": outage_schedule_task,
@@ -1863,10 +1835,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             task.cancel()
     # Close the EyBond hub so the TCP port and UDP announcer are released.
     # Without this a reload leaves port 8899 bound and the next setup fails.
-    hub = state.get("eybond_hub")
-    if hub is not None:
+    sticks = state.get("sticks")
+    if sticks is not None:
         with contextlib.suppress(Exception):
-            await hub.stop()
+            await sticks.stop()
     for key in (
         "command_task",
         "mqtt_wake_task",
@@ -1874,7 +1846,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "scheduler_task",
         "settings_sync_task",
         "charge_cap_task",
-        "pi30_deadline_task",
         "island_report_task",
         "outage_schedule_task",
         "history_upload_task",
@@ -1902,13 +1873,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.get(DOMAIN, {}).pop("bms_report_store", None)
     hass.data.get(DOMAIN, {}).pop("operations_journal", None)
     return True
-
-
-async def _let_sticks_go(hass, hub, kept, executors, read: list[dict], lifecycle) -> bool:
-    closed = lifecycle is not None and lifecycle.state == DEPROVISIONED
-    # The other makes on the hub are served as before.
-    reads = any(not (closed and i["harvest_config"].get("collector_pn")) for i in read)
-    return await pi30_leaving.let_go(hass, hub, kept, executors, reads, closed)
 
 
 async def _journal_deadline(

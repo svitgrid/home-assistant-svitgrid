@@ -402,14 +402,18 @@ Modbus. It shares the hub with the SMG II inverters.
   error in the log.
 - **An Anern that leaves the setup** gets the owner's values back first
   (`pi30_leaving.py`), in 60 seconds at most. If its stick is away, the hub lets
-  that stick in later for this alone, with no reading and no command. This also
-  runs on a station that the cloud has closed.
+  that stick in later for this alone, with no reading and no command.
+- **A station that is deleted in the app** (the cloud answers 410) stops the hub
+  at once, because the phone reads the sticks from then on (`StickHub`). When an
+  event still holds a value of an Anern, the hub lets every other stick go, gives
+  the value back without waiting for the end of the event, and then stops. The
+  limits below apply to it too. A new pairing gets the port, and the holds.
 - **A stick obeys the last call it hears**, and the owner may have moved it to a
   phone. So the hub calls such a stick for 10 minutes in all, restarts included:
-  from when the inverter left, or from the deadline on a closed station. When the
+  from when the inverter left or its station was deleted. When the
   calls end, it logs an error and raises the repair notice, once for each hold. A
-  stick that connects by itself is still served until 10 minutes after the later
-  of the two, and the notice clears itself when the values are back. Then the hold
+  stick that connects by itself is still served until 10 minutes after that or
+  after the end of the event, whichever is later, and the notice clears itself when the values are back. Then the hold
   ends.
 - **One hub has the port.** After a deletion the hub waits up to 60 seconds for
   the stick. A new pairing or another setup stops it first, in 10 seconds at

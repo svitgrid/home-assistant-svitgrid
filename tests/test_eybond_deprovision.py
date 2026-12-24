@@ -27,9 +27,11 @@ from custom_components.svitgrid.api_client import (
 )
 from custom_components.svitgrid.const import DOMAIN
 from custom_components.svitgrid.eybond_at import setup as eybond_setup
+from custom_components.svitgrid.eybond_at.pi30_rules import Hold, Row
 from custom_components.svitgrid.eybond_at.session import CollectorSession
 from custom_components.svitgrid.keystore import SvitgridKeystore
 from custom_components.svitgrid.lifecycle import DEPROVISIONED
+from custom_components.svitgrid.pi30_holds import pi30_hold_store
 from custom_components.svitgrid.reading_store import ReadingStore
 from custom_components.svitgrid.signing import generate_keypair, serialize_private_key
 
@@ -65,7 +67,7 @@ class Station:
 
         client.poll_commands = poll
 
-    def entry(self, stick, *, device="ed-1", entry_id="e1", **data):
+    def entry(self, stick, *, device="ed-1", entry_id="e1", inverter_id="ha-xyz", **data):
         entry = _make_entry(None)
         config = {
             "protocol": "eybond_at",
@@ -76,7 +78,7 @@ class Station:
             "advertised_ip": "127.0.0.1",
         }
         inverter = {**entry.data["inverters"][0], "entity_map": {}}
-        inverter |= {"harvest_config": config | stick}
+        inverter |= {"inverter_id": inverter_id, "harvest_config": config | stick}
         data = {**entry.data, "edge_device_id": device, "inverters": [inverter]} | data
         made = type(entry)(domain=DOMAIN, version=2, data=data, entry_id=entry_id)
         made.add_to_hass(self.hass)
@@ -305,6 +307,22 @@ async def test_a_stick_that_redials_while_the_hub_stops_is_not_let_in(station):
     assert not await station.is_called()
 
 
+async def test_a_value_that_is_owed_keeps_the_hub_until_a_new_pairing(station):
+    entry = station.entry(ANERN)
+    hub = await station.start(entry)
+    hold = Hold("cmd-1", 2**42, {"maxChargeCurrent": Row(60, (80,))})
+    store = pi30_hold_store(station.hass)
+    await store.save("ha-xyz", "max_charge_current", hold, ())
+    station.poll.set()
+    await until(lambda: station.state(entry)["eybond_hub"] is None)
+    await asyncio.sleep(0.1)
+    assert await station.is_called(), "its stick is away"
+    new = station.entry(ANENJI, device="ed-2", entry_id="e2", inverter_id="new")
+    assert await station.start(new) is not None
+    assert hub.listen_port and hub._server is None
+    assert set(await store.open_holds()) == {"ha-xyz"}
+
+
 def a_free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -383,6 +401,24 @@ async def test_only_a_living_station_that_waits_for_the_port_is_reloaded(station
     await until(lambda: station.state(old)["eybond_hub"] is None)
     await asyncio.sleep(0.1)
     assert reloaded == []
+
+
+async def test_paired_again_while_a_value_is_owed(station):
+    """The new station takes the port, and with it the value that is owed."""
+    station.port = a_free_port()
+    reloaded = station.reload_for_real()
+    old = station.entry(ANERN)
+    await station.start(old)
+    store = pi30_hold_store(station.hass)
+    hold = Hold("cmd-1", 2**42, {"maxChargeCurrent": Row(60, (80,))})
+    await store.save("ha-xyz", "max_charge_current", hold, ())
+    new = station.pair_again(ANERN, inverter_id="new")
+    assert await station.start(new) is None
+    station.poll.set()
+    await until(lambda: station.hub(new) is not None)
+    assert reloaded == ["e2"]
+    assert set(await store.open_holds()) == {"new"}
+    assert await station.is_called()
 
 
 async def test_one_of_two_inverters_is_deleted(station):
