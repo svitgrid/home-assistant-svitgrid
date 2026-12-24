@@ -30,6 +30,12 @@
   board that Home Assistant has adopted, rules still do not change it.
 
 ### Fixed
+- **The app shows a changed setting of an Anern within seconds.** After a rule,
+  an event or a change of your own on a SmartESS Wi-Fi stick, the settings page
+  could show the old value for up to 5 minutes. Home Assistant now reports the
+  settings of that inverter once, a few seconds after the last change, and also
+  when it gives your own value back by itself. A station that sends nothing to
+  the cloud still sends nothing.
 - **A refresh in the app now reads an inverter on a SmartESS Wi-Fi stick.** This
   is for every brand on such a stick. Until now Home Assistant answered that the
   refresh had worked, and the next reading still came at its usual time. When

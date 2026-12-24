@@ -333,6 +333,9 @@ async def test_only_an_smg_inverter_gets_the_smg_settings(
         patch.object(EybondAtHub, "start", AsyncMock()),
         patch.object(EybondAtHub, "stop", AsyncMock()),
         patch(loop, new_callable=AsyncMock) as harvest,
+        patch(
+            "custom_components.svitgrid.run_settings_sync_loop", new_callable=AsyncMock
+        ) as settings_loop,
         patch("custom_components.svitgrid.run_command_loop", new_callable=AsyncMock),
         patch("custom_components.svitgrid.run_mqtt_wake_loop", new_callable=AsyncMock),
         patch("custom_components.svitgrid.run_sender_loop", new_callable=AsyncMock),
@@ -378,6 +381,9 @@ async def test_only_an_smg_inverter_gets_the_smg_settings(
     snapshot = state["settings_snapshots"]["ha-anern"]
     assert snapshot["body"] == {"protocol": "pi30", "qpiri": "old", "qflag": "EDab"}
     assert snapshot["read_at"] > "2026-12-23T00:00:00Z"
+    # What a command changed is reported by the loop that reports the rest.
+    executors["ha-anern"]._on_changed()
+    assert list(settings_loop.call_args.kwargs["reports"]._due) == ["ha-anern"]
     keys = [(c.kwargs["inverter_serial"], c.kwargs["collector_pn"]) for c in harvest.call_args_list]
     assert keys == [("99432604107106", None), (None, "E50000200000000001")]
     # A refresh reaches both loops, and waits for the writes of its inverter.

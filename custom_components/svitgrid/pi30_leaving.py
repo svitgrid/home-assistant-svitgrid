@@ -86,6 +86,7 @@ def rule_executor(
     *,
     on_deadline: Callable | None = None,
     on_read_back: Callable | None = None,
+    on_changed: Callable | None = None,
 ) -> Pi30RuleExecutor:
     def back(cmd_id: str, keys: Iterable[str]) -> None:
         stick_issues.async_values_back(hass, inverter_id, cmd_id, keys)
@@ -100,6 +101,7 @@ def rule_executor(
         pn=harvest_config["collector_pn"],
         model_id=harvest_config.get("model_id") or "",
         on_read_back=on_read_back,
+        on_changed=on_changed,
         inverter_id=inverter_id,
         holds=pi30_hold_store(hass),
         now_ms=wall_clock_ms,

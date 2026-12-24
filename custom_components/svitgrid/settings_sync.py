@@ -33,6 +33,7 @@ from .settings_read_plan import (
     settings_read_plan_for,
     settings_snapshot_kind_for,
 )
+from .settings_reports import SettingsReports
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1273,6 +1274,7 @@ async def settings_sync_loop(
     snapshots: dict[str, dict] | None = None,
     store=None,
     cloud_upload: bool = True,
+    reports: SettingsReports | None = None,
 ) -> None:
     """Every ``interval_s`` (default 300s / 5 min), settings-sync every
     register-capable inverter on this config entry.
@@ -1295,6 +1297,11 @@ async def settings_sync_loop(
     read is persisted, and on the first tick an inverter with no read yet is
     seeded from the store, so the view can answer straight after a restart.
     A seeded read does not count as a read of this run.
+
+    ``reports`` names an inverter whose settings a command just changed. It
+    gets one tick of its own during the sleep, under the same rules, and the
+    sleep ends when it would have ended anyway. When that tick fails, nothing
+    repeats it before the regular one.
 
     Lifecycle: exits when ``hass.is_stopping`` is True or (when provided)
     ``lifecycle.active`` becomes False — same contract as the other
@@ -1331,25 +1338,10 @@ async def settings_sync_loop(
     retrying = False
     seeded = store is None
 
-    _LOGGER.info("Settings-sync loop started for entry %s", entry.entry_id)
-    while not hass.is_stopping and (lifecycle is None or lifecycle.active):
-        inverters = entry.data.get("inverters") or []
-        eligible = {
-            inv["inverter_id"]: model_and_cfg[0]
-            for inv in inverters
-            if inv.get("inverter_id")
-            and (model_and_cfg := _eligible_for_settings_sync(inv)) is not None
-        }
-        # A removed inverter must not keep answering on the LAN.
-        for stale_id in [i for i in snapshots if i not in eligible]:
-            del snapshots[stale_id]
-        if not seeded:
-            seeded = True
-            await _seed_snapshots(store, eligible, snapshots)
+    def active() -> bool:
+        return not hass.is_stopping and (lifecycle is None or lifecycle.active)
 
-        due = inverters
-        if retrying:
-            due = [inv for inv in inverters if inv.get("inverter_id") not in read_this_run]
+    async def tick(due: list[dict]) -> None:
         before = dict(snapshots)
         await settings_sync_tick(
             hass,
@@ -1376,6 +1368,47 @@ async def settings_sync_loop(
                 except Exception:  # noqa: BLE001 — the in-memory cache still serves
                     _LOGGER.exception("settings_sync: could not persist settings of %s", inv_id)
 
+    async def sleep_and_report(seconds: float) -> None:
+        if reports is None:
+            await sleep_fn(seconds)
+            return
+        sleeping = asyncio.ensure_future(sleep_fn(seconds))
+        asked = None
+        try:
+            while not sleeping.done():
+                asked = asyncio.ensure_future(reports.next_due())
+                await asyncio.wait({sleeping, asked}, return_when=asyncio.FIRST_COMPLETED)
+                if asked.done() and active():
+                    changed = asked.result()
+                    inverters = entry.data.get("inverters") or []
+                    await tick([inv for inv in inverters if inv.get("inverter_id") == changed])
+        finally:
+            for task in (sleeping, asked):
+                if task is not None:
+                    task.cancel()
+        await sleeping
+
+    _LOGGER.info("Settings-sync loop started for entry %s", entry.entry_id)
+    while active():
+        inverters = entry.data.get("inverters") or []
+        eligible = {
+            inv["inverter_id"]: model_and_cfg[0]
+            for inv in inverters
+            if inv.get("inverter_id")
+            and (model_and_cfg := _eligible_for_settings_sync(inv)) is not None
+        }
+        # A removed inverter must not keep answering on the LAN.
+        for stale_id in [i for i in snapshots if i not in eligible]:
+            del snapshots[stale_id]
+        if not seeded:
+            seeded = True
+            await _seed_snapshots(store, eligible, snapshots)
+
+        due = inverters
+        if retrying:
+            due = [inv for inv in inverters if inv.get("inverter_id") not in read_this_run]
+        await tick(due)
+
         unread = any(inv_id not in read_this_run for inv_id in eligible)
         retrying = unread and first_retries < len(_FIRST_READ_RETRY_S)
         if retrying:
@@ -1383,5 +1416,5 @@ async def settings_sync_loop(
             first_retries += 1
         else:
             next_sleep_s = interval_s
-        await sleep_fn(next_sleep_s)
+        await sleep_and_report(next_sleep_s)
     _LOGGER.info("Settings-sync loop stopped for entry %s", entry.entry_id)

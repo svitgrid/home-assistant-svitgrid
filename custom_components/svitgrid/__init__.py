@@ -99,6 +99,7 @@ from .preset_refresh import refresh_entry_inverters
 from .reading_sender import Cadence, run_sender_loop
 from .reading_store import ReadingStore, history_box_inverters, history_keeps_inverters
 from .readings_publisher import run_loop as run_readings_loop
+from .settings_reports import SettingsReports
 from .settings_sync import (
     edge_control_settings,
     edge_executor_settings,
@@ -1189,6 +1190,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Last successful settings read per inverter, filled by the settings-sync
     # loop and served over the LAN by SvitgridSettingsView.
     settings_snapshots: dict[str, dict] = {}
+    settings_reports = SettingsReports()
     command_task = None
     mqtt_wake_task = None
     ocpp_host = None
@@ -1497,6 +1499,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 entry=entry,
                 lifecycle=lifecycle,
                 snapshots=settings_snapshots,
+                reports=settings_reports,
                 store=store,
                 cloud_upload=not true_island,
             ),
@@ -1698,6 +1701,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         on_read_back=functools.partial(
                             note_pi30_read_back, settings_snapshots, inv["inverter_id"]
                         ),
+                        on_changed=functools.partial(settings_reports.ask, inv["inverter_id"]),
                         on_deadline=functools.partial(
                             _journal_deadline, operations_journal, inv["inverter_id"]
                         ),

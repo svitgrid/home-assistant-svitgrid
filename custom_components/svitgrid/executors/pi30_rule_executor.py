@@ -272,7 +272,7 @@ class Pi30RuleExecutor(Pi30StickExecutor):
             # Nothing was sent: the owner's value could not be kept.
             return {"ok": False, "error": "bus_busy"}
         finally:
-            self._lock.release()
+            self._end_turn()
 
     @property
     def pn(self) -> str:
@@ -359,6 +359,7 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         run.sent = True
         if answer == "nak":
             return REFUSED, None
+        self._changed = True
         # Another value proves something only when every reply came whole.
         clean, seen = answer == "ack", None
         for attempt in range(READ_BACKS):

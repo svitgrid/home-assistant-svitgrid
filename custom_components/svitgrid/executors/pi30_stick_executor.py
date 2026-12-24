@@ -141,12 +141,16 @@ class Pi30StickExecutor(BaseExecutor):
         pn: str,
         model_id: str,
         on_read_back: Callable[[str, str], None] | None = None,
+        on_changed: Callable[[], None] | None = None,
     ) -> None:
         self._hub = hub
         self._pn = pn
         self._model_id = model_id
         # Gets the query and the reply that confirmed a write.
         self._on_read_back = on_read_back
+        # Called after a command that changed a setting, or may have.
+        self._on_changed = on_changed
+        self._changed = False
         self._lock = asyncio.Lock()
         self._writes_waiting = 0
         # A reading on request waits for these.
@@ -191,6 +195,8 @@ class Pi30StickExecutor(BaseExecutor):
 
     def _make_way(self, run: _Run) -> None:
         if run.snapshot and self._writes_waiting:
+            # The settings are still to be reported, after that write.
+            self._changed = True
             raise _Stop("a write came first")
 
     @staticmethod
@@ -278,7 +284,7 @@ class Pi30StickExecutor(BaseExecutor):
         except _Stop as stop:
             result = _result(False, key, error=str(stop))
         finally:
-            self._lock.release()
+            self._end_turn()
         _LOGGER.info(
             "setting %s of the inverter on stick %s: %s",
             key,
@@ -298,6 +304,13 @@ class Pi30StickExecutor(BaseExecutor):
         finally:
             self._writes_waiting -= 1
         return True
+
+    def _end_turn(self) -> None:
+        self._lock.release()
+        if self._changed:
+            self._changed = False
+            if self._on_changed is not None:
+                self._on_changed()
 
     async def _after_owner_write(self, key, result: dict[str, Any]) -> None:
         """A write by the owner ended with `result`. Nobody else writes yet."""
@@ -379,6 +392,7 @@ class Pi30StickExecutor(BaseExecutor):
         answer = await self._send(session, step, run)
         if answer == "nak":
             return _result(False, key, before, error="pi30_write_refused")
+        self._changed = True
         return await self._confirm(session, step, answer, before, qpiri, run)
 
     async def _send(self, session, step: Step, run: _Run) -> str:
