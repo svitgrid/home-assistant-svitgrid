@@ -97,6 +97,14 @@ async def test_an_hour_without_an_end_makes_no_request(sender):
     assert [await sender.drain() for _ in range(12)] == [(0, 1)] * 12
 
 
+async def test_without_a_reading_the_report_waits(sender):
+    """A limit that the docs name: no batch is made for the report alone."""
+    sender.cloud.end = END
+    assert await sender.drain(readings=0) == (0, 0)
+    assert await sender.drain() == (1, 0)
+    assert sender.cloud.batches == [(1, END)]
+
+
 async def test_an_end_that_is_taken_back_needs_no_request(sender):
     sender.cloud.end = END
     await sender.drain()

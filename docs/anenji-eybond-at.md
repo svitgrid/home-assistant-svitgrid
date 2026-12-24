@@ -404,9 +404,12 @@ Modbus. It shares the hub with the SMG II inverters.
   `telemetry.lastLocalRevert` of a readings batch, the field that an ED board
   uses. Readings normally go over MQTT, without `telemetry`. So when the report
   changed, the next reading goes in one HTTP batch instead (`HoldEnds` in
-  `reading_sender.py`). If that fails, or gets no answer in 15 seconds, it is tried again after 10 seconds, then
-  after longer and longer, up to 5 minutes (15 after a 401), and the readings go
-  over MQTT in the meantime. The report has `at`, `cmdId`, `ok`, `action`,
+  `reading_sender.py`). If that fails, or gets no answer in 15 seconds, it is
+  tried again after 10 seconds, then after longer and longer, up to 5 minutes
+  (15 after a 401), and the readings go over MQTT in the meantime. Without a
+  reading there is no batch, and the report waits: if Home Assistant reads only
+  this Anern and its stick is away, the cloud learns of a value that is not back
+  when the readings start again. The report has `at`, `cmdId`, `ok`, `action`,
   `error`, `left`, and the other holds in `more`. It is a state. The end stays
   in `pi30_holds.db` and is in each HTTP batch until a later hold of that
   inverter and action ends without a command. A command that takes over or ends
