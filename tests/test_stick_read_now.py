@@ -15,6 +15,7 @@ import pytest
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.svitgrid.button import SvitgridReadNowButton
+from custom_components.svitgrid.const import DOMAIN
 from custom_components.svitgrid.eybond_at.harvest import run_eybond_harvest_loop
 from custom_components.svitgrid.eybond_at.read_now import (
     BUS_BUSY,
@@ -423,3 +424,35 @@ def test_the_button_has_words_for_each_failure(path):
     root = Path(__file__).parent.parent / "custom_components/svitgrid"
     exceptions = json.loads((root / path).read_text())["exceptions"]
     assert {f"read_now_{r}" for r in (STICK_OFFLINE, BUS_BUSY)} <= set(exceptions)
+
+
+# ── while the integration loads ─────────────────────────────────────────
+
+
+def _entry(*harvest_configs):
+    inverters = [
+        {"inverter_id": f"inv{n}", **({"harvest_config": c} if c else {})}
+        for n, c in enumerate(harvest_configs, 1)
+    ]
+    return SimpleNamespace(entry_id="entry-1", data={"inverters": inverters})
+
+
+async def _refresh_while_loading(entry):
+    hass = SimpleNamespace(data={DOMAIN: {}})
+    client = await _send_poll_now(hass, {"inverterId": "inv1"}, entry)
+    return client.ack_command.await_args.kwargs["body"]
+
+
+@pytest.mark.parametrize("config", [{"protocol": "eybond_at"}, {"protocol": "solarman_v5"}])
+async def test_a_refresh_during_loading_is_no_success(config):
+    body = await _refresh_while_loading(_entry(config))
+    assert (body["success"], body["reason"]) == (False, "starting")
+
+
+async def test_a_refresh_during_loading_of_entities_stays_as_it_was():
+    assert (await _refresh_while_loading(_entry(None)))["success"] is True
+
+
+async def test_an_entity_inverter_beside_a_stick_stays_as_it_was_too():
+    body = await _refresh_while_loading(_entry(None, {"protocol": "eybond_at"}))
+    assert body["success"] is True

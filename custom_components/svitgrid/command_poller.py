@@ -1144,6 +1144,9 @@ async def process_command(
             )
             if waited_for and len(not_started) == len(waited_for):
                 failure = next(iter(not_started.values()))
+        elif _is_loading(hass, entry, target):
+            # The command loop starts before the triggers are stored.
+            failure = "starting"
         else:
             _LOGGER.debug(
                 "poll_now acknowledged (no direct-harvest inverter — HA republishes on "
@@ -1555,6 +1558,16 @@ async def _process_charger_command(
         )
         return
     await ocpp_host.handle_command(command, report)
+
+
+def _is_loading(hass, entry, target: Any) -> bool:
+    """Whether the setup of ``entry`` still runs, and ``target`` will be read here."""
+    if hass is None or entry is None or entry.entry_id in (hass.data.get(DOMAIN) or {}):
+        return False
+    return any(
+        inv.get("harvest_config") and (inv["inverter_id"] == target or not isinstance(target, str))
+        for inv in entry.data.get("inverters") or []
+    )
 
 
 def _log_read_with(inverter_id: str, named: str, request: asyncio.Future) -> None:
