@@ -193,7 +193,8 @@ async def run_island_report_loop(
     on_revoked: Callable[[], Awaitable[Any]] | None = None,
 ) -> None:
     """Report on the cloud's schedule until it says stop, or until it answers
-    410, the key was revoked, and `on_revoked` is there to be awaited."""
+    410, the key was revoked, and `on_revoked` is there to be awaited. When that
+    fails, the loop goes on and tries again."""
     try:
         state = await store.get_island_report_state()
     except Exception:  # noqa: BLE001
@@ -213,8 +214,13 @@ async def run_island_report_loop(
             _LOGGER.exception("Island report failed")
             state = {"lastAttemptAt": now(), "nextReportAfterSec": DEFAULT_INTERVAL_S}
         if state.get("revoked") and on_revoked is not None:
-            await on_revoked()
-            return
+            try:
+                await on_revoked()
+                return
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("Island report: the revoked key was not handled, trying again")
+                # Not the refusal's own pace, which can be a stop.
+                state = {"lastAttemptAt": now(), "nextReportAfterSec": DEFAULT_INTERVAL_S}
         if state.get("stop") is True:
             _LOGGER.info(
                 "Island report: the cloud asked this island to stop reporting; "

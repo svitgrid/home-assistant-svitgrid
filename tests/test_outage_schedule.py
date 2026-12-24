@@ -210,3 +210,16 @@ async def test_a_revoked_key_ends_the_loop_after_its_callback():
         now=lambda: NOW, sleep=AsyncMock(), on_revoked=revoked,
     )  # fmt: skip
     revoked.assert_awaited_once()
+
+
+async def test_a_failed_callback_is_logged_and_tried_again(caplog):
+    client = MagicMock()
+    client.get_island_outage_schedule = AsyncMock(side_effect=DeviceEvicted("gone"))
+    revoked = AsyncMock(side_effect=[OSError("no space left on device"), None])
+    sleep = AsyncMock()
+    await run_outage_schedule_loop(
+        holder=OutageSchedule(_MemStore()), api_client=client, api_key="k",
+        now=lambda: NOW, sleep=sleep, on_revoked=revoked,
+    )  # fmt: skip
+    assert revoked.await_count == 2 and "no space left on device" in caplog.text
+    assert [c.args[0] for c in sleep.await_args_list] == [0, FETCH_INTERVAL_S]

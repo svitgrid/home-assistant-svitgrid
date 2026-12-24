@@ -126,8 +126,8 @@ async def run_outage_schedule_loop(
     on_revoked: Callable[[], Awaitable[Any]] | None = None,
 ) -> None:
     """Fetch the schedule once every interval, from the saved time on. Ends after
-    `on_revoked`, which is awaited when the key was revoked. Without it, such an
-    answer is a failure like another."""
+    `on_revoked`, which is awaited when the key was revoked, and again at the next
+    fetch when it fails. Without it, such an answer is a failure like another."""
     await holder.load()
     while True:
         last = holder.attempted_at
@@ -137,8 +137,11 @@ async def run_outage_schedule_loop(
         except DeviceEvicted as err:
             _LOGGER.info("Outage schedule not fetched, the key was revoked: %s", err)
             if on_revoked is not None:
-                await on_revoked()
-                return
+                try:
+                    await on_revoked()
+                    return
+                except Exception:  # noqa: BLE001
+                    _LOGGER.exception("The revoked key was not handled, trying again")
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Outage schedule fetch failed")
             holder.attempted_at = now()

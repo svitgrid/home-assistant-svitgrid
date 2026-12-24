@@ -1180,10 +1180,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def _key_revoked() -> None:
         nonlocal sticks_closed
+        # Raises when it cannot be saved: the loop that called tries again.
+        await store.note_key_revoked()
         if sticks_closed:
             return  # both loops can hear of it
         sticks_closed = True
-        await store.note_key_revoked()
 
         async def _reload_without_sticks() -> None:
             await hass.config_entries.async_reload(entry.entry_id)

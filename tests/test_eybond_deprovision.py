@@ -30,6 +30,7 @@ from custom_components.svitgrid.eybond_at import setup as eybond_setup
 from custom_components.svitgrid.eybond_at.session import CollectorSession
 from custom_components.svitgrid.keystore import SvitgridKeystore
 from custom_components.svitgrid.lifecycle import DEPROVISIONED
+from custom_components.svitgrid.reading_store import ReadingStore
 from custom_components.svitgrid.signing import generate_keypair, serialize_private_key
 
 from .test_init_harvest_wiring import _make_entry
@@ -492,6 +493,31 @@ async def test_a_true_island_whose_key_is_revoked_lets_its_stick_go(island, stic
     island.client.report_island_status.assert_not_called()
     island.client.get_island_outage_schedule.assert_not_called()
     assert reloaded == ["e1"]
+
+
+@pytest.mark.parametrize("failed_saves", [0, 1])
+async def test_an_island_lets_its_stick_go_once_the_refusal_is_saved(island, failed_saves):
+    """Both loops hear the refusal. A failed save is tried again by whichever
+    loop comes next, and there is one reload."""
+    reloaded = island.reload_for_real()
+    _refused_report(island.client)
+    island.client.get_island_outage_schedule.side_effect = DeviceEvicted("Device key revoked")
+    entry = await island.island(ANENJI)
+    save, tries = ReadingStore.note_key_revoked, []
+
+    async def full_disk(store):
+        tries.append(1)
+        if len(tries) <= failed_saves:
+            raise OSError("no space left on device")
+        await asyncio.sleep(0.05)  # the other loop hears of it meanwhile
+        await save(store)
+
+    with patch.object(ReadingStore, "note_key_revoked", full_disk):
+        await island.start(entry)
+        await until(lambda: "sticks_closed" in island.hass.data[DOMAIN].get(entry.entry_id, {}))
+        await asyncio.sleep(0.1)
+    assert reloaded == ["e1"] and len(tries) == 2
+    assert island.hub(entry) is None and not await island.is_called()
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 429, 500])
