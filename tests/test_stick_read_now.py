@@ -7,12 +7,18 @@ readers. The add-on answers "success" only when a read started.
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 
+from custom_components.svitgrid.button import SvitgridReadNowButton
 from custom_components.svitgrid.eybond_at.harvest import run_eybond_harvest_loop
 from custom_components.svitgrid.eybond_at.read_now import (
+    BUS_BUSY,
+    STICK_OFFLINE,
     StickReadNow,
     WritesUnderWay,
 )
@@ -378,3 +384,42 @@ async def test_a_rule_write_is_seen():
 
     assert await rule._in_turn(work) == {"ok": True}
     assert rule.writes.busy is False
+
+
+# ── the "Read now" button ───────────────────────────────────────────────
+
+
+def _button(trigger):
+    return SvitgridReadNowButton(trigger, "entry-1", "inv1", "Anern EVO-6200")
+
+
+async def test_the_button_says_that_the_stick_is_away():
+    async with Bench(here=False) as b:
+        with pytest.raises(HomeAssistantError) as err:
+            await _button(b.trigger).async_press()
+        assert err.value.translation_key == "read_now_stick_offline"
+
+
+async def test_the_button_gives_up_on_a_long_write():
+    async with Bench() as b:
+        b.trigger.start_limit_s = 0.02
+        with b.writes.running():
+            with pytest.raises(HomeAssistantError) as err:
+                await _button(b.trigger).async_press()
+        assert err.value.translation_key == "read_now_bus_busy"
+        await settle()
+        assert b.reader.calls == 1, "the press must not read later"
+
+
+async def test_the_button_reads():
+    async with Bench() as b:
+        await _button(b.trigger).async_press()
+        await settle()
+        assert b.reader.calls == 2
+
+
+@pytest.mark.parametrize("path", ["strings.json", "translations/en.json", "translations/uk.json"])
+def test_the_button_has_words_for_each_failure(path):
+    root = Path(__file__).parent.parent / "custom_components/svitgrid"
+    exceptions = json.loads((root / path).read_text())["exceptions"]
+    assert {f"read_now_{r}" for r in (STICK_OFFLINE, BUS_BUSY)} <= set(exceptions)

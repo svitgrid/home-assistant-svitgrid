@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -35,9 +36,13 @@ class SvitgridReadNowButton(ButtonEntity):
         )
 
     async def async_press(self) -> None:
-        # Refused (None) while a poll is already in flight: that poll is the
-        # read the owner asked for.
-        self._trigger.request()
+        # None while a poll is already in flight: that poll is the read the
+        # owner asked for.
+        reason = await self._trigger.started(self._trigger.request())
+        if reason is not None:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key=f"read_now_{reason}"
+            )
 
 
 async def async_setup_entry(

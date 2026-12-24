@@ -429,5 +429,13 @@
       "title": "Set program {program} on the earlier {inverter} yourself",
       "description": "A Svitgrid rule or calendar event changed program {program} on {inverter} to {events}. This is the inverter that was here before: another one now answers in its place. Your value was {owners}, and Home Assistant could not give it back.\n\nOpen the settings on the screen of the earlier inverter and check program {program}. If it still shows {events}, set it to {owners}. Then ignore this notice."
     }
+  },
+  "exceptions": {
+    "read_now_stick_offline": {
+      "message": "The inverter was not read: its Wi-Fi stick is not connected."
+    },
+    "read_now_bus_busy": {
+      "message": "The inverter was not read: it is busy with another task. Try again in a minute."
+    }
   }
 }
