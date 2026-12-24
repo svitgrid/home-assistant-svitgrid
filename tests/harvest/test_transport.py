@@ -444,6 +444,21 @@ def test_read_solarman_logs_a_warning_when_a_range_is_dropped(caplog):
 # ---------------------------------------------------------------------------
 
 
+def _exception_response(function_code: int, exception_code: int):
+    """A Modbus exception reply, as the installed pymodbus builds it.
+
+    pymodbus 3.7 to 3.16 name it ExceptionResponse(function_code,
+    exception_code). 3.17 renamed it PDUexception and put the device id
+    first."""
+    try:
+        from pymodbus.pdu import ExceptionResponse
+    except ImportError:
+        from pymodbus.pdu import PDUexception
+
+        return PDUexception(1, function_code, exception_code)
+    return ExceptionResponse(function_code, exception_code)
+
+
 class _FakeGx:
     """A ModbusTcpClient double that answers like a Venus GX: a register only
     on the unit carrying its service, ExceptionResponse(10) everywhere else."""
@@ -460,15 +475,13 @@ class _FakeGx:
         pass
 
     def read_holding_registers(self, address, *, count=1, device_id=1):
-        from pymodbus.pdu import ExceptionResponse
-
         self.calls.append((device_id, address))
         if self.fail_after is not None and len(self.calls) > self.fail_after:
             raise OSError("connection reset")
         regs = self.units.get(device_id, {})
         words = [regs.get(a) for a in range(address, address + count)]
         if any(w is None for w in words):
-            return ExceptionResponse(3, 10)
+            return _exception_response(3, 10)
         result = MagicMock()
         result.isError.return_value = False
         result.registers = words
