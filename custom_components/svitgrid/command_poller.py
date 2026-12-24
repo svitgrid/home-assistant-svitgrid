@@ -1153,6 +1153,8 @@ async def process_command(
                 "cadence). cmd_id=%s",
                 cmd_id,
             )
+        if failure is None and isinstance(target, str) and target not in triggers:
+            _LOGGER.info("poll_now: %s is not read here. cmd_id=%s", target, cmd_id)
         await _send_signed_ack(
             api_client=api_client,
             api_key=api_key,

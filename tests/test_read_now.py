@@ -149,6 +149,15 @@ async def test_the_result_of_another_inverter_goes_to_the_log(caplog):
     assert "poll_now: inv-b, read with inv-a: unreachable no answer" in caplog.text
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("triggers", [{}, {"inv-a": ReadNowTrigger()}])
+async def test_poll_now_logs_that_the_named_inverter_is_not_read_here(caplog, triggers):
+    caplog.set_level("INFO")
+    api_client = await _send_poll_now(_hass_with(triggers), {"inverterId": "inv-x"})
+    assert api_client.ack_command.await_args.kwargs["body"]["success"] is True
+    assert "poll_now: inv-x is not read here. cmd_id=c-poll" in caplog.text
+
+
 # ── button ──────────────────────────────────────────────────────────────
 
 
