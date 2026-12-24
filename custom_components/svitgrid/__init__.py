@@ -1015,6 +1015,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     operations_journal = None
     sender_task = None
     cancel_rollup = None
+    eybond_hub = None
+
+    async def _let_sticks_go() -> None:
+        """The cloud deleted this station, and the phone may read its Wi-Fi
+        sticks now. A stick obeys the last call it hears, so no more calls."""
+        nonlocal eybond_hub
+        hub, eybond_hub = eybond_hub, None
+        if hub is None:
+            return
+        if state := hass.data.get(DOMAIN, {}).get(entry.entry_id):
+            state["eybond_hub"] = None  # a pairing form starts its own
+        await hub.stop()
+        _LOGGER.info("The station was deleted, so its Wi-Fi sticks are not called any more")
+
     lifecycle = None
     # Task 3: shared MqttControlState, constructed in the `if inverters:` block
     # below and passed to BOTH the sender (_start_local_store -> drain_once)
@@ -1080,12 +1094,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             history_inverter_ids={inv["inverter_id"] for inv in inverters} - edge_inverter_ids,
             box_inverter_ids=edge_inverter_ids,
         )
-        # A deprovisioned device's island keys go with it (issue #6): the
-        # household no longer owns this add-on, so the phones it paired must
-        # stop authenticating LAN requests too.
-        lifecycle.on_deprovision = lambda: hass.async_create_task(
-            _revoke_entry_island_keys(hass, entry), "svitgrid_revoke_island_keys"
-        )
+
+        def _on_deprovision() -> None:
+            # A deprovisioned device's island keys go with it (issue #6): the
+            # household no longer owns this add-on, so the phones it paired must
+            # stop authenticating LAN requests too.
+            hass.async_create_task(
+                _revoke_entry_island_keys(hass, entry), "svitgrid_revoke_island_keys"
+            )
+            hass.async_create_task(_let_sticks_go(), "svitgrid_let_sticks_go")
+
+        lifecycle.on_deprovision = _on_deprovision
         cadence.interval_s = _initial_cadence_seconds(dict(entry.data), local_only=local_only)
         hass.data.setdefault(DOMAIN, {})
         hass.data[DOMAIN]["cadence"] = cadence
@@ -1142,7 +1161,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except Exception:  # never block setup — fail-open
             _LOGGER.exception("entity_map preset refresh failed")
 
-    eybond_hub = None
     eybond_inverters: list[dict] = []
     # "Read now" per direct-harvest inverter (button, panel, app poll_now).
     read_now_triggers: dict[str, ReadNowTrigger] = {}
@@ -1634,6 +1652,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _LOGGER.exception(
                 "EyBond hub failed to start for %d inverter(s)", len(eybond_inverters)
             )
+        if lifecycle is not None and lifecycle.state == DEPROVISIONED:
+            await _let_sticks_go()  # the cloud answered while the hub started
 
     edge_queue = None
     zigbee_devices = None

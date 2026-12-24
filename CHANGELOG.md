@@ -26,6 +26,12 @@
   for the search. Until now such an inverter was silently never read.
 
 ### Fixed
+- **A deleted station lets its Wi-Fi stick go.** After you deleted the station
+  in the app, Home Assistant stopped reading an inverter on a SmartESS Wi-Fi
+  stick (Anenji, Anern), but it kept calling the stick until it restarted, so
+  the phone could not keep it. Now it closes the connection and stops calling
+  as soon as the cloud reports the deletion. Pair Home Assistant again to read
+  the inverter here (svitgrid D-3743).
 - **"Add an inverter" offers the Wi-Fi stick.** The form read a connection it
   never asked for. The inverter is made from its preset, so the cloud knows its
   model and accepts its settings.

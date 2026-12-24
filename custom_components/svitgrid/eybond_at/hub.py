@@ -480,6 +480,12 @@ class EybondAtHub:
         _LOGGER.info("EyBond hub listening on port %s", self._actual_port)
 
     async def stop(self) -> None:
+        # First: nobody is called or let in while the connections close.
+        if self._udp:
+            self._udp.close()
+            self._udp = None
+        if self._server:
+            self._server.close()
         for task in self._tasks:
             task.cancel()
         for task in self._tasks:
@@ -492,11 +498,7 @@ class EybondAtHub:
         for session in list(self._sessions.values()):
             await session.close("hub stopped")
         self._sessions.clear()
-        if self._udp:
-            self._udp.close()
-            self._udp = None
         if self._server:
-            self._server.close()
             with contextlib.suppress(Exception):
                 await self._server.wait_closed()
             self._server = None
