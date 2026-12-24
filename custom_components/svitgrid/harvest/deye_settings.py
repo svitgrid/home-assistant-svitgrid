@@ -387,7 +387,9 @@ async def apply_deye_setting(
         return _answer(False, plan.message, setting.to_display(own_word))
 
     if key in _NOT_TURNED_ON_HERE and plan.raw and not current[key]:
-        return _answer(False, f"{key} is not turned on through Home Assistant yet.", current[key])
+        message = f"{key} is not turned on through Home Assistant yet."
+        _LOGGER.info("deye setting %s refused: %s", key, message)
+        return _answer(False, message, current[key])
 
     target = plan.raw if plan.mask is None else apply_bits(own_word, plan.mask, plan.raw or 0)
     if target == own_word:

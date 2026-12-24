@@ -205,11 +205,13 @@ async def test_grid_cut_is_refused_on_three_phase_unread():
 
 
 @pytest.mark.asyncio
-async def test_grid_cut_is_not_turned_on_from_home_assistant():
+async def test_grid_cut_is_not_turned_on_from_home_assistant(caplog):
+    caplog.set_level("INFO")
     # Home Assistant would show the open grid relay as an outage.
     inv = FakeInverter({232: 0x0003})
     r = await _apply(inv, "deye_sg03lp1", "batSupplyAtGridCut", 1)
     assert r["ok"] is False and "Home Assistant" in r["message"]
+    assert f"deye setting batSupplyAtGridCut refused: {r['message']}" in caplog.text
     assert r["readBack"] == 0
     assert inv.writes == []
 
