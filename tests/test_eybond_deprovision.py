@@ -665,3 +665,33 @@ async def test_a_closed_island_gives_back_the_value_that_it_owes(island):
     assert island.state(entry)["sticks"] is not None and await island.is_called()
     (held,) = (await store.open_holds())["ha-xyz"].values()
     assert held.reached, "it is due now, not when the event ends"
+
+
+async def test_a_deleted_inverter_of_a_true_island_gives_its_value_back_first(island):
+    """While the hub still runs. A stick that is away gets it later, for that alone."""
+    reloaded = island.reload_for_real()
+    store = pi30_hold_store(island.hass)
+    hold = Hold("cmd-1", 2**42, {"maxChargeCurrent": Row(60, (80,))})
+    entry = await island.island(ANERN)
+    _cloud_lists(island, "ha-xyz", "deye")
+    tried = []
+
+    async def give_back(executor):
+        tried.append((executor.inverter_id, island.hub_runs()))
+
+    with (
+        patch(ROOT + "outage_schedule.FETCH_INTERVAL_S", 0.05),
+        patch(ROOT + "executors.pi30_rule_executor.Pi30RuleExecutor.give_back", give_back),
+    ):
+        hub = await island.start(entry)
+        island.hub_runs = lambda: hub._server is not None
+        await store.save("ha-xyz", "max_charge_current", hold, ())
+        asked = island.client.get_island_outage_schedule
+        await until(lambda: asked.await_count >= 2)
+        _cloud_lists(island, "deye")
+        await until(lambda: reloaded and entry.entry_id in island.hass.data[DOMAIN])
+        await asyncio.sleep(0.2)
+    assert tried[0] == ("ha-xyz", True)
+    assert reloaded == ["e1"] and [i["inverter_id"] for i in entry.data["inverters"]] == ["deye"]
+    assert "ha-xyz" not in island.state(entry)["readings_tasks"], "it is not read any more"
+    assert "ha-xyz" in await store.open_holds() and await island.is_called()
