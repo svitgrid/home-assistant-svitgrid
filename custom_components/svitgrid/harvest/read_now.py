@@ -41,6 +41,10 @@ class ReadNowTrigger:
         """
         if self.in_flight:
             return None
+        return self._queue()
+
+    def _queue(self) -> asyncio.Future:
+        """A request that the next poll answers."""
         fut = asyncio.get_running_loop().create_future()
         self._waiters.append(fut)
         self._event.set()

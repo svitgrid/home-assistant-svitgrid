@@ -12,7 +12,10 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.svitgrid.eybond_at.harvest import run_eybond_harvest_loop
-from custom_components.svitgrid.eybond_at.read_now import StickReadNow, WritesUnderWay
+from custom_components.svitgrid.eybond_at.read_now import (
+    StickReadNow,
+    WritesUnderWay,
+)
 from custom_components.svitgrid.eybond_at.session import TransactionFailed
 
 from .test_eybond_at_harvest import (
@@ -146,6 +149,36 @@ async def test_a_failed_read_is_not_a_recent_reading():
         await settle()
         assert b.reader.calls == 3
         assert len(b.store.appended) == 2
+
+
+async def test_a_read_from_before_a_write_does_not_answer_the_refresh():
+    async with Bench() as b:
+        b.reader.hold = asyncio.Event()
+        await b.refresh()  # its read runs
+        with b.writes.running():
+            pass
+        asked = asyncio.ensure_future(b.refresh())
+        await settle()
+        assert not asked.done()
+        b.reader.hold.set()
+        assert (await asyncio.wait_for(asked, 2))["success"] is True
+        await settle()
+        assert (b.reader.calls, b.reader.most) == (3, 1)
+
+
+async def test_a_read_during_a_write_does_not_answer_the_refresh_either():
+    async with Bench() as b:
+        b.reader.hold = asyncio.Event()
+        await b.refresh()
+        with b.writes.running():
+            asked = asyncio.ensure_future(b.refresh())
+            b.reader.hold.set()
+            await settle()
+            assert b.reader.calls == 2, "the write still runs"
+            assert not asked.done()
+        assert (await asyncio.wait_for(asked, 2))["success"] is True
+        await settle()
+        assert b.reader.calls == 3
 
 
 async def test_no_extra_read_while_a_write_runs():

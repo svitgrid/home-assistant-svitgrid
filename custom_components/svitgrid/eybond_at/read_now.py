@@ -67,13 +67,14 @@ class StickReadNow(ReadNowTrigger):
         self._start_of: WeakKeyDictionary[asyncio.Future, asyncio.Future] = WeakKeyDictionary()
 
     def request(self) -> asyncio.Future | None:
-        if self.in_flight:
+        if self.in_flight and self._is_after_writes():
             return None
         if self._has_recent_reading():
             return self._answered(self.last_outcome)
         if not self.is_here():
             return self._answered(self._away())
-        fut = super().request()
+        # Also while a read runs that a write made old: one more read follows.
+        fut = self._queue()
         if self._next_start is None:
             self._next_start = asyncio.get_running_loop().create_future()
         self._start_of[fut] = self._next_start
@@ -81,12 +82,15 @@ class StickReadNow(ReadNowTrigger):
 
     def _has_recent_reading(self) -> bool:
         return (
-            (self.last_outcome or {}).get("outcome") == "stored"
+            not self.in_flight
+            and (self.last_outcome or {}).get("outcome") == "stored"
             and time.monotonic() - self._read_at < self.recent_s
-            and not self.writes.busy
-            # What it shows is from before the write.
-            and self.writes.ended_at < self._read_at
+            and self._is_after_writes()
         )
+
+    def _is_after_writes(self) -> bool:
+        """Whether the last read that started shows what every write left."""
+        return not self.writes.busy and self.writes.ended_at < self._read_at
 
     @staticmethod
     def _away() -> dict:
