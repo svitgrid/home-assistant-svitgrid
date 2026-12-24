@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import ipaddress
 import logging
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from .hub import (
     subnet_announce_targets,
 )
 from .pi30_reader import PI30_MODELS, rated_battery_volts
+from .read_now import StickReadNow
 from .register_map import OutputMode
 from .session import TransactionFailed
 
@@ -279,6 +281,10 @@ def hub_config_from(harvest_configs: list[dict]) -> HubConfig:
 LATE_REPLIES_KEY = "svitgrid_eybond_late_replies"
 
 
+def _is_here(hub: EybondAtHub, serial: str | None, pn: str | None) -> bool:
+    return (hub.session_for_pn(pn) if pn else hub.session_for(serial)) is not None
+
+
 async def start_eybond_hub(
     *,
     hass,
@@ -288,12 +294,14 @@ async def start_eybond_hub(
     lifecycle=None,
     activity=None,
     held_only: list[dict] | tuple = (),
+    read_now: dict[str, StickReadNow] | None = None,
 ) -> tuple[EybondAtHub, dict[str, object]]:
     """Start ONE hub and a harvest loop per inverter. Returns `(hub, tasks)`.
 
     `inverters` are dicts with `inverter_id` and `harvest_config`. Those in
     `held_only` are not read: the hub lets their sticks in, and calls each for
-    its `call_s` seconds at most (`pi30_leaving.py`).
+    its `call_s` seconds at most (`pi30_leaving.py`). `read_now` has the trigger
+    of each inverter that can be read on request.
     """
     hub = EybondAtHub(
         hub_config_from([inv["harvest_config"] for inv in (*inverters, *held_only)]),
@@ -318,6 +326,9 @@ async def start_eybond_hub(
                 inverter_id,
                 len(inverters),
             )
+        trigger = (read_now or {}).get(inverter_id)
+        if trigger is not None:
+            trigger.is_here = functools.partial(_is_here, hub, serial, pn)
         tasks[inverter_id] = hass.async_create_background_task(
             run_eybond_harvest_loop(
                 hass=hass,
@@ -329,6 +340,7 @@ async def start_eybond_hub(
                 inverter_id=inverter_id,
                 lifecycle=lifecycle,
                 activity=activity,
+                read_now=trigger,
             ),
             name=f"svitgrid_eybond_{inverter_id}",
         )

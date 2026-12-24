@@ -46,6 +46,13 @@ class ReadNowTrigger:
         self._event.set()
         return fut
 
+    async def started(self, request: asyncio.Future | None) -> str | None:
+        """Why the read of ``request`` did not start, or None when it did.
+
+        This loop takes every request at once, so there is nothing to wait for.
+        """
+        return None
+
     async def wait(self, seconds: float) -> bool:
         """Sleep up to ``seconds``; return True if a read was requested."""
         if not self._event.is_set():

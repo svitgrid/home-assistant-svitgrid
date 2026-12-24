@@ -33,6 +33,7 @@ from ..eybond_at.pi30_settings import (
     plan_write,
     same,
 )
+from ..eybond_at.read_now import WritesUnderWay
 from ..eybond_at.session import (
     Pi30Garbled,
     Pi30NotSent,
@@ -148,6 +149,8 @@ class Pi30StickExecutor(BaseExecutor):
         self._on_read_back = on_read_back
         self._lock = asyncio.Lock()
         self._writes_waiting = 0
+        # A reading on request waits for these.
+        self.writes = WritesUnderWay()
         # The inverter's own serial, once a command read it. Only a snapshot
         # moves to another one: the page then shows that inverter's settings.
         self._qid: str | None = None
@@ -261,6 +264,10 @@ class Pi30StickExecutor(BaseExecutor):
     async def write(self, key, value) -> dict[str, Any]:
         """Set `key` and return what the inverter holds. Never raises for the
         line or for the inverter: `error` has the code that the app knows."""
+        with self.writes.running():
+            return await self._write_in_turn(key, value)
+
+    async def _write_in_turn(self, key, value) -> dict[str, Any]:
         run = _Run(ends_at=_now() + WRITE_S)
         waits_end = _now() + WAITS_S
         if not await self._take_turn():

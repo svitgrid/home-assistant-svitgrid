@@ -30,6 +30,12 @@
   board that Home Assistant has adopted, rules still do not change it.
 
 ### Fixed
+- **A refresh in the app now reads an inverter on a SmartESS Wi-Fi stick.** This
+  is for every brand on such a stick. Until now Home Assistant answered that the
+  refresh had worked, and the next reading still came at its usual time. When
+  the stick is away, or a change of a setting takes long, Home Assistant now
+  answers that the refresh failed. These inverters also get the "Read now" button in Home
+  Assistant and in the Svitgrid panel.
 - **Home Assistant's log is no longer filled when the stored solar strings
   cannot be read.** The file was tried again, with a traceback, at every
   reading. It is now left alone for a minute after a failure.

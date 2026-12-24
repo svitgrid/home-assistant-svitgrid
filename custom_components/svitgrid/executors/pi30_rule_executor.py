@@ -258,6 +258,10 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         return await self._in_turn(lambda: self._deadline(family))
 
     async def _in_turn(self, work) -> dict[str, Any] | None:
+        with self.writes.running():
+            return await self._work_in_turn(work)
+
+    async def _work_in_turn(self, work) -> dict[str, Any] | None:
         if not await self._take_turn():
             return {"ok": False, "error": "bus_busy"}
         try:

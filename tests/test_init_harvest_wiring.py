@@ -380,6 +380,14 @@ async def test_only_an_smg_inverter_gets_the_smg_settings(
     assert snapshot["read_at"] > "2026-12-23T00:00:00Z"
     keys = [(c.kwargs["inverter_serial"], c.kwargs["collector_pn"]) for c in harvest.call_args_list]
     assert keys == [("99432604107106", None), (None, "E50000200000000001")]
+    # A refresh reaches both loops, and waits for the writes of its inverter.
+    triggers = state["read_now"]
+    assert set(triggers) == {"ha-anenji", "ha-anern"}
+    for call in harvest.call_args_list:
+        inverter_id = call.kwargs["inverter_id"]
+        assert call.kwargs["read_now"] is triggers[inverter_id]
+        assert triggers[inverter_id].writes is executors[inverter_id].writes
+        assert triggers[inverter_id].is_here() is False
     # The one that was finished without its stick is asked about.
     from homeassistant.helpers import issue_registry as ir
 

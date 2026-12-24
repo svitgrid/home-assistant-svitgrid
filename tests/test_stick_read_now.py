@@ -1,0 +1,259 @@
+"""`poll_now` for an inverter behind a SmartESS Wi-Fi stick (svitgrid D-3743).
+
+The refresh wakes the stick's own read loop, so one stick never has two
+readers. The add-on answers "success" only when a read started.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from custom_components.svitgrid.eybond_at.harvest import run_eybond_harvest_loop
+from custom_components.svitgrid.eybond_at.read_now import StickReadNow, WritesUnderWay
+from custom_components.svitgrid.eybond_at.session import TransactionFailed
+
+from .test_eybond_at_harvest import (
+    SERIAL,
+    FakeCadence,
+    FakeHass,
+    FakeHub,
+    FakeSession,
+    FakeStore,
+    make_reading,
+)
+from .test_read_now import _hass_with, _send_poll_now
+
+
+class Reader:
+    """Counts the reads, and how many run at the same time."""
+
+    def __init__(self):
+        self.calls = self.now = self.most = 0
+        self.hold: asyncio.Event | None = None
+        self.error: Exception | None = None
+
+    async def read(self):
+        self.calls += 1
+        self.now += 1
+        self.most = max(self.most, self.now)
+        try:
+            if self.hold is not None:
+                await self.hold.wait()
+            await asyncio.sleep(0)
+            if self.error is not None:
+                raise self.error
+            return make_reading()
+        finally:
+            self.now -= 1
+
+
+class Bench:
+    def __init__(self, *, pn=None, here=True):
+        self.reader, self.store, self.hass = Reader(), FakeStore(), FakeHass()
+        self.hub = FakeHub({SERIAL: FakeSession()} if here else {})
+        self.hub.session_for_pn = self.hub.session_for
+        self.trigger = StickReadNow()
+        self.trigger.recent_s = 0
+        self.trigger.is_here = lambda: self.hub.session_for(SERIAL) is not None
+        self.trigger.writes = self.writes = WritesUnderWay()
+        self.app = _hass_with({"inv1": self.trigger})
+        self._route = {"collector_pn": SERIAL} if pn else {"inverter_serial": SERIAL}
+
+    async def __aenter__(self):
+        self._task = asyncio.ensure_future(
+            run_eybond_harvest_loop(
+                hass=self.hass,
+                hub=self.hub,
+                **self._route,
+                reader_factory=lambda _session: self.reader,
+                store=self.store,
+                # The regular read comes every 5 minutes: never in these tests.
+                cadence=FakeCadence(interval_s=300),
+                inverter_id="inv1",
+                read_now=self.trigger,
+            )
+        )
+        await settle()
+        return self
+
+    async def __aexit__(self, *_exc):
+        self._task.cancel()
+        await asyncio.gather(self._task, return_exceptions=True)
+
+    async def refresh(self):
+        client = await _send_poll_now(self.app, {"inverterId": "inv1"})
+        return client.ack_command.await_args.kwargs["body"]
+
+
+async def settle():
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize("pn", [None, "E50000200000000001"], ids=["registers", "pi30"])
+async def test_a_refresh_sends_one_reading_and_says_so(pn):
+    async with Bench(pn=pn) as b:
+        assert len(b.store.appended) == 1  # the regular one
+        body = await b.refresh()
+        await settle()
+        assert body["success"] is True
+        assert len(b.store.appended) == 2
+
+
+async def test_refreshes_during_a_read_share_it():
+    async with Bench() as b:
+        b.reader.hold = asyncio.Event()
+        first = await b.refresh()
+        others = [await b.refresh() for _ in range(3)]
+        assert [first["success"], *(o["success"] for o in others)] == [True] * 4
+        b.reader.hold.set()
+        await settle()
+        assert (b.reader.calls, b.reader.most) == (2, 1)
+
+
+async def test_a_refresh_right_after_a_reading_sends_no_other():
+    async with Bench() as b:
+        b.trigger.recent_s = 10
+        assert (await b.refresh())["success"] is True
+        await settle()
+        assert b.reader.calls == 1
+
+
+async def test_a_write_since_the_last_reading_makes_it_old():
+    async with Bench() as b:
+        b.trigger.recent_s = 10
+        with b.writes.running():
+            pass
+        assert (await b.refresh())["success"] is True
+        await settle()
+        assert b.reader.calls == 2
+
+
+async def test_a_failed_read_is_not_a_recent_reading():
+    async with Bench() as b:
+        b.trigger.recent_s = 10
+        with b.writes.running():
+            pass
+        b.reader.error = TransactionFailed("silent")
+        # The read started, so this is a success; the reading does not come.
+        assert (await b.refresh())["success"] is True
+        await settle()
+        b.reader.error = None
+        await b.refresh()
+        await settle()
+        assert b.reader.calls == 3
+        assert len(b.store.appended) == 2
+
+
+async def test_no_extra_read_while_a_write_runs():
+    async with Bench() as b:
+        with b.writes.running():
+            asked = asyncio.ensure_future(b.refresh())
+            await settle()
+            assert b.reader.calls == 1
+            assert not asked.done(), "nothing is promised before the read starts"
+        assert (await asked)["success"] is True
+        await settle()
+        assert b.reader.calls == 2
+
+
+async def test_a_long_write_fails_the_refresh_and_takes_it_back():
+    async with Bench() as b:
+        b.trigger.start_limit_s = 0.02
+        with b.writes.running():
+            body = await b.refresh()
+        assert (body["success"], body["reason"]) == (False, "bus_busy")
+        await settle()
+        assert b.reader.calls == 1, "a refresh that was answered as failed must not run later"
+        b.trigger.start_limit_s = 5
+        assert (await b.refresh())["success"] is True
+
+
+async def test_a_stick_that_is_away_fails_the_refresh_at_once():
+    async with Bench(here=False) as b:
+        body = await b.refresh()
+        assert (body["success"], body["reason"]) == (False, "stick_offline")
+        assert b.reader.calls == 0
+
+
+async def test_a_stick_that_leaves_before_the_read_fails_the_refresh():
+    async with Bench() as b:
+        b.trigger.is_here = lambda: True  # it was there when the refresh came
+        b.hub.connected.clear()
+        body = await asyncio.wait_for(b.refresh(), 2)
+        assert (body["success"], body["reason"]) == (False, "stick_offline")
+
+
+async def test_a_hub_that_never_started_fails_the_refresh():
+    client = await _send_poll_now(_hass_with({"inv1": StickReadNow()}), {"inverterId": "inv1"})
+    body = client.ack_command.await_args.kwargs["body"]
+    assert (body["success"], body["reason"]) == (False, "stick_offline")
+
+
+async def test_without_an_inverter_id_one_started_read_is_a_success():
+    async with Bench() as b:
+        app = _hass_with({"inv1": b.trigger, "away": StickReadNow()})
+        client = await _send_poll_now(app, {})
+        assert client.ack_command.await_args.kwargs["body"]["success"] is True
+
+
+async def test_the_regular_read_keeps_its_time(monkeypatch):
+    """A refresh neither moves nor doubles the next regular read."""
+    from custom_components.svitgrid.eybond_at import harvest
+
+    monkeypatch.setattr(harvest, "_clamp_interval", lambda _s: 0.2)
+    async with Bench() as b:
+        await asyncio.sleep(0.12)
+        await b.refresh()
+        await asyncio.sleep(0.13)  # 0.25 s: the regular one came at 0.2 s
+        assert b.reader.calls == 3
+
+
+async def test_the_writes_of_both_executors_are_seen():
+    from custom_components.svitgrid.executors.pi30_stick_executor import Pi30StickExecutor
+    from custom_components.svitgrid.executors.smg_settings_executor import (
+        EybondSmgSettingsExecutor,
+    )
+
+    seen = []
+
+    class Watched(Pi30StickExecutor):
+        async def _write(self, key, value, run, waits_end):
+            seen.append(self.writes.busy)
+            return {"ok": True}
+
+    pi30 = Watched(hub=None, pn="x", model_id="anern_evo_6200")
+    await pi30.write("maxChargeCurrent", 60)
+    assert (seen, pi30.writes.busy) == ([True], False)
+
+    smg = EybondSmgSettingsExecutor(
+        hub=SimpleNamespace(session_for=lambda _s: SimpleNamespace(write_register=None)),
+        inverter_serial=SERIAL,
+    )
+
+    async def dispatch_on(_session, command, _payload):
+        seen.append((command, smg.writes.busy))
+        return {"ok": True}
+
+    smg._dispatch_on = dispatch_on
+    await smg.dispatch("set_inverter_setting", {})
+    await smg.dispatch("read_inverter_settings", {})
+    assert seen[1:] == [("set_inverter_setting", True), ("read_inverter_settings", False)]
+    assert smg.writes.busy is False
+
+
+async def test_a_rule_write_is_seen():
+    from custom_components.svitgrid.executors.pi30_rule_executor import Pi30RuleExecutor
+
+    rule = Pi30RuleExecutor(
+        inverter_id="inv1", holds=None, now_ms=lambda: 0, hub=None, pn="x", model_id="m"
+    )
+
+    async def work():
+        return {"ok": rule.writes.busy}
+
+    assert await rule._in_turn(work) == {"ok": True}
+    assert rule.writes.busy is False

@@ -1096,6 +1096,10 @@ async def process_command(
     # (refused while a poll is already in flight: the logger takes one
     # connection). No inverterId targets every direct-harvest inverter.
     #
+    # An inverter behind a SmartESS Wi-Fi stick answers once its read starts.
+    # When none can start (the stick is away, or a write holds it), the ACK is
+    # a failure with the reason, and the app stops waiting (svitgrid D-3743).
+    #
     # An entity-relay inverter has no trigger: it republishes HA sensor states
     # on its own cadence, and reading those states sooner would not make the
     # sensors fresher, so the command stays a plain ACK.
@@ -1106,14 +1110,23 @@ async def process_command(
     if cmd_type == POLL_NOW_COMMAND:
         target = (command.get("payload") or {}).get("inverterId")
         triggers = find_triggers(hass, target if isinstance(target, str) else None)
+        failure: str | None = None
         if triggers:
-            refused = [inv_id for inv_id, t in triggers.items() if t.request() is None]
+            requests = {inv_id: t.request() for inv_id, t in triggers.items()}
+            reasons = await asyncio.gather(
+                *(triggers[inv_id].started(request) for inv_id, request in requests.items())
+            )
+            not_started = {i: r for i, r in zip(requests, reasons, strict=True) if r is not None}
             _LOGGER.info(
-                "poll_now: immediate read requested for %s (already reading: %s). cmd_id=%s",
+                "poll_now: immediate read requested for %s (already reading: %s, "
+                "not started: %s). cmd_id=%s",
                 sorted(triggers),
-                refused or "none",
+                [inv_id for inv_id, request in requests.items() if request is None] or "none",
+                not_started or "none",
                 cmd_id,
             )
+            if len(not_started) == len(triggers):
+                failure = next(iter(not_started.values()))
         else:
             _LOGGER.debug(
                 "poll_now acknowledged (no direct-harvest inverter — HA republishes on "
@@ -1124,7 +1137,9 @@ async def process_command(
             api_client=api_client,
             api_key=api_key,
             command_id=cmd_id,
-            success=True,
+            success=failure is None,
+            rejected=None if failure is None else False,
+            reason=failure,
             our_private_key=our_private_key,
             our_signing_key_id=our_signing_key_id,
             executor_version=executor_version,

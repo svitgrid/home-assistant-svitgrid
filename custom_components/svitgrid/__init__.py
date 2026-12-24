@@ -60,6 +60,7 @@ from .executors.edge_box import EdgeBoxExecutor
 from .executors.pi30_rule_executor import Pi30RuleExecutor
 from .executors.smg_settings_executor import EybondSmgSettingsExecutor
 from .executors.yaml_dispatcher import YamlDispatcher
+from .eybond_at.read_now import StickReadNow
 from .eybond_at.setup import is_eybond_harvest, start_eybond_hub
 from .file_log import async_ensure_file_log
 from .harvest.brand_commands import edge_inverter
@@ -1183,7 +1184,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.async_create_task(_reload_without_sticks(), "svitgrid_let_sticks_go")
 
     on_revoked = _key_revoked if has_stick else None
-    # "Read now" per direct-harvest inverter (button, panel, app poll_now).
+    # "Read now" per inverter that is read here (button, panel, app poll_now).
     read_now_triggers: dict[str, ReadNowTrigger] = {}
     # Last successful settings read per inverter, filled by the settings-sync
     # loop and served over the LAN by SvitgridSettingsView.
@@ -1233,6 +1234,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 eybond_inverters.append(
                     {"inverter_id": inverter_id, "harvest_config": harvest_config}
                 )
+                read_now_triggers[inverter_id] = StickReadNow()
             elif harvest_config:
                 # Direct-Modbus harvest path (SP-B): poll the inverter itself
                 # via the register spec instead of reading HA entities. Load the
@@ -1645,6 +1647,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     # inverter that never reports.
                     activity=activity,
                     held_only=held_only,
+                    read_now=read_now_triggers,
                 )
             except Exception:  # never block setup -- fail-open
                 _LOGGER.exception(
@@ -1710,6 +1713,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         inv["harvest_config"].get("battery_nominal_voltage", 24)
                     ),
                 )
+            for inv in eybond_inverters:
+                inverter_id = inv["inverter_id"]
+                read_now_triggers[inverter_id].writes = executors_by_inverter[inverter_id].writes
             kept = [
                 pi30_leaving.rule_executor(
                     hass,
