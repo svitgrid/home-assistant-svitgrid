@@ -350,7 +350,8 @@ def plan_set(
             if writes and (key := _out_of_order(unit)):
                 return SetRefused("pi30_order", key)
         else:
-            fresh = [k for k in writes if _is_new(k, hold, unit.held(k))]
+            # Also a key that needs no setter: the owner may have set this very value.
+            fresh = [k for k in family.keys if _is_new(k, hold, unit.held(k))]
             if key := _reading_out_of_order(fresh, unit):
                 return SetRefused("pi30_order", key)
             rows = _later_choice_wins(rows, fresh, unit)

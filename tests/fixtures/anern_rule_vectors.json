@@ -5619,6 +5619,396 @@
       ],
       "after": {"saved": {"cmdId": "cmd-1", "revertAtMs": 1798056600000, "unit": {"qid": "99999999999999"}, "values": {"outputPriority": {"prior": 1, "written": [2]}, "chargerPriority": {"prior": 1, "written": [2]}}}, "endedCmdIds": []},
       "result": {"ok": true, "settings": {"outputPriority": 2, "chargerPriority": 2}, "prev": {"outputPriority": 1, "chargerPriority": 1}}
+    },
+    {
+      "name": "max_charge_current_renewal_wants_the_choice_on_the_screen_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["already_set", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-1", "revertAtMs": 1798056600000, "unit": {"qid": "99999999999999"}, "values": {"maxChargeCurrent": {"prior": 60, "written": [80]}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-2", "name": "set_battery_charge_current", "payload": {"inverterId": "inv-anern", "setting": "maxChargeCurrent", "batteryChargeCurrentA": 100, "revertAtMs": 1798060200000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 46.0 42.0 56.4 54.0 2 30 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"maxChargeCurrent": {"prior": 100, "written": [100], "owner": true}}}, "endedCmdIds": ["cmd-1"]},
+      "result": {"ok": true, "skipped": "already_held", "settings": {"maxChargeCurrent": 100}, "prev": {"maxChargeCurrent": 100}}
+    },
+    {
+      "name": "max_charge_current_restore_keeps_the_choice_on_the_screen_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["restore", "restore_after_owner_change"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"maxChargeCurrent": {"prior": 100, "written": [100], "owner": true}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-9", "name": "restore_battery_charge_current", "payload": {"inverterId": "inv-anern", "setting": "maxChargeCurrent", "batteryChargeCurrentA": 100, "expectedBatteryChargeCurrentA": 100, "cmdId": "cmd-2"}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 46.0 42.0 56.4 54.0 2 30 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"}
+      ],
+      "after": {"saved": null, "endedCmdIds": ["cmd-2"]},
+      "result": {"ok": true, "skipped": "already_held", "settings": {"maxChargeCurrent": 100}}
+    },
+    {
+      "name": "max_charge_current_renewal_over_the_choice_on_the_screen_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["set", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"maxChargeCurrent": {"prior": 100, "written": [100], "owner": true}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-3", "name": "set_battery_charge_current", "payload": {"inverterId": "inv-anern", "setting": "maxChargeCurrent", "batteryChargeCurrentA": 120, "revertAtMs": 1798063800000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 46.0 42.0 56.4 54.0 2 30 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"},
+        {"send": "MCHGC120", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 46.0 42.0 56.4 54.0 2 30 120 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-3", "revertAtMs": 1798063800000, "unit": {"qid": "99999999999999"}, "values": {"maxChargeCurrent": {"prior": 100, "written": [120], "owner": true}}}, "endedCmdIds": ["cmd-2"]},
+      "result": {"ok": true, "settings": {"maxChargeCurrent": 120}, "prev": {"maxChargeCurrent": 100}}
+    },
+    {
+      "name": "max_charge_current_renewal_wants_the_choice_on_the_screen_24",
+      "modelId": "anern_evo_4200",
+      "covers": ["already_set", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-1", "revertAtMs": 1798056600000, "unit": {"qid": "99999999999999"}, "values": {"maxChargeCurrent": {"prior": 60, "written": [40]}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-2", "name": "set_battery_charge_current", "payload": {"inverterId": "inv-anern", "setting": "maxChargeCurrent", "batteryChargeCurrentA": 20, "revertAtMs": 1798060200000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 21.0 20.0 28.2 27.0 2 30 020 0 1 1 1 01 0 0 27.0 0 1 21.0 10 22.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"maxChargeCurrent": {"prior": 20, "written": [20], "owner": true}}}, "endedCmdIds": ["cmd-1"]},
+      "result": {"ok": true, "skipped": "already_held", "settings": {"maxChargeCurrent": 20}, "prev": {"maxChargeCurrent": 20}}
+    },
+    {
+      "name": "max_charge_current_restore_keeps_the_choice_on_the_screen_24",
+      "modelId": "anern_evo_4200",
+      "covers": ["restore", "restore_after_owner_change"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"maxChargeCurrent": {"prior": 20, "written": [20], "owner": true}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-9", "name": "restore_battery_charge_current", "payload": {"inverterId": "inv-anern", "setting": "maxChargeCurrent", "batteryChargeCurrentA": 20, "expectedBatteryChargeCurrentA": 20, "cmdId": "cmd-2"}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 21.0 20.0 28.2 27.0 2 30 020 0 1 1 1 01 0 0 27.0 0 1 21.0 10 22.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"}
+      ],
+      "after": {"saved": null, "endedCmdIds": ["cmd-2"]},
+      "result": {"ok": true, "skipped": "already_held", "settings": {"maxChargeCurrent": 20}}
+    },
+    {
+      "name": "max_charge_current_renewal_over_the_choice_on_the_screen_24",
+      "modelId": "anern_evo_4200",
+      "covers": ["set", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"maxChargeCurrent": {"prior": 20, "written": [20], "owner": true}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-3", "name": "set_battery_charge_current", "payload": {"inverterId": "inv-anern", "setting": "maxChargeCurrent", "batteryChargeCurrentA": 30, "revertAtMs": 1798063800000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 21.0 20.0 28.2 27.0 2 30 020 0 1 1 1 01 0 0 27.0 0 1 21.0 10 22.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"},
+        {"send": "MCHGC030", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 21.0 20.0 28.2 27.0 2 30 030 0 1 1 1 01 0 0 27.0 0 1 21.0 10 22.0"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-3", "revertAtMs": 1798063800000, "unit": {"qid": "99999999999999"}, "values": {"maxChargeCurrent": {"prior": 20, "written": [30], "owner": true}}}, "endedCmdIds": ["cmd-2"]},
+      "result": {"ok": true, "settings": {"maxChargeCurrent": 30}, "prev": {"maxChargeCurrent": 20}}
+    },
+    {
+      "name": "max_ac_charge_current_renewal_wants_the_choice_on_the_screen_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["already_set", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-1", "revertAtMs": 1798056600000, "unit": {"qid": "99999999999999"}, "values": {"maxAcChargeCurrent": {"prior": 30, "written": [50]}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-2", "name": "set_grid_charge_current", "payload": {"inverterId": "inv-anern", "setting": "maxAcChargeCurrent", "currentA": 40, "revertAtMs": 1798060200000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 46.0 42.0 56.4 54.0 2 40 060 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"maxAcChargeCurrent": {"prior": 40, "written": [40], "owner": true}}}, "endedCmdIds": ["cmd-1"]},
+      "result": {"ok": true, "skipped": "already_held", "settings": {"maxAcChargeCurrent": 40}, "prev": {"maxAcChargeCurrent": 40}}
+    },
+    {
+      "name": "max_ac_charge_current_restore_keeps_the_choice_on_the_screen_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["restore", "restore_after_owner_change"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"maxAcChargeCurrent": {"prior": 40, "written": [40], "owner": true}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-9", "name": "restore_grid_charge_current", "payload": {"inverterId": "inv-anern", "setting": "maxAcChargeCurrent", "currentA": 40, "expectedCurrentA": 40, "cmdId": "cmd-2"}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 46.0 42.0 56.4 54.0 2 40 060 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"}
+      ],
+      "after": {"saved": null, "endedCmdIds": ["cmd-2"]},
+      "result": {"ok": true, "skipped": "already_held", "settings": {"maxAcChargeCurrent": 40}}
+    },
+    {
+      "name": "max_ac_charge_current_renewal_over_the_choice_on_the_screen_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["set", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"maxAcChargeCurrent": {"prior": 40, "written": [40], "owner": true}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-3", "name": "set_grid_charge_current", "payload": {"inverterId": "inv-anern", "setting": "maxAcChargeCurrent", "currentA": 60, "revertAtMs": 1798063800000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 46.0 42.0 56.4 54.0 2 40 060 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"},
+        {"send": "MUCHGC060", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 46.0 42.0 56.4 54.0 2 60 060 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-3", "revertAtMs": 1798063800000, "unit": {"qid": "99999999999999"}, "values": {"maxAcChargeCurrent": {"prior": 40, "written": [60], "owner": true}}}, "endedCmdIds": ["cmd-2"]},
+      "result": {"ok": true, "settings": {"maxAcChargeCurrent": 60}, "prev": {"maxAcChargeCurrent": 40}}
+    },
+    {
+      "name": "max_charge_current_renewal_without_record_wants_the_choice_on_the_screen_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["already_set", "renewal", "record_lost"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": null, "endedCmdIds": []},
+      "command": {"id": "cmd-2", "name": "set_battery_charge_current", "payload": {"inverterId": "inv-anern", "setting": "maxChargeCurrent", "batteryChargeCurrentA": 100, "revertAtMs": 1798060200000, "cmdId": "cmd-1", "prev": {"maxChargeCurrent": 60}, "expectedBatteryChargeCurrentA": 80}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 46.0 42.0 56.4 54.0 2 30 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"maxChargeCurrent": {"prior": 100, "written": [100], "owner": true}}}, "endedCmdIds": ["cmd-1"]},
+      "result": {"ok": true, "skipped": "already_held", "settings": {"maxChargeCurrent": 100}, "prev": {"maxChargeCurrent": 100}}
+    },
+    {
+      "name": "pi30_thresholds_renewal_wants_the_back_to_grid_on_the_screen_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["set", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-1", "revertAtMs": 1798056600000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 46.0, "written": [48.0]}, "backToBatteryVoltage": {"prior": 54.0, "written": [56.0]}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-2", "name": "set_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 49.0, "backToBatteryVoltage": 57.0, "revertAtMs": 1798060200000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 49.0 42.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 56.0 0 1 49.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"},
+        {"send": "PBDV57.0", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 49.0 42.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 57.0 0 1 49.0 10 44.0"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 49.0, "written": [49.0], "owner": true}, "backToBatteryVoltage": {"prior": 54.0, "written": [57.0]}}}, "endedCmdIds": ["cmd-1"]},
+      "result": {"ok": true, "settings": {"backToGridVoltage": 49.0, "backToBatteryVoltage": 57.0}, "prev": {"backToGridVoltage": 49.0, "backToBatteryVoltage": 54.0}}
+    },
+    {
+      "name": "pi30_thresholds_restore_keeps_the_back_to_grid_on_the_screen_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["restore", "restore_after_owner_change"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 49.0, "written": [49.0], "owner": true}, "backToBatteryVoltage": {"prior": 54.0, "written": [57.0]}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-9", "name": "restore_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 49.0, "backToBatteryVoltage": 54.0, "expectedBackToGridVoltage": 49.0, "expectedBackToBatteryVoltage": 57.0, "cmdId": "cmd-2"}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 49.0 42.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 57.0 0 1 49.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"},
+        {"send": "PBDV54.0", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 49.0 42.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 54.0 0 1 49.0 10 44.0"}
+      ],
+      "after": {"saved": null, "endedCmdIds": ["cmd-2"]},
+      "result": {"ok": true, "settings": {"backToGridVoltage": 49.0, "backToBatteryVoltage": 54.0}}
+    },
+    {
+      "name": "pi30_thresholds_renewal_wants_the_back_to_grid_on_the_screen_24",
+      "modelId": "anern_evo_4200",
+      "covers": ["set", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-1", "revertAtMs": 1798056600000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 21.0, "written": [23.5]}, "backToBatteryVoltage": {"prior": 27.0, "written": [28.0]}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-2", "name": "set_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 24.0, "backToBatteryVoltage": 28.5, "revertAtMs": 1798060200000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 24.0 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 28.0 0 1 24.0 10 22.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"},
+        {"send": "PBDV28.5", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 24.0 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 28.5 0 1 24.0 10 22.0"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 24.0, "written": [24.0], "owner": true}, "backToBatteryVoltage": {"prior": 27.0, "written": [28.5]}}}, "endedCmdIds": ["cmd-1"]},
+      "result": {"ok": true, "settings": {"backToGridVoltage": 24.0, "backToBatteryVoltage": 28.5}, "prev": {"backToGridVoltage": 24.0, "backToBatteryVoltage": 27.0}}
+    },
+    {
+      "name": "pi30_thresholds_restore_keeps_the_back_to_grid_on_the_screen_24",
+      "modelId": "anern_evo_4200",
+      "covers": ["restore", "restore_after_owner_change"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 24.0, "written": [24.0], "owner": true}, "backToBatteryVoltage": {"prior": 27.0, "written": [28.5]}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-9", "name": "restore_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 24.0, "backToBatteryVoltage": 27.0, "expectedBackToGridVoltage": 24.0, "expectedBackToBatteryVoltage": 28.5, "cmdId": "cmd-2"}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 24.0 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 28.5 0 1 24.0 10 22.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"},
+        {"send": "PBDV27.0", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 24.0 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 27.0 0 1 24.0 10 22.0"}
+      ],
+      "after": {"saved": null, "endedCmdIds": ["cmd-2"]},
+      "result": {"ok": true, "settings": {"backToGridVoltage": 24.0, "backToBatteryVoltage": 27.0}}
+    },
+    {
+      "name": "pi30_thresholds_renewal_wants_the_back_to_battery_on_the_screen_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["set", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-1", "revertAtMs": 1798056600000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 50.0, "written": [45.0], "owner": true}, "backToBatteryVoltage": {"prior": 54.0, "written": [52.0]}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-2", "name": "set_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 44.0, "backToBatteryVoltage": 49.0, "revertAtMs": 1798060200000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 45.0 42.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 49.0 0 1 45.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"},
+        {"send": "PBCV44.0", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 44.0 42.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 49.0 0 1 44.0 10 44.0"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 50.0, "written": [44.0]}, "backToBatteryVoltage": {"prior": 49.0, "written": [49.0], "owner": true}}}, "endedCmdIds": ["cmd-1"]},
+      "result": {"ok": true, "settings": {"backToGridVoltage": 44.0, "backToBatteryVoltage": 49.0}, "prev": {"backToGridVoltage": 50.0, "backToBatteryVoltage": 49.0}}
+    },
+    {
+      "name": "pi30_thresholds_restore_keeps_the_back_to_battery_on_the_screen_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["restore", "restore_after_owner_change"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 50.0, "written": [44.0]}, "backToBatteryVoltage": {"prior": 49.0, "written": [49.0], "owner": true}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-9", "name": "restore_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 50.0, "backToBatteryVoltage": 49.0, "expectedBackToGridVoltage": 44.0, "expectedBackToBatteryVoltage": 49.0, "cmdId": "cmd-2"}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 44.0 42.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 49.0 0 1 44.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"}
+      ],
+      "after": {"saved": null, "endedCmdIds": ["cmd-2"]},
+      "result": {"ok": true, "skipped": "superseded", "settings": {"backToGridVoltage": 44.0, "backToBatteryVoltage": 49.0}, "left": {"backToGridVoltage": 44.0}}
+    },
+    {
+      "name": "pi30_thresholds_renewal_over_the_back_to_battery_on_the_screen_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["set", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 50.0, "written": [44.0]}, "backToBatteryVoltage": {"prior": 49.0, "written": [49.0], "owner": true}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-3", "name": "set_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 43.0, "backToBatteryVoltage": 53.0, "revertAtMs": 1798063800000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 44.0 42.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 49.0 0 1 44.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"},
+        {"send": "PBCV43.0", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 43.0 42.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 49.0 0 1 43.0 10 44.0"},
+        {"send": "PBDV53.0", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 43.0 42.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 53.0 0 1 43.0 10 44.0"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-3", "revertAtMs": 1798063800000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 50.0, "written": [43.0]}, "backToBatteryVoltage": {"prior": 49.0, "written": [53.0], "owner": true}}}, "endedCmdIds": ["cmd-2"]},
+      "result": {"ok": true, "settings": {"backToGridVoltage": 43.0, "backToBatteryVoltage": 53.0}, "prev": {"backToGridVoltage": 50.0, "backToBatteryVoltage": 49.0}}
+    },
+    {
+      "name": "pi30_thresholds_restore_back_to_battery_on_the_screen_wins_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["restore", "restore_after_owner_change"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-3", "revertAtMs": 1798063800000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 50.0, "written": [43.0]}, "backToBatteryVoltage": {"prior": 49.0, "written": [53.0], "owner": true}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-9", "name": "restore_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 50.0, "backToBatteryVoltage": 49.0, "expectedBackToGridVoltage": 43.0, "expectedBackToBatteryVoltage": 53.0, "cmdId": "cmd-3"}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 43.0 42.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 53.0 0 1 43.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"},
+        {"send": "PBDV49.0", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 43.0 42.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 49.0 0 1 43.0 10 44.0"}
+      ],
+      "after": {"saved": null, "endedCmdIds": ["cmd-3"]},
+      "result": {"ok": true, "settings": {"backToGridVoltage": 43.0, "backToBatteryVoltage": 49.0}, "left": {"backToGridVoltage": 43.0}}
+    },
+    {
+      "name": "pi30_thresholds_renewal_wants_one_of_two_choices_out_of_order_48",
+      "modelId": "anern_evo_6200",
+      "covers": ["refused", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-1", "revertAtMs": 1798056600000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 43.0, "written": [45.0]}, "backToBatteryVoltage": {"prior": 54.0, "written": [52.0]}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-2", "name": "set_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 44.0, "backToBatteryVoltage": 49.0, "revertAtMs": 1798060200000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 50.0 42.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 49.0 0 1 50.0 10 44.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-1", "revertAtMs": 1798056600000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 43.0, "written": [45.0]}, "backToBatteryVoltage": {"prior": 54.0, "written": [52.0]}}}, "endedCmdIds": []},
+      "result": {"ok": false, "error": "pi30_order", "key": "backToBatteryVoltage", "held": 49.0, "settings": {"backToGridVoltage": 50.0, "backToBatteryVoltage": 49.0}}
+    },
+    {
+      "name": "pi30_thresholds_renewal_wants_the_back_to_battery_on_the_screen_24",
+      "modelId": "anern_evo_4200",
+      "covers": ["set", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-1", "revertAtMs": 1798056600000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 25.0, "written": [22.0], "owner": true}, "backToBatteryVoltage": {"prior": 27.0, "written": [26.0]}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-2", "name": "set_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 21.5, "backToBatteryVoltage": 24.5, "revertAtMs": 1798060200000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 22.0 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 24.5 0 1 22.0 10 22.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"},
+        {"send": "PBCV21.5", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 21.5 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 24.5 0 1 21.5 10 22.0"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 25.0, "written": [21.5]}, "backToBatteryVoltage": {"prior": 24.5, "written": [24.5], "owner": true}}}, "endedCmdIds": ["cmd-1"]},
+      "result": {"ok": true, "settings": {"backToGridVoltage": 21.5, "backToBatteryVoltage": 24.5}, "prev": {"backToGridVoltage": 25.0, "backToBatteryVoltage": 24.5}}
+    },
+    {
+      "name": "pi30_thresholds_restore_keeps_the_back_to_battery_on_the_screen_24",
+      "modelId": "anern_evo_4200",
+      "covers": ["restore", "restore_after_owner_change"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 25.0, "written": [21.5]}, "backToBatteryVoltage": {"prior": 24.5, "written": [24.5], "owner": true}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-9", "name": "restore_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 25.0, "backToBatteryVoltage": 24.5, "expectedBackToGridVoltage": 21.5, "expectedBackToBatteryVoltage": 24.5, "cmdId": "cmd-2"}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 21.5 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 24.5 0 1 21.5 10 22.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"}
+      ],
+      "after": {"saved": null, "endedCmdIds": ["cmd-2"]},
+      "result": {"ok": true, "skipped": "superseded", "settings": {"backToGridVoltage": 21.5, "backToBatteryVoltage": 24.5}, "left": {"backToGridVoltage": 21.5}}
+    },
+    {
+      "name": "pi30_thresholds_renewal_over_the_back_to_battery_on_the_screen_24",
+      "modelId": "anern_evo_4200",
+      "covers": ["set", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-2", "revertAtMs": 1798060200000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 25.0, "written": [21.5]}, "backToBatteryVoltage": {"prior": 24.5, "written": [24.5], "owner": true}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-3", "name": "set_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 21.0, "backToBatteryVoltage": 28.0, "revertAtMs": 1798063800000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 21.5 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 24.5 0 1 21.5 10 22.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"},
+        {"send": "PBCV21.0", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 21.0 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 24.5 0 1 21.0 10 22.0"},
+        {"send": "PBDV28.0", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 21.0 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 28.0 0 1 21.0 10 22.0"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-3", "revertAtMs": 1798063800000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 25.0, "written": [21.0]}, "backToBatteryVoltage": {"prior": 24.5, "written": [28.0], "owner": true}}}, "endedCmdIds": ["cmd-2"]},
+      "result": {"ok": true, "settings": {"backToGridVoltage": 21.0, "backToBatteryVoltage": 28.0}, "prev": {"backToGridVoltage": 25.0, "backToBatteryVoltage": 24.5}}
+    },
+    {
+      "name": "pi30_thresholds_restore_back_to_battery_on_the_screen_wins_24",
+      "modelId": "anern_evo_4200",
+      "covers": ["restore", "restore_after_owner_change"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-3", "revertAtMs": 1798063800000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 25.0, "written": [21.0]}, "backToBatteryVoltage": {"prior": 24.5, "written": [28.0], "owner": true}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-9", "name": "restore_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 25.0, "backToBatteryVoltage": 24.5, "expectedBackToGridVoltage": 21.0, "expectedBackToBatteryVoltage": 28.0, "cmdId": "cmd-3"}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 21.0 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 28.0 0 1 21.0 10 22.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"},
+        {"send": "PBDV24.5", "reply": "ACK"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 21.0 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 24.5 0 1 21.0 10 22.0"}
+      ],
+      "after": {"saved": null, "endedCmdIds": ["cmd-3"]},
+      "result": {"ok": true, "settings": {"backToGridVoltage": 21.0, "backToBatteryVoltage": 24.5}, "left": {"backToGridVoltage": 21.0}}
+    },
+    {
+      "name": "pi30_thresholds_renewal_wants_one_of_two_choices_out_of_order_24",
+      "modelId": "anern_evo_4200",
+      "covers": ["refused", "renewal"],
+      "host": {"nowMs": 1798048800000, "link": "up", "saved": {"cmdId": "cmd-1", "revertAtMs": 1798056600000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 21.0, "written": [22.0]}, "backToBatteryVoltage": {"prior": 27.0, "written": [26.0]}}}, "endedCmdIds": []},
+      "command": {"id": "cmd-2", "name": "set_pi30_thresholds", "payload": {"inverterId": "inv-anern", "backToGridVoltage": 21.5, "backToBatteryVoltage": 24.5, "revertAtMs": 1798060200000}},
+      "lines": [
+        {"send": "QMN", "reply": "VMII-NXPW5KW"},
+        {"send": "QPIRI", "reply": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 25.0 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 24.5 0 1 25.0 10 22.0"},
+        {"send": "QFLAG", "reply": "EakuvxyzDbj"},
+        {"send": "QID", "reply": "99999999999999"}
+      ],
+      "after": {"saved": {"cmdId": "cmd-1", "revertAtMs": 1798056600000, "unit": {"qid": "99999999999999"}, "values": {"backToGridVoltage": {"prior": 21.0, "written": [22.0]}, "backToBatteryVoltage": {"prior": 27.0, "written": [26.0]}}}, "endedCmdIds": []},
+      "result": {"ok": false, "error": "pi30_order", "key": "backToBatteryVoltage", "held": 24.5, "settings": {"backToGridVoltage": 25.0, "backToBatteryVoltage": 24.5}}
     }
   ]
 }

@@ -246,16 +246,17 @@
       "A set needs a deadline in the future. Without one, or after it, the answer is bad_payload. With no clock it is clock_unset. Neither sends anything.",
       "The host reads QMN, QPIRI, QFLAG and QID first. A setter goes out once. A command starts again, once, only when a needed read was lost and no setter has gone out.",
       "An id runs once. A set whose id is over holds nothing: ok false, skipped superseded, no error. A set with the id of the record sends nothing: it is already_held, or pi30_write_unconfirmed when the unit does not hold its values.",
-      "The host saves the row of a key before it sends the setter of that key. It saves only the keys that it writes.",
+      "The host saves the row of a key before it sends the setter of that key. It adds a row only for a key that it writes.",
       "The prior value of a key is the prior in the record while the unit holds that value or a written one. When the unit holds another value, the owner changed it, and that value is the prior, with owner true. A key that the record does not have counts as changed by the owner in the same way.",
       "A host with no record reads prev, the expected values and cmdId. When cmdId is not over, a payload with only some of these fields is bad_payload, and prev must be inside the bounds. Then, when nothing refuses the set, the host first saves the record that they describe: cmdId, the deadline of this set, prev as the prior values, the expected values as written. From there the set is a renewal of that record, with every rule of one.",
       "A set that would replace a prior value of CSO (chargerPriority 0) is refused with pi30_cso_unavailable, and one of FUL (backToBatteryVoltage 0) with pi30_not_offered. Nobody has seen a way back to either on this connection. No rule writes CSO or FUL.",
       "A set that starts a new hold and writes a voltage is refused with pi30_order when cut-off, back to grid and back to battery on the unit are already out of order, also when it writes only one of them. A restore could not give that one back. Of the first pair that is out of order, key is the later one in the order cut-off, back to grid, back to battery. FUL stays out of the order.",
-      "A renewal that writes a voltage is refused with pi30_order when the current readings that it would save as prior values are out of order with each other or with the cut-off.",
+      "A renewal that writes a voltage is refused with pi30_order when the current readings that it would save as prior values, for keys with and without a setter, are out of order with each other or with the cut-off.",
       "The setters of a set: outputPriority, then chargerPriority. Back to grid goes first when its new value is below the back to battery on the unit, otherwise back to battery goes first."
     ],
     "renewal": [
       "A renewal is a set over a record, from the same event or another one. A renewal that succeeds takes the new id and deadline, and the old id is over.",
+      "A renewal that succeeds updates every row of the record, also the row of a key that needs no setter because the unit already holds the new value. When the owner put that value there, it is a later choice of the owner and it wins: it is the prior with owner true, and written has that value. An older mark on the other voltage goes when the two prior values are out of order.",
       "A renewal that fails keeps the old id and deadline."
     ],
     "result": [
