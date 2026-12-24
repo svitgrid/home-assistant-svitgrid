@@ -26,7 +26,7 @@ from homeassistant.helpers import aiohttp_client
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
-from . import stick_issues
+from . import stick_issues, stick_port
 from .activity import ActivityTracker
 from .api_client import SvitgridApiClient, async_integration_version
 from .battery_maintenance import battery_maintenance_store
@@ -1028,6 +1028,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             state["eybond_hub"] = None  # a pairing form starts its own
         await hub.stop()
         _LOGGER.info("The station was deleted, so its Wi-Fi sticks are not called any more")
+        hass.async_create_task(stick_port.async_pass_on(hass, entry), "svitgrid_pass_port_on")
 
     lifecycle = None
     # Task 3: shared MqttControlState, constructed in the `if inverters:` block
@@ -2153,6 +2154,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     also clears the island Telegram state, and the station's island rules
     and household state go with it (svitgrid D-2328). An island history
     upload it left unfinished goes on, on its own key (svitgrid D-2341)."""
+    hass.async_create_task(stick_port.async_pass_on(hass, entry), "svitgrid_pass_port_on")
     stick_issues.async_clear(hass, entry)
     _remove_panel_if_last(hass, entry)
     await _hand_over_history_upload(hass, entry)

@@ -32,6 +32,11 @@
   the phone could not keep it. Now it closes the connection and stops calling
   as soon as the cloud reports the deletion. Pair Home Assistant again to read
   the inverter here (svitgrid D-3743).
+- **Pair Home Assistant again right after you deleted the station, and the
+  Wi-Fi stick is read.** The deleted station held the network port for up to 10
+  more minutes, until the cloud told it of the deletion. The new station then
+  read no stick until Home Assistant restarted. Now it starts to read as soon
+  as the port is free (svitgrid D-3743).
 - **"Add an inverter" offers the Wi-Fi stick.** The form read a connection it
   never asked for. The inverter is made from its preset, so the cloud knows its
   model and accepts its settings.

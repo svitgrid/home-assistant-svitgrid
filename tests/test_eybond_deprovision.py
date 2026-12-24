@@ -9,11 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import socket
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 
-from custom_components.svitgrid import async_setup_entry, async_unload_entry
+from custom_components.svitgrid import (
+    async_remove_entry,
+    async_setup_entry,
+    async_unload_entry,
+)
 from custom_components.svitgrid.api_client import (
     DeviceEvicted,
     DeviceStopped,
@@ -42,8 +48,12 @@ class Station:
         self.poll = asyncio.Event()  # the cloud answers the poll once it is set
         self.answer: object = DeviceEvicted("Device key revoked (owner household removed)")
         self.entries: list = []
+        self.living: set[str] = set()  # the keys of stations that are not deleted
+        self.port = 0  # of the hub: any free one
 
-        async def poll(**_kw):
+        async def poll(*, api_key, **_kw):
+            if api_key in self.living:
+                await asyncio.Event().wait()
             await self.poll.wait()
             self.poll.clear()
             if isinstance(self.answer, Exception):
@@ -57,7 +67,7 @@ class Station:
         config = {
             "protocol": "eybond_at",
             "listen_host": "127.0.0.1",
-            "listen_port": 0,
+            "listen_port": self.port,
             "announce_target": "127.0.0.1",
             "announce_port": self.udp_port,
             "advertised_ip": "127.0.0.1",
@@ -73,9 +83,36 @@ class Station:
     def state(self, entry):
         return self.hass.data[DOMAIN][entry.entry_id]
 
+    def hub(self, entry):
+        """None too while the entry reloads."""
+        return self.hass.data[DOMAIN].get(entry.entry_id, {}).get("eybond_hub")
+
     async def start(self, entry):
-        assert await async_setup_entry(self.hass, entry)
+        async with entry.setup_lock:
+            entry.mock_state(self.hass, ConfigEntryState.SETUP_IN_PROGRESS)
+            assert await async_setup_entry(self.hass, entry)
+            entry.mock_state(self.hass, ConfigEntryState.LOADED)
         return self.state(entry)["eybond_hub"]
+
+    def pair_again(self, stick, **data):
+        """The owner deleted the station and pairs at once. The add-on has not
+        heard of the deletion yet."""
+        self.living.add("new-key")
+        return self.entry(stick, device="ed-2", entry_id="e2", api_key="new-key", **data)
+
+    def reload_for_real(self):
+        """Makes a reload do what Home Assistant does. Returns who was reloaded."""
+        reloaded = []
+
+        async def reload(entry_id):
+            entry = self.hass.config_entries.async_get_entry(entry_id)
+            reloaded.append(entry_id)
+            async with entry.setup_lock:
+                await async_unload_entry(self.hass, entry)
+            await self.start(entry)
+
+        self.hass.config_entries.async_reload.side_effect = reload
+        return reloaded
 
     async def is_called(self) -> bool:
         await asyncio.sleep(CALLS_EVERY_S)  # one that is on its way
@@ -263,3 +300,83 @@ async def test_a_stick_that_redials_while_the_hub_stops_is_not_let_in(station):
             station.poll.set()
             await until(lambda: refused)
     assert not await station.is_called()
+
+
+def a_free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.mark.parametrize("stick", [ANENJI, ANERN], ids=["anenji", "anern"])
+async def test_a_station_paired_again_before_the_answer_gets_the_stick(station, stick):
+    """Delete, pair the same stick, and only then the 410 of the old station."""
+    station.port = a_free_port()
+    reloaded = station.reload_for_real()
+    old = station.entry(stick)
+    assert await station.start(old) is not None
+    new = station.pair_again(stick)
+    assert await station.start(new) is None, "the old hub has the port"
+    station.poll.set()
+    await until(lambda: station.hub(new) is not None)
+    assert station.state(old)["eybond_hub"] is None
+    assert reloaded == ["e2"]
+    async with a_stick(station.port):
+        await until(lambda: station.hub(new).sessions)
+    assert await station.is_called()
+
+
+async def test_the_answer_comes_while_the_new_station_starts(station):
+    station.port = a_free_port()
+    reloaded = station.reload_for_real()
+    old = station.entry(ANENJI)
+    await station.start(old)
+    real = eybond_setup.start_eybond_hub
+
+    async def slowly(**kw):
+        try:
+            return await real(**kw)
+        finally:
+            station.poll.set()
+            await until(lambda: station.state(old)["eybond_hub"] is None)
+
+    new = station.pair_again(ANENJI)
+    with patch(ROOT + "start_eybond_hub", slowly):
+        assert await station.start(new) is None
+    await until(lambda: reloaded == ["e2"] and station.hub(new) is not None)
+    assert await station.is_called()
+
+
+async def test_the_old_entry_is_removed_before_the_answer(station):
+    station.port = a_free_port()
+    reloaded = station.reload_for_real()
+    old = station.entry(ANENJI)
+    await station.start(old)
+    new = station.pair_again(ANENJI)
+    assert await station.start(new) is None
+    await async_unload_entry(station.hass, old)
+    await async_remove_entry(station.hass, old)
+    await until(lambda: station.hub(new) is not None)
+    assert reloaded == ["e2"]
+
+
+async def test_only_a_living_station_that_waits_for_the_port_is_reloaded(station):
+    reloaded = station.reload_for_real()
+    old = station.entry(ANENJI)
+    await station.start(old)
+    has_one = station.pair_again(ANENJI)  # another port, so it has its hub
+    assert await station.start(has_one) is not None
+    no_stick = station.entry(ANENJI, device="ed-3", entry_id="e3", api_key="new-key")
+    relay = {**no_stick.data["inverters"][0], "harvest_config": None}
+    station.hass.config_entries.async_update_entry(
+        no_stick, data={**no_stick.data, "inverters": [relay]}
+    )
+    await station.start(no_stick)
+    deleted = station.entry(ANERN, device="ed-4", entry_id="e4", api_key="new-key")
+    await station.start(deleted)
+    station.state(deleted)["lifecycle"].deprovision("gone", "2026-12-24T00:00:00Z")
+    await until(lambda: station.state(deleted)["eybond_hub"] is None)
+    station.poll.set()
+    await until(lambda: station.state(old)["eybond_hub"] is None)
+    await asyncio.sleep(0.1)
+    assert reloaded == []
