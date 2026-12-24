@@ -413,6 +413,7 @@ class SmgSettingsExecutor(BaseExecutor):
         protocol_number: int,
         nominal_pack_voltage: int,
         device_type: int | None = None,
+        firmware: str | None = None,
         timeout_s: float = 5.0,
     ) -> None:
         self._link = link
@@ -429,6 +430,7 @@ class SmgSettingsExecutor(BaseExecutor):
             protocol_number=protocol_number,
             nominal_pack_voltage=nominal_pack_voltage,
             device_type=device_type,
+            firmware=firmware,
         )
 
     def _by_key(self, key: str) -> SmgSetting | None:
@@ -1152,7 +1154,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                 # D-4266: the allowlist decides, against the type and the
                 # firmware read just now.
                 build = None
-                if allowlist.needs_firmware(number[0], row.key):
+                if allowlist.needs_firmware(number[0], row.key, device[0]):
                     live = await self._live_identity(session)
                     if live is None or live[0] != device[0]:
                         return None
@@ -1313,7 +1315,9 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         # svitgrid D-4092 (R-105): no public source backs these rows on 0x7804.
         # A restore writes back the unit's own prior value, so it still runs.
         if not request.restore and any(
-            smg_no_public_source(current["protocolNumber"], current.get("deviceType"), key)
+            smg_no_public_source(
+                current["protocolNumber"], current.get("deviceType"), key, current.get("firmware")
+            )
             for key in keys
         ):
             raise SmgRuleRefused(NO_PUBLIC_SOURCE)
@@ -1344,6 +1348,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             nominal_pack_voltage=self._nominal_pack_voltage,
             # A restore needs the rows the source lock drops from the catalogue.
             device_type=None if request.restore else current.get("deviceType"),
+            firmware=None if request.restore else current.get("firmware"),
             timeout_s=self._timeout_s,
         )
         # D-4097: on protocols 1, 2 and Com A11 the rule keys are battery
@@ -1448,7 +1453,9 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             if not isinstance(key, str):
                 return {"ok": False, "readBack": None, "message": "Unknown setting"}
             # svitgrid D-4092 (R-105): the live device type decides, before any read.
-            if smg_no_public_source(protocol_number, current.get("deviceType"), key):
+            if smg_no_public_source(
+                protocol_number, current.get("deviceType"), key, current.get("firmware")
+            ):
                 return {"ok": False, "readBack": None, "message": NO_PUBLIC_SOURCE_DETAIL}
             if key in MANUAL_SMG_BY_KEY and (
                 not self._inverter_id
@@ -1494,6 +1501,7 @@ class EybondSmgSettingsExecutor(BaseExecutor):
             protocol_number=protocol_number,
             nominal_pack_voltage=self._nominal_pack_voltage,
             device_type=current.get("deviceType"),
+            firmware=current.get("firmware"),
             timeout_s=self._timeout_s,
         )
         # D-4266: each control joins the catalogue only where the allowlist
@@ -1527,7 +1535,11 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                 P11_PRIORITIES
             ):
                 live = await self._live_identity(session, firmware=False)
-                if live is None or allowlist.allows(protocol_number, live[0], None, key) is None:
+                # svitgrid D-4266: an entry that opens the priority for one
+                # build needs the build read just now.
+                if live is not None and allowlist.needs_firmware(protocol_number, key, live[0]):
+                    live = await self._live_identity(session)
+                if live is None or allowlist.allows(protocol_number, *live, key) is None:
                     return {"ok": False, "readBack": None, "message": "Inverter identity changed"}
             inner.settings.extend(allowed_settings(current, P11_PRIORITIES, pack))
         result = await inner.dispatch(command_name, payload)

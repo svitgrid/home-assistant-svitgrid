@@ -151,7 +151,7 @@ def test_a_firmware_rule_tells_the_host_to_read_the_firmware():
     assert needs_firmware(1, "overloadRestartP1")
     assert needs_firmware(2, "batteryTypeP2")
     assert not needs_firmware(1, "backlight")
-    assert not needs_firmware(11, "outputPriorityP11")
+    assert not needs_firmware(11, "outputPriorityP11", 0x7803)
     assert governs(1) and governs(2) and governs(11)
     assert not any(governs(p) for p in (3, 4, 5, 6))
 
@@ -207,3 +207,67 @@ def test_a_closed_level_does_not_open_and_a_new_firmware_opens_only_its_keys(mon
     assert allows(1, 0x3501, _P1_NEW, "outputPriorityP1") is not None
     assert allows(1, 0x3501, _P1_NEW, "chargerPriorityP1") is None
     assert allows(1, 0x3501, _P1, "outputPriorityP1") is None
+
+
+# ── the rows the evidence of 2026-12-24 opens (svitgrid D-4266) ───────────
+
+
+def test_the_evidence_opens_0x3501_a6250424v1_with_its_codes_and_packs():
+    fw = "3501_A6250424v1"
+    assert allows(1, 0x3501, fw, "outputPriorityP1").codes == (0, 1, 2, 3, 4)
+    assert allows(1, 0x3501, fw, "chargerPriorityP1").codes == (1, 2, 3)
+    assert allows(1, 0x3501, fw, "batteryTypeP1").codes == (0, 1, 2, 4, 6, 8)
+    assert allows(1, 0x3501, fw, "maxDischargeCurrentP1").max == 500
+    bulk = allows(1, 0x3501, fw, "maxChargeVoltageP1")
+    assert bulk.accepts(280, pack=24)
+    assert not bulk.accepts(280, pack=48)
+    assert allows(1, 0x3501, fw, "maxChargeCurrentP1") is None
+    assert allows(1, 0x3501, _P1_NEW, "outputPriorityP1") is None
+
+
+def test_the_evidence_opens_0x3700_mains_current_on_its_build_only():
+    assert allows(1, 0x3700, "3700_A6250424v1", "maxMainsChargeCurrentP1").max == 800
+    assert allows(1, 0x3700, "3700_A6251127v1", "maxMainsChargeCurrentP1") is None
+    assert allows(1, 0x3700, None, "maxMainsChargeCurrentP1") is None
+
+
+def test_the_evidence_opens_the_p11_priorities_on_the_builds_it_names():
+    opened = {
+        (0x7801, "7801_A6260126v1"): (0, 1, 2, 3, 4),
+        (0x7801, "7801_A6251208v1"): (0, 1, 2, 3, 4),
+        (0x7901, "7901_A6260126v1"): (0, 1, 2, 3),
+        (0x7901, "7901_A6251208v1"): (0, 1, 2, 3),
+        (0x7903, "7903_A6260126v1"): (0, 1, 2, 3, 4),
+        (0x7904, "7904_A6260424v1"): (0, 1, 2, 3, 4),
+    }
+    for (device, fw), codes in opened.items():
+        assert allows(11, device, fw, "outputPriorityP11").codes == codes, fw
+    assert allows(11, 0x7901, "7901_A6260126v1", "chargerPriorityP11").codes == (1, 2, 3)
+    assert allows(11, 0x7801, "7801_A6260126v1", "chargerPriorityP11") is None
+    for device, fw in (
+        (0x7801, "7801_A6250708v1"),
+        (0x7801, None),
+        (0x7901, "7901_A6250521v2"),
+        (0x7903, "7903_A6260424v1"),
+        (0x7904, "7904_A6260126v1"),
+    ):
+        assert allows(11, device, fw, "outputPriorityP11") is None, fw
+    assert allows(11, 0x7904, "7904_A6260424v1", "op2OverloadWarningP11").max == 100
+
+
+def test_an_entry_for_one_build_asks_for_the_firmware_on_its_own_type_only():
+    assert needs_firmware(11, "outputPriorityP11", 0x7801)
+    assert needs_firmware(11, "outputPriorityP11")
+    assert not needs_firmware(11, "outputPriorityP11", 0x7803)
+    assert not needs_firmware(11, "batteryTypeP11", 0x7801)
+    assert needs_firmware(11, "batteryTypeP11", 0x7804)
+
+
+def test_0x7804_keeps_no_public_source_on_every_build_but_the_named_one():
+    fw = "7804_A6260126v1"
+    for key in ("buzzerMode", "batteryTypeP11"):
+        assert not no_public_source(11, 0x7804, fw, key)
+        assert no_public_source(11, 0x7804, "7804_A6251208v1", key)
+        assert no_public_source(11, 0x7804, None, key)
+    assert allows(11, 0x7804, fw, "batteryTypeP11").codes == (0, 1, 2, 4, 6, 8)
+    assert no_public_source(11, 0x7804, fw, "maxChargeCurrent")

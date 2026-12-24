@@ -841,7 +841,10 @@ def _smg_rule_actions_for(identity, config: dict) -> list[str]:
         # svitgrid D-4092 (R-105): no public source backs the three actions'
         # rows on this device type.
         if smg_no_public_source(
-            protocol, getattr(identity, "device_type", None), "maxChargeCurrent"
+            protocol,
+            getattr(identity, "device_type", None),
+            "maxChargeCurrent",
+            (getattr(identity, "firmware", "") or "").strip() or None,
         ):
             return []
         return list(SMG_RULE_ACTIONS)

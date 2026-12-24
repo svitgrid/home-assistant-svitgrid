@@ -1423,6 +1423,585 @@
           "evidence": "https://github.com/groove-max/ha-eybond-local/blob/3670dcc4241b36f1728100303818f385bdf2641e/custom_components/eybond_local/protocol_catalogs/register_schemas/modbus_smg/models/anenji_anj_4200w_24v_w.json"
         }
       ]
+    },
+    {
+      "id": "p1-3501-A6250424v1",
+      "protocol": 1,
+      "deviceTypes": [
+        13569
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": "3501_A6250424v1",
+      "noPublicSource": false,
+      "evidence": "D-4266 merged verdicts 2026-12-24: OPEN rows of 0x3501 (public writes with read-back on this device type; 14 fleet units on this build hold the public defaults). 12 V and 48 V voltage rows stay closed.",
+      "keys": [
+        {
+          "key": "outputPriorityP1",
+          "address": 301,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "acInputRangeP1",
+          "address": 302,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "buzzerModeP1",
+          "address": 303,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "overloadRestartP1",
+          "address": 308,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "overTempRestartP1",
+          "address": 309,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "overloadBypassP1",
+          "address": 310,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "outputVoltageP1",
+          "address": 320,
+          "level": "W+R",
+          "codes": [
+            2200,
+            2300,
+            2400
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-7267501073"
+        },
+        {
+          "key": "outputFrequencyP1",
+          "address": 321,
+          "level": "W+R",
+          "codes": [
+            5000,
+            6000
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-7267501073"
+        },
+        {
+          "key": "batteryTypeP1",
+          "address": 322,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            4,
+            6,
+            8
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "maxChargeVoltageP1",
+          "address": 324,
+          "level": "W+R",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": {
+            "24": [
+              240,
+              300
+            ]
+          },
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/17#issuecomment-6442857765"
+        },
+        {
+          "key": "floatChargeVoltageP1",
+          "address": 325,
+          "level": "W+R",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": {
+            "24": [
+              240,
+              300
+            ]
+          },
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/17#issuecomment-6442857765"
+        },
+        {
+          "key": "backToBatteryVoltageP1",
+          "address": 326,
+          "level": "W+R",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": {
+            "24": [
+              0,
+              306
+            ]
+          },
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/17#issuecomment-6442857765"
+        },
+        {
+          "key": "lowVoltageCutoffOnMainsP1",
+          "address": 327,
+          "level": "W+R",
+          "codes": null,
+          "min": null,
+          "max": null,
+          "packs": {
+            "24": [
+              220,
+              286
+            ]
+          },
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/17#issuecomment-6442857765"
+        },
+        {
+          "key": "bulkTimeP1",
+          "address": 330,
+          "level": "W+R",
+          "codes": null,
+          "min": 0,
+          "max": 900,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "chargerPriorityP1",
+          "address": 331,
+          "level": "W+R",
+          "codes": [
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "maxMainsChargeCurrentP1",
+          "address": 333,
+          "level": "W+R",
+          "codes": null,
+          "min": 50,
+          "max": 800,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/17#issuecomment-6442857765"
+        },
+        {
+          "key": "autoMainsOutputP1",
+          "address": 338,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/groove-max/ha-eybond-local/issues/88#issuecomment-6715312130"
+        },
+        {
+          "key": "lithiumAutoActivationP1",
+          "address": 339,
+          "level": "W+R",
+          "codes": [
+            0,
+            1
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/vilyam/ha-hybrid-inverter/blob/36ebb3fa86f2/docs/support-matrix.md"
+        },
+        {
+          "key": "socBackToUtilityP1",
+          "address": 341,
+          "level": "W+R",
+          "codes": null,
+          "min": 5,
+          "max": 50,
+          "packs": null,
+          "evidence": "https://github.com/vilyam/ha-hybrid-inverter/blob/36ebb3fa86f2/docs/support-matrix.md"
+        },
+        {
+          "key": "socBackToBatteryP1",
+          "address": 342,
+          "level": "W+R",
+          "codes": null,
+          "min": 60,
+          "max": 100,
+          "packs": null,
+          "evidence": "https://github.com/vilyam/ha-hybrid-inverter/blob/36ebb3fa86f2/docs/support-matrix.md"
+        },
+        {
+          "key": "socLowDcCutoffP1",
+          "address": 343,
+          "level": "W+R",
+          "codes": null,
+          "min": 3,
+          "max": 30,
+          "packs": null,
+          "evidence": "https://github.com/vilyam/ha-hybrid-inverter/blob/36ebb3fa86f2/docs/support-matrix.md"
+        },
+        {
+          "key": "maxDischargeCurrentP1",
+          "address": 351,
+          "level": "W+R",
+          "codes": null,
+          "min": 0,
+          "max": 500,
+          "packs": null,
+          "evidence": "https://github.com/vilyam/ha-hybrid-inverter/blob/36ebb3fa86f2/docs/support-matrix.md"
+        }
+      ]
+    },
+    {
+      "id": "p1-3700-A6250424v1",
+      "protocol": 1,
+      "deviceTypes": [
+        14080
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": "3700_A6250424v1",
+      "noPublicSource": false,
+      "evidence": "D-4266 merged verdicts 2026-12-24 (uncovered models): 333 changed and read back on 0x3700 3700_A6250424v1 in Massterzinger/ha-anenji-local.",
+      "keys": [
+        {
+          "key": "maxMainsChargeCurrentP1",
+          "address": 333,
+          "level": "W+R",
+          "codes": null,
+          "min": 20,
+          "max": 800,
+          "packs": null,
+          "evidence": "https://github.com/Massterzinger/ha-anenji-local/tree/366246ed23"
+        }
+      ]
+    },
+    {
+      "id": "p11-7801-A6260126v1",
+      "protocol": 11,
+      "deviceTypes": [
+        30721
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": "7801_A6260126v1",
+      "noPublicSource": false,
+      "evidence": "D-4266 merged verdicts 2026-12-24: OPEN rows of 0x7801 (our own write with read-back on this build). Other builds of this type wait for owner question Q3.",
+      "keys": [
+        {
+          "key": "outputPriorityP11",
+          "address": 301,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "D-4266 fleet evidence (2026-12-24): our priority profile wrote 301 0 -> 1 -> 0 on a 0x7801 on this build and read it back"
+        }
+      ]
+    },
+    {
+      "id": "p11-7801-A6251208v1",
+      "protocol": 11,
+      "deviceTypes": [
+        30721
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": "7801_A6251208v1",
+      "noPublicSource": false,
+      "evidence": "D-4266 merged verdicts 2026-12-24: OPEN rows of 0x7801 (type-level evidence; a settings mirror of this build). Other builds of this type wait for owner question Q3.",
+      "keys": [
+        {
+          "key": "outputPriorityP11",
+          "address": 301,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "D-4266 fleet evidence (2026-12-24): type-level: our write with read-back on 0x7801 7801_A6260126v1; a settings mirror of this build holds 3"
+        }
+      ]
+    },
+    {
+      "id": "p11-7901-A6260126v1",
+      "protocol": 11,
+      "deviceTypes": [
+        30977
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": "7901_A6260126v1",
+      "noPublicSource": false,
+      "evidence": "D-4266 merged verdicts 2026-12-24: OPEN rows of 0x7901 (our own writes with read-back on this build). Other builds of this type wait for owner question Q3.",
+      "keys": [
+        {
+          "key": "outputPriorityP11",
+          "address": 301,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "D-4266 fleet evidence (2026-12-24): our priority profile wrote 301 0 -> 1 -> 0 on a 0x7901 on this build and read it back; 4 = SUF is in one candidate agreement only"
+        },
+        {
+          "key": "chargerPriorityP11",
+          "address": 331,
+          "level": "W+R",
+          "codes": [
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "D-4266 fleet evidence (2026-12-24): our priority profile wrote 331 1 -> 2 -> 1 on a 0x7901 on this build and read it back; never 0"
+        }
+      ]
+    },
+    {
+      "id": "p11-7901-A6251208v1",
+      "protocol": 11,
+      "deviceTypes": [
+        30977
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": "7901_A6251208v1",
+      "noPublicSource": false,
+      "evidence": "D-4266 merged verdicts 2026-12-24: OPEN rows of 0x7901 (type-level evidence; a settings mirror of this build). Other builds of this type wait for owner question Q3.",
+      "keys": [
+        {
+          "key": "outputPriorityP11",
+          "address": 301,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "D-4266 fleet evidence (2026-12-24): type-level: our write with read-back on 0x7901 7901_A6260126v1; a settings mirror of this build; 4 = SUF is in one candidate agreement only"
+        },
+        {
+          "key": "chargerPriorityP11",
+          "address": 331,
+          "level": "W+R",
+          "codes": [
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "D-4266 fleet evidence (2026-12-24): type-level: our write with read-back on 0x7901 7901_A6260126v1; a settings mirror of this build; never 0"
+        }
+      ]
+    },
+    {
+      "id": "p11-7903-A6260126v1",
+      "protocol": 11,
+      "deviceTypes": [
+        30979
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": "7903_A6260126v1",
+      "noPublicSource": false,
+      "evidence": "D-4266 merged verdicts 2026-12-24: OPEN rows of 0x7903 (our own write with read-back on this build). Other builds of this type wait for owner question Q3.",
+      "keys": [
+        {
+          "key": "outputPriorityP11",
+          "address": 301,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "D-4266 fleet evidence (2026-12-24): our priority profile wrote 301 0 -> 1 -> 0 on a 0x7903 on this build and read it back"
+        }
+      ]
+    },
+    {
+      "id": "p11-7904-A6260424v1",
+      "protocol": 11,
+      "deviceTypes": [
+        30980
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": "7904_A6260424v1",
+      "noPublicSource": false,
+      "evidence": "D-4266 merged verdicts 2026-12-24: OPEN rows of 0x7904 (our own writes with read-back and settings mirrors on this build; 353 public write with read-back on 0x7904). Other builds of this type wait for owner question Q3.",
+      "keys": [
+        {
+          "key": "outputPriorityP11",
+          "address": 301,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "D-4266 fleet evidence (2026-12-24): our priority profiles wrote 301 0 -> 1 -> 0 and 3 -> 1 -> 3 on two 0x7904 units on this build and read it back"
+        },
+        {
+          "key": "op2OverloadWarningP11",
+          "address": 353,
+          "level": "W+R",
+          "codes": null,
+          "min": 10,
+          "max": 100,
+          "packs": null,
+          "evidence": "https://github.com/Barlows/ha-anenji-6200/blob/13aa1ca09bc7/models/anenji_op2_6200.json"
+        }
+      ]
+    },
+    {
+      "id": "p11-7804-A6260126v1",
+      "protocol": 11,
+      "deviceTypes": [
+        30724
+      ],
+      "exceptDeviceTypes": [],
+      "firmware": "7804_A6260126v1",
+      "noPublicSource": false,
+      "evidence": "D-4266 merged verdicts 2026-12-24 (uncovered models): oktirus/anenji-local-bridge sniffed the vendor app writing 303 and 322 on 0x7804 7804_A6260126v1 and read them back. The other keys keep no public source.",
+      "keys": [
+        {
+          "key": "buzzerMode",
+          "address": 303,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/oktirus/anenji-local-bridge/blob/7a3d8258cc/app/bridge.py"
+        },
+        {
+          "key": "batteryTypeP11",
+          "address": 322,
+          "level": "W+R",
+          "codes": [
+            0,
+            1,
+            2,
+            4,
+            6,
+            8
+          ],
+          "min": null,
+          "max": null,
+          "packs": null,
+          "evidence": "https://github.com/oktirus/anenji-local-bridge/blob/7a3d8258cc/app/bridge.py"
+        }
+      ]
     }
   ]
 }

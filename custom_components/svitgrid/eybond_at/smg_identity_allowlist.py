@@ -170,13 +170,22 @@ def allows(
     return None
 
 
-def needs_firmware(protocol: object, key: object) -> bool:
+def needs_firmware(protocol: object, key: object, device_type: object = None) -> bool:
     """Whether some identity opens `key` on `protocol` only for one firmware,
-    so a host must read the firmware words before it writes the key."""
+    so a host must read the firmware words before it writes the key.
+
+    With a known `device_type`, only the identities of that type count, and an
+    identity of any build that opens the key there makes the firmware
+    unnecessary: an entry for one build of another type never asks this one
+    for its firmware."""
+    known = _is_int(device_type)
     return any(
-        i.protocol == protocol and i.firmware is not None and i.key(key) is not None
+        i.protocol == protocol
+        and i.firmware is not None
+        and i.key(key) is not None
+        and (not known or i.matches(protocol, device_type, i.firmware))
         for i in ALLOWLIST
-    )
+    ) and (not known or allows(protocol, device_type, None, key) is None)
 
 
 def no_public_source(protocol: object, device_type: object, firmware: object, key: object) -> bool:

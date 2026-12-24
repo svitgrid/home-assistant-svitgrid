@@ -985,7 +985,6 @@ async def test_7804_does_not_accept_intermediate_output_ratings(key, value):
         ("maxChargeCurrent", 30),
         ("maxMainsChargeCurrent", 30),
         ("socBackToUtility", 20),
-        ("buzzerMode", 1),
         ("backlight", 1),
         ("autoReturn", 1),
         ("equalizationEnabled", 1),
@@ -993,9 +992,10 @@ async def test_7804_does_not_accept_intermediate_output_ratings(key, value):
         ("lowVoltageCutoffOffGrid", 21),
     ],
 )
-async def test_7804_refuses_a_row_with_no_public_source(key, value):
+@pytest.mark.parametrize("firmware", ["7804_A6260126v1", "7804_A6251208v1", ""])
+async def test_7804_refuses_a_row_with_no_public_source(key, value, firmware):
     session = FakeLink(_collector_registers())
-    session.identity = DeviceIdentity(11, 0x7804, "unit", "7804_A6260126v1")
+    session.identity = DeviceIdentity(11, 0x7804, "unit", firmware)
     ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
     result = await ex.dispatch("set_inverter_setting", {"setting": key, "value": value})
     assert not result["ok"]
@@ -3083,3 +3083,25 @@ async def test_back_to_utility_may_sit_at_or_above_back_to_battery():
     # The cut-off rule stays: real-1 holds 650 = 0.
     refused = await send("real-1", "socBackToUtility", 0)
     assert refused["message"] == "would break lowDcCutoffBelowBackToUtility"
+
+
+# svitgrid D-4266: a public write with read-back opens 303 on 0x7804 build
+# 7804_A6260126v1 only. Every other build, and an unread one, keeps it closed.
+async def test_7804_writes_the_buzzer_on_the_build_the_evidence_names():
+    session = FakeLink(_collector_registers())
+    session.identity = DeviceIdentity(11, 0x7804, "unit", "7804_A6260126v1")
+    ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
+    result = await ex.dispatch("set_inverter_setting", {"setting": "buzzerMode", "value": 1})
+    assert result["ok"], result
+    assert session.writes == [(303, 1)]
+
+
+@pytest.mark.parametrize("firmware", ["7804_A6251208v1", ""])
+async def test_7804_keeps_the_buzzer_closed_on_other_builds(firmware):
+    session = FakeLink(_collector_registers())
+    session.identity = DeviceIdentity(11, 0x7804, "unit", firmware)
+    ex = EybondSmgSettingsExecutor(hub=FakeHub({"unit": session}), inverter_serial="unit")
+    result = await ex.dispatch("set_inverter_setting", {"setting": "buzzerMode", "value": 1})
+    assert not result["ok"]
+    assert result["message"].startswith("no_public_source:")
+    assert not session.writes
