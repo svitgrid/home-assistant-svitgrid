@@ -9,6 +9,8 @@ the phone and the board refuse.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -17,9 +19,26 @@ import pytest
 
 from custom_components.svitgrid.harvest import deye_settings as ds
 
-MONOREPO_CATALOGUE = (
-    Path.home() / "git" / "svitgrid" / "packages" / "inverter_protocol" / "deye-settings.json"
-)
+_MONOREPO_PATH = "packages/inverter_protocol/deye-settings.json"
+
+
+def _monorepo_catalogue() -> str | None:
+    """The svitgrid file at the checkout's origin/main, else in its working
+    tree (SVITGRID_REPO, or ~/git/svitgrid). None without a checkout. A
+    working tree left on an old branch must not decide what main holds."""
+    root = Path(os.environ.get("SVITGRID_REPO", Path.home() / "git" / "svitgrid"))
+    if not root.is_dir():
+        return None
+    shown = subprocess.run(
+        ["git", "-C", str(root), "show", f"origin/main:{_MONOREPO_PATH}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if shown.returncode == 0:
+        return shown.stdout
+    path = root / _MONOREPO_PATH
+    return path.read_text() if path.exists() else None
 
 
 class FakeInverter:
@@ -64,9 +83,10 @@ def _three_phase(over: dict[int, int] | None = None) -> FakeInverter:
 def test_vendored_catalogue_is_the_monorepo_file():
     """`scripts/sync-edge-command-fixtures.sh` copies it; a drift means a
     host plans differently from the phone, the board and the API."""
-    if not MONOREPO_CATALOGUE.exists():
-        pytest.skip("monorepo checkout not found")
-    assert json.loads(ds.CATALOGUE_PATH.read_text()) == json.loads(MONOREPO_CATALOGUE.read_text())
+    monorepo = _monorepo_catalogue()
+    if monorepo is None:
+        pytest.skip("skip: no svitgrid checkout with deye-settings.json")
+    assert json.loads(ds.CATALOGUE_PATH.read_text()) == json.loads(monorepo)
 
 
 def test_the_catalogue_writes_no_blocked_register():
