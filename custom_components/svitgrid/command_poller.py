@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -65,7 +66,7 @@ from .eybond_at.pi30_rules import RULE_COMMANDS
 from .eybond_at.setup import is_eybond_harvest
 from .eybond_at.smg_settings import is_manual_smg_write
 from .file_log import LOG_SUBDIR
-from .harvest.read_now import find_triggers
+from .harvest.read_now import ReadNowTrigger, find_triggers
 from .harvest.srne_settings import schedule_binding_failure as srne_schedule_binding_failure
 from .harvest_config_apply import (
     apply_add_inverter,
@@ -1097,11 +1098,13 @@ async def process_command(
     # (refused while a poll is already in flight: the logger takes one
     # connection).
     #
-    # Every inverter that is read here is read, whichever one the command names:
-    # the cloud sends one refresh per add-on in 30 s. Those on one logger or
-    # stick take turns there. The named one goes first and decides the ACK; the
-    # log has the results of the others, which come later. Without an
-    # inverterId, one read that started is a success.
+    # Every inverter that is read here is read, whichever one the command names,
+    # when that was not asked for lately: an older cloud sends one refresh per
+    # add-on in 30 s. Now it sends one per inverter, so the commands that follow
+    # wake only their own. Those on one logger or stick take turns there. The
+    # named one goes first and decides the ACK; the log has the results of the
+    # others, which come later. Without an inverterId all are read, and one read
+    # that started is a success.
     #
     # An inverter behind a SmartESS Wi-Fi stick answers once its read starts.
     # When none can start (the stick is away, or a write holds it), the ACK is
@@ -1117,55 +1120,39 @@ async def process_command(
     if cmd_type == POLL_NOW_COMMAND:
         target = (command.get("payload") or {}).get("inverterId")
         triggers = find_triggers(hass, None, getattr(entry, "entry_id", None))
-        failure: str | None = None
-        if triggers:
-            ordered = sorted(triggers, key=lambda inv_id: inv_id != target)
-            requests = {inv_id: triggers[inv_id].request() for inv_id in ordered}
-            asked = [target] if isinstance(target, str) else ordered
-            for inv_id, request in requests.items():
-                if inv_id not in asked and request is not None:
-                    request.add_done_callback(partial(_log_read_with, inv_id, target))
-            waited_for = [inv_id for inv_id in asked if inv_id in requests]
-            reasons = await asyncio.gather(
-                *(triggers[inv_id].started(requests[inv_id]) for inv_id in waited_for)
-            )
-            not_started = {
-                inv_id: reason
-                for inv_id, reason in zip(waited_for, reasons, strict=True)
-                if reason is not None
-            }
-            _LOGGER.info(
-                "poll_now: immediate read requested for %s (already reading: %s, "
-                "not started: %s). cmd_id=%s",
-                ordered,
-                [inv_id for inv_id, request in requests.items() if request is None] or "none",
-                not_started or "none",
-                cmd_id,
-            )
-            if waited_for and len(not_started) == len(waited_for):
-                failure = next(iter(not_started.values()))
-        elif _is_loading(hass, entry, target):
-            # The command loop starts before the triggers are stored.
-            failure = "starting"
-        else:
+        answer = partial(
+            _send_signed_ack,
+            api_client=api_client,
+            api_key=api_key,
+            command_id=cmd_id,
+            our_private_key=our_private_key,
+            our_signing_key_id=our_signing_key_id,
+            executor_version=executor_version,
+        )
+        if not triggers:
+            if _is_loading(hass, entry, target):
+                # The command loop starts before the triggers are stored.
+                await answer(success=False, rejected=False, reason="starting")
+                return
             _LOGGER.debug(
                 "poll_now acknowledged (no direct-harvest inverter — HA republishes on "
                 "cadence). cmd_id=%s",
                 cmd_id,
             )
-        if failure is None and isinstance(target, str) and target not in triggers:
+        if isinstance(target, str) and target not in triggers:
             _LOGGER.info("poll_now: %s is not read here. cmd_id=%s", target, cmd_id)
-        await _send_signed_ack(
-            api_client=api_client,
-            api_key=api_key,
-            command_id=cmd_id,
-            success=failure is None,
-            rejected=None if failure is None else False,
-            reason=failure,
-            our_private_key=our_private_key,
-            our_signing_key_id=our_signing_key_id,
-            executor_version=executor_version,
-        )
+        requests = _request_reads(triggers, target)
+        asked = [target] if isinstance(target, str) else list(requests)
+        waited_for = {inv_id: requests[inv_id] for inv_id in asked if inv_id in requests}
+        if not waited_for:
+            await answer(success=True)
+            return
+        # On a free stick the read starts at once, before a write that comes
+        # next. On a busy one the wait must not hold up the next command.
+        refresh = asyncio.create_task(_answer_refresh(triggers, waited_for, answer, cmd_id))
+        _REFRESHES.add(refresh)
+        refresh.add_done_callback(_REFRESHES.discard)
+        await asyncio.wait({refresh}, timeout=_REFRESH_HOLDS_S)
         return
 
     # === Arm 1f: upload_logs ===
@@ -1560,6 +1547,69 @@ async def _process_charger_command(
         )
         return
     await ocpp_host.handle_command(command, report)
+
+
+# Refreshes whose answer waits for a read to start. The loop holds tasks weakly.
+_REFRESHES: set[asyncio.Task] = set()
+
+# How long a refresh holds up the next command. One poll brings five at most.
+_REFRESH_HOLDS_S = 1.0
+
+# An older cloud sends one refresh per add-on in 30 s. The first of two may take
+# some seconds longer to arrive than the second.
+_FULL_ROUND_S = 25.0
+
+
+def _request_reads(
+    triggers: dict[str, ReadNowTrigger], named: Any
+) -> dict[str, asyncio.Future | None]:
+    """Wake the read loops that a refresh is for, the named one first."""
+    now = time.monotonic()
+    if not isinstance(named, str) or any(
+        now - trigger.round_at >= _FULL_ROUND_S for trigger in triggers.values()
+    ):
+        ordered = sorted(triggers, key=lambda inv_id: inv_id != named)
+        for trigger in triggers.values():
+            trigger.round_at = now
+    else:
+        ordered = [named] if named in triggers else []
+    requests = {inv_id: triggers[inv_id].request() for inv_id in ordered}
+    for inv_id, request in requests.items():
+        if isinstance(named, str) and inv_id != named and request is not None:
+            request.add_done_callback(partial(_log_read_with, inv_id, named))
+    return requests
+
+
+async def _answer_refresh(
+    triggers: dict[str, ReadNowTrigger],
+    requests: dict[str, asyncio.Future | None],
+    answer: Callable[..., Awaitable[None]],
+    cmd_id: str,
+) -> None:
+    """ACK a refresh once one of its reads starts, or none can."""
+    try:
+        reasons = await asyncio.gather(
+            *(triggers[inv_id].started(request) for inv_id, request in requests.items())
+        )
+        not_started = {
+            inv_id: reason
+            for inv_id, reason in zip(requests, reasons, strict=True)
+            if reason is not None
+        }
+        _LOGGER.info(
+            "poll_now: immediate read requested for %s (already reading: %s, "
+            "not started: %s). cmd_id=%s",
+            list(requests),
+            [inv_id for inv_id, request in requests.items() if request is None] or "none",
+            not_started or "none",
+            cmd_id,
+        )
+        if len(not_started) == len(requests):
+            await answer(success=False, rejected=False, reason=next(iter(not_started.values())))
+        else:
+            await answer(success=True)
+    except Exception:  # noqa: BLE001 - a key that was revoked stops the next poll
+        _LOGGER.exception("poll_now %s could not be answered", cmd_id)
 
 
 def _is_loading(hass, entry, target: Any) -> bool:

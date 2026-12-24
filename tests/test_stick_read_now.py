@@ -10,10 +10,12 @@ import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 
+from custom_components.svitgrid import command_poller
 from custom_components.svitgrid.button import SvitgridReadNowButton
 from custom_components.svitgrid.const import DOMAIN
 from custom_components.svitgrid.eybond_at.harvest import run_eybond_harvest_loop
@@ -34,7 +36,7 @@ from .test_eybond_at_harvest import (
     FakeStore,
     make_reading,
 )
-from .test_read_now import _hass_with, _send_poll_now
+from .test_read_now import _hass_with, _process_poll_now, _send_poll_now
 
 
 class Reader:
@@ -200,6 +202,49 @@ async def test_no_extra_read_while_a_write_runs():
         assert b.reader.calls == 2
 
 
+async def test_the_read_of_a_refresh_starts_before_the_next_command():
+    async with Bench() as b:
+        b.reader.hold = asyncio.Event()
+        api = SimpleNamespace(ack_command=AsyncMock())
+        await _process_poll_now(b.app, api, {"inverterId": "inv1"})
+        assert b.reader.calls == 2, "a write that comes next must not make it fail"
+        b.reader.hold.set()
+
+
+async def test_refreshes_that_wait_do_not_hold_up_the_next_command(monkeypatch):
+    """The commands run one after another, and a signed one may come next."""
+    assert StickReadNow().start_limit_s > command_poller._REFRESH_HOLDS_S * 5
+    monkeypatch.setattr(command_poller, "_REFRESH_HOLDS_S", 0.02)
+    async with Bench() as b:
+        others = {f"inv{n}": StickReadNow() for n in (2, 3)}
+        for other in others.values():
+            other.is_here = lambda: True
+        app = _hass_with({"inv1": b.trigger} | others)
+        api = SimpleNamespace(ack_command=AsyncMock())
+        with b.writes.running(), others["inv2"].writes.running(), others["inv3"].writes.running():
+            async with asyncio.timeout(1):
+                for inverter_id in ("inv1", "inv2", "inv3"):
+                    await _process_poll_now(app, api, {"inverterId": inverter_id})
+            assert api.ack_command.await_count == 0, "no read has started"
+        await settle()
+        assert api.ack_command.await_count == 1  # inv1; no loop reads the others
+        for other in others.values():
+            other.begin_tick()
+        await asyncio.gather(*command_poller._REFRESHES)
+        answers = [c.kwargs["body"]["success"] for c in api.ack_command.await_args_list]
+        assert answers == [True, True, True]
+
+
+async def test_an_answer_that_cannot_be_sent_stops_nothing(caplog):
+    async with Bench() as b:
+        api = SimpleNamespace(ack_command=AsyncMock(side_effect=OSError("no network")))
+        await _process_poll_now(b.app, api, {"inverterId": "inv1"})
+        await asyncio.gather(*command_poller._REFRESHES)
+        await settle()
+        assert "could not be answered" in caplog.text
+        assert b.reader.calls == 2
+
+
 async def test_a_long_write_fails_the_refresh_and_takes_it_back():
     async with Bench() as b:
         b.trigger.start_limit_s = 0.02
@@ -249,6 +294,7 @@ async def test_a_stick_that_is_away_does_not_stop_the_others():
         await settle()
         assert b.reader.calls == 2
         # The named one decides the answer, and the other is read all the same.
+        b.trigger.round_at = away.round_at = float("-inf")  # a while later
         failed = await _send_poll_now(app, {"inverterId": "away"})
         body = failed.ack_command.await_args.kwargs["body"]
         assert (body["success"], body["reason"]) == (False, "stick_offline")

@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from custom_components.svitgrid import command_poller
 from custom_components.svitgrid.activity import ActivityTracker
 from custom_components.svitgrid.button import SvitgridReadNowButton
 from custom_components.svitgrid.command_poller import process_command
@@ -70,9 +71,16 @@ def test_find_triggers_by_inverter_and_all():
 
 
 async def _send_poll_now(hass, payload, entry=None):
-    priv, _ = generate_keypair()
     api_client = MagicMock()
     api_client.ack_command = AsyncMock()
+    await _process_poll_now(hass, api_client, payload, entry)
+    # A refresh that waits for its read to start is answered beside the loop.
+    await asyncio.gather(*command_poller._REFRESHES)
+    return api_client
+
+
+async def _process_poll_now(hass, api_client, payload, entry=None):
+    priv, _ = generate_keypair()
     await process_command(
         command={"commandId": "c-poll", "command": "poll_now", "payload": payload},
         api_client=api_client,
@@ -85,7 +93,6 @@ async def _send_poll_now(hass, payload, entry=None):
         hass=hass,
         entry=entry,
     )
-    return api_client
 
 
 @pytest.mark.asyncio
@@ -100,6 +107,51 @@ async def test_poll_now_requests_one_read_of_every_inverter_read_here():
     assert len(target.begin_tick()) == 1  # exactly one pending request
     assert len(other.begin_tick()) == 1
     assert api_client.ack_command.await_args.kwargs["body"]["success"] is True
+
+
+def _take(trigger):
+    """How many requests the loop of this inverter finds."""
+    taken = len(trigger.begin_tick())
+    trigger.end_tick([], {"outcome": "stored"})
+    return taken
+
+
+@pytest.mark.asyncio
+async def test_one_refresh_per_inverter_is_one_full_round(monkeypatch):
+    """The cloud sends one command per inverter, and an older one per add-on."""
+    now = [1000.0]
+    monkeypatch.setattr(command_poller.time, "monotonic", lambda: now[0])
+    triggers = {f"inv-{n}": ReadNowTrigger() for n in "abc"}
+    hass = _hass_with(triggers)
+
+    async def refresh(payload):
+        await _send_poll_now(hass, payload)
+        return [_take(t) for t in triggers.values()]
+
+    assert await refresh({"inverterId": "inv-a"}) == [1, 1, 1]
+    now[0] += 5
+    assert await refresh({"inverterId": "inv-b"}) == [0, 1, 0]
+    now[0] += 5
+    assert await refresh({"inverterId": "inv-c"}) == [0, 0, 1]
+    # Without a name it is for all of them, as before.
+    assert await refresh({}) == [1, 1, 1]
+    now[0] += 20
+    assert await refresh({"inverterId": "inv-b"}) == [0, 1, 0]
+    # A named one does not put the next round off. An older API sends the next
+    # command after 30 s, and it may arrive a little sooner than that.
+    now[0] += 9
+    assert await refresh({"inverterId": "inv-b"}) == [1, 1, 1]
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_of_an_inverter_not_read_here_joins_the_round():
+    direct = ReadNowTrigger()
+    hass = _hass_with({"inv-a": direct})
+    await _send_poll_now(hass, {"inverterId": "inv-a"})
+    assert _take(direct) == 1
+    body = (await _send_poll_now(hass, {"inverterId": "ha-relay"})).ack_command.await_args
+    assert body.kwargs["body"]["success"] is True
+    assert _take(direct) == 0
 
 
 @pytest.mark.asyncio

@@ -46,6 +46,8 @@
   itself.** Until now only the inverter that the refresh named was read, and the
   others kept their old values. Inverters from Home Assistant entities are not
   part of this: their values come from the entities at the usual times.
+  Several refreshes in a row read each inverter once more at most, and a
+  refresh that waits for a busy stick no longer holds up the next command.
 - **Home Assistant's log is no longer filled when the stored solar strings
   cannot be read.** The file was tried again, with a traceback, at every
   reading. It is now left alone for a minute after a failure.

@@ -27,6 +27,8 @@ class ReadNowTrigger:
         self._waiters: list[asyncio.Future] = []
         self.in_flight = False
         self.last_outcome: dict[str, Any] | None = None
+        # When a refresh last asked for every inverter, on the monotonic clock.
+        self.round_at = float("-inf")
 
     @property
     def requested(self) -> bool:
