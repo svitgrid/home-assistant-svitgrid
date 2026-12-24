@@ -235,6 +235,49 @@ async def test_refreshes_that_wait_do_not_hold_up_the_next_command(monkeypatch):
         assert answers == [True, True, True]
 
 
+@pytest.mark.parametrize("unloaded", ["entry-1", "entry-2"])
+async def test_an_unloaded_entry_answers_no_refresh(monkeypatch, unloaded):
+    """After a switch to home-only nothing may reach the cloud (svitgrid R-40)."""
+    monkeypatch.setattr(command_poller, "_REFRESH_HOLDS_S", 0.02)
+    async with Bench() as b:
+        api = SimpleNamespace(
+            ack_command=AsyncMock(),
+            get_trusted_keys=AsyncMock(return_value=[]),
+            poll_commands=AsyncMock(return_value={"commands": []}),
+        )
+        loop = asyncio.ensure_future(
+            command_poller.run_loop(
+                hass=SimpleNamespace(is_stopping=False, data={}),
+                api_client=api,
+                keystore=None,
+                entry_data={"api_key": "k"},
+                entry=SimpleNamespace(entry_id=unloaded),
+            )
+        )
+        await settle()
+        with b.writes.running():
+            entry = SimpleNamespace(entry_id="entry-1", data={})
+            b.app.data[DOMAIN] = {"entry-1": {"read_now": {"inv1": b.trigger}}}
+            await _process_poll_now(b.app, api, {"inverterId": "inv1"}, entry)
+            loop.cancel()  # as `async_unload_entry` does
+            await asyncio.gather(loop, return_exceptions=True)
+        await asyncio.gather(*command_poller._REFRESHES, return_exceptions=True)
+        assert api.ack_command.await_count == (0 if unloaded == "entry-1" else 1)
+
+
+async def test_an_answer_that_hangs_ends(monkeypatch, caplog):
+    monkeypatch.setattr(command_poller, "_ANSWER_LIMIT_S", 0.02, raising=False)
+
+    async def hang(**_kwargs):
+        await asyncio.Event().wait()
+
+    async with Bench() as b:
+        monkeypatch.setattr(command_poller, "_REFRESH_HOLDS_S", 0.02)
+        await _process_poll_now(b.app, SimpleNamespace(ack_command=hang), {"inverterId": "inv1"})
+        await asyncio.wait(set(command_poller._REFRESHES), timeout=1)
+        assert "could not be answered" in caplog.text
+
+
 async def test_an_answer_that_cannot_be_sent_stops_nothing(caplog):
     async with Bench() as b:
         api = SimpleNamespace(ack_command=AsyncMock(side_effect=OSError("no network")))

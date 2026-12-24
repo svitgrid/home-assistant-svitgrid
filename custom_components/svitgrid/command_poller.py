@@ -1150,8 +1150,8 @@ async def process_command(
         # On a free stick the read starts at once, before a write that comes
         # next. On a busy one the wait must not hold up the next command.
         refresh = asyncio.create_task(_answer_refresh(triggers, waited_for, answer, cmd_id))
-        _REFRESHES.add(refresh)
-        refresh.add_done_callback(_REFRESHES.discard)
+        _REFRESHES[refresh] = getattr(entry, "entry_id", None)
+        refresh.add_done_callback(_REFRESHES.pop)
         await asyncio.wait({refresh}, timeout=_REFRESH_HOLDS_S)
         return
 
@@ -1549,8 +1549,9 @@ async def _process_charger_command(
     await ocpp_host.handle_command(command, report)
 
 
-# Refreshes whose answer waits for a read to start. The loop holds tasks weakly.
-_REFRESHES: set[asyncio.Task] = set()
+# Refreshes whose answer waits for a read to start, and their config entries.
+_REFRESHES: dict[asyncio.Task, str | None] = {}
+_ANSWER_LIMIT_S = 30.0
 
 # How long a refresh holds up the next command. One poll brings five at most.
 _REFRESH_HOLDS_S = 1.0
@@ -1604,10 +1605,10 @@ async def _answer_refresh(
             not_started or "none",
             cmd_id,
         )
+        ack: dict[str, Any] = {"success": True}
         if len(not_started) == len(requests):
-            await answer(success=False, rejected=False, reason=next(iter(not_started.values())))
-        else:
-            await answer(success=True)
+            ack = {"success": False, "rejected": False, "reason": next(iter(not_started.values()))}
+        await asyncio.wait_for(answer(**ack), _ANSWER_LIMIT_S)
     except Exception:  # noqa: BLE001 - a key that was revoked stops the next poll
         _LOGGER.exception("poll_now %s could not be answered", cmd_id)
 
@@ -1786,6 +1787,10 @@ async def run_loop(
     finally:
         if _unsubscribe_trust is not None:
             _unsubscribe_trust()
+        # The station may be home-only from now on: nothing more goes to the cloud.
+        for refresh, entry_id in list(_REFRESHES.items()):
+            if entry_id == getattr(entry, "entry_id", None):
+                refresh.cancel()
 
 
 async def _run_loop_body(
