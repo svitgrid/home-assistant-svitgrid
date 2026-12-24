@@ -215,7 +215,7 @@ def differences(vector, sent, result, saved, ended) -> list[str]:
 
 
 def test_the_whole_contract_is_here():
-    assert len(VECTORS) == 388
+    assert len(VECTORS) == 396
 
 
 @pytest.mark.parametrize("vector", VECTORS, ids=lambda v: v["name"])

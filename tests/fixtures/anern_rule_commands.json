@@ -251,12 +251,12 @@
       "A host with no record reads prev, the expected values and cmdId. When cmdId is not over, a payload with only some of these fields is bad_payload, and prev must be inside the bounds. Then, when nothing refuses the set, the host first saves the record that they describe: cmdId, the deadline of this set, prev as the prior values, the expected values as written. From there the set is a renewal of that record, with every rule of one.",
       "A set that would replace a prior value of CSO (chargerPriority 0) is refused with pi30_cso_unavailable, and one of FUL (backToBatteryVoltage 0) with pi30_not_offered. Nobody has seen a way back to either on this connection. No rule writes CSO or FUL.",
       "A set that starts a new hold and writes a voltage is refused with pi30_order when cut-off, back to grid and back to battery on the unit are already out of order, also when it writes only one of them. A restore could not give that one back. Of the first pair that is out of order, key is the later one in the order cut-off, back to grid, back to battery. FUL stays out of the order.",
-      "A renewal that writes a voltage is refused with pi30_order when the current readings that it would save as prior values, for keys with and without a setter, are out of order with each other or with the cut-off.",
+      "A renewal that writes a voltage is refused with pi30_order when the current readings that it would save as prior values, for keys with and without a setter, are out of order with each other or with the cut-off. A voltage that has no row and needs no setter does not count: the set runs, and the restore names in left what it can not give back.",
       "The setters of a set: outputPriority, then chargerPriority. Back to grid goes first when its new value is below the back to battery on the unit, otherwise back to battery goes first."
     ],
     "renewal": [
       "A renewal is a set over a record, from the same event or another one. A renewal that succeeds takes the new id and deadline, and the old id is over.",
-      "A renewal that succeeds updates every row of the record, also the row of a key that needs no setter because the unit already holds the new value. When the owner put that value there, it is a later choice of the owner and it wins: it is the prior with owner true, and written has that value. An older mark on the other voltage goes when the two prior values are out of order.",
+      "A renewal that succeeds updates every row of the record, also the row of a key that needs no setter because the unit already holds the new value. In every row, written becomes the one new value. The prior changes only when the owner chose it: when the unit held neither the prior nor a written value. That later choice of the owner wins, and it gets owner true. An older mark on the other voltage goes when the two prior values are out of order.",
       "A renewal that fails keeps the old id and deadline."
     ],
     "result": [
