@@ -69,7 +69,7 @@ def test_find_triggers_by_inverter_and_all():
 # ── poll_now ────────────────────────────────────────────────────────────
 
 
-async def _send_poll_now(hass, payload):
+async def _send_poll_now(hass, payload, entry=None):
     priv, _ = generate_keypair()
     api_client = MagicMock()
     api_client.ack_command = AsyncMock()
@@ -83,13 +83,14 @@ async def _send_poll_now(hass, payload):
         executor_version="0.3.0",
         keystore=None,
         hass=hass,
-        entry=None,
+        entry=entry,
     )
     return api_client
 
 
 @pytest.mark.asyncio
-async def test_poll_now_requests_one_read_of_the_direct_harvest_inverter():
+async def test_poll_now_requests_one_read_of_every_inverter_read_here():
+    """The cloud sends one refresh per add-on, whatever inverter it names."""
     target, other = ReadNowTrigger(), ReadNowTrigger()
     hass = _hass_with({"inv-a": target, "inv-b": other})
 
@@ -97,7 +98,7 @@ async def test_poll_now_requests_one_read_of_the_direct_harvest_inverter():
 
     assert target.requested is True
     assert len(target.begin_tick()) == 1  # exactly one pending request
-    assert other.requested is False
+    assert len(other.begin_tick()) == 1
     assert api_client.ack_command.await_args.kwargs["body"]["success"] is True
 
 
@@ -116,6 +117,36 @@ async def test_poll_now_twice_before_the_loop_wakes_is_still_one_poll():
 async def test_poll_now_for_an_entity_relay_inverter_is_still_acked():
     api_client = await _send_poll_now(_hass_with({}), {"inverterId": "ha-relay"})
     assert api_client.ack_command.await_args.kwargs["body"]["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_poll_now_for_an_entity_relay_inverter_reads_the_others():
+    direct = ReadNowTrigger()
+    api_client = await _send_poll_now(_hass_with({"inv-a": direct}), {"inverterId": "ha-relay"})
+    assert direct.requested is True
+    assert api_client.ack_command.await_args.kwargs["body"]["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_poll_now_leaves_another_station_alone():
+    mine, theirs = ReadNowTrigger(), ReadNowTrigger()
+    hass = _hass_with({"inv-a": mine})
+    hass.data[DOMAIN]["entry-2"] = {"read_now": {"inv-z": theirs}}
+    await _send_poll_now(hass, {"inverterId": "inv-a"}, SimpleNamespace(entry_id="entry-1"))
+    assert mine.requested is True
+    assert theirs.requested is False
+
+
+@pytest.mark.asyncio
+async def test_the_result_of_another_inverter_goes_to_the_log(caplog):
+    caplog.set_level("INFO")
+    target, other = ReadNowTrigger(), ReadNowTrigger()
+    hass = _hass_with({"inv-a": target, "inv-b": other})
+    body = (await _send_poll_now(hass, {"inverterId": "inv-a"})).ack_command.await_args.kwargs
+    assert body["body"]["success"] is True
+    other.end_tick(other.begin_tick(), {"outcome": "unreachable", "detail": "no answer"})
+    await asyncio.sleep(0)
+    assert "poll_now: inv-b, read with inv-a: unreachable no answer" in caplog.text
 
 
 # ── button ──────────────────────────────────────────────────────────────

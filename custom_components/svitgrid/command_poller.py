@@ -13,6 +13,7 @@ import asyncio
 import logging
 import time
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -1094,7 +1095,13 @@ async def process_command(
     # A direct-harvest inverter reads the logger itself on a cadence that
     # defaults to 300 s, so the refresh wakes its loop for ONE immediate poll
     # (refused while a poll is already in flight: the logger takes one
-    # connection). No inverterId targets every direct-harvest inverter.
+    # connection).
+    #
+    # Every inverter that is read here is read, whichever one the command names:
+    # the cloud sends one refresh per add-on in 30 s. Those on one logger or
+    # stick take turns there. The named one goes first and decides the ACK; the
+    # log has the results of the others, which come later. Without an
+    # inverterId, one read that started is a success.
     #
     # An inverter behind a SmartESS Wi-Fi stick answers once its read starts.
     # When none can start (the stick is away, or a write holds it), the ACK is
@@ -1109,23 +1116,33 @@ async def process_command(
     # pendingCommandCount stuck > 0 and the poller re-skipping it every cycle.
     if cmd_type == POLL_NOW_COMMAND:
         target = (command.get("payload") or {}).get("inverterId")
-        triggers = find_triggers(hass, target if isinstance(target, str) else None)
+        triggers = find_triggers(hass, None, getattr(entry, "entry_id", None))
         failure: str | None = None
         if triggers:
-            requests = {inv_id: t.request() for inv_id, t in triggers.items()}
+            ordered = sorted(triggers, key=lambda inv_id: inv_id != target)
+            requests = {inv_id: triggers[inv_id].request() for inv_id in ordered}
+            asked = [target] if isinstance(target, str) else ordered
+            for inv_id, request in requests.items():
+                if inv_id not in asked and request is not None:
+                    request.add_done_callback(partial(_log_read_with, inv_id, target))
+            waited_for = [inv_id for inv_id in asked if inv_id in requests]
             reasons = await asyncio.gather(
-                *(triggers[inv_id].started(request) for inv_id, request in requests.items())
+                *(triggers[inv_id].started(requests[inv_id]) for inv_id in waited_for)
             )
-            not_started = {i: r for i, r in zip(requests, reasons, strict=True) if r is not None}
+            not_started = {
+                inv_id: reason
+                for inv_id, reason in zip(waited_for, reasons, strict=True)
+                if reason is not None
+            }
             _LOGGER.info(
                 "poll_now: immediate read requested for %s (already reading: %s, "
                 "not started: %s). cmd_id=%s",
-                sorted(triggers),
+                ordered,
                 [inv_id for inv_id, request in requests.items() if request is None] or "none",
                 not_started or "none",
                 cmd_id,
             )
-            if len(not_started) == len(triggers):
+            if waited_for and len(not_started) == len(waited_for):
                 failure = next(iter(not_started.values()))
         else:
             _LOGGER.debug(
@@ -1538,6 +1555,20 @@ async def _process_charger_command(
         )
         return
     await ocpp_host.handle_command(command, report)
+
+
+def _log_read_with(inverter_id: str, named: str, request: asyncio.Future) -> None:
+    """The result of an inverter that a refresh of another one read too."""
+    if request.cancelled():
+        return
+    outcome = request.result()
+    _LOGGER.info(
+        "poll_now: %s, read with %s: %s %s",
+        inverter_id,
+        named,
+        outcome.get("outcome"),
+        outcome.get("detail") or "",
+    )
 
 
 async def _send_signed_ack(

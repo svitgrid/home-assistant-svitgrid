@@ -8,8 +8,12 @@ island asks for every 5 minutes, names the inverters that its device still has
 
 A healthy inverter must never go by mistake. So only an inverter on a Wi-Fi stick
 goes, only one that the list named before, and only when two answers in a row,
-a poll apart, leave it out. An older API sends no list, which means nothing. The
-last inverter is not in an empty list: its key is revoked (410).
+a poll apart, leave it out. An older API sends no list, which means nothing.
+
+An empty list takes nothing out either. After the last inverter moved to the
+phone, the device's key is revoked and the answer is 410. After it was deleted,
+or moved while its device stayed, the key stays and the list is empty. That
+inverter is read here until the owner takes it out in Home Assistant too.
 """
 
 from __future__ import annotations

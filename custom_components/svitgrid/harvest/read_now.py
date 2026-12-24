@@ -75,13 +75,15 @@ class ReadNowTrigger:
                 fut.set_result(outcome)
 
 
-def find_triggers(hass, inverter_id: str | None) -> dict[str, ReadNowTrigger]:
-    """Triggers across config entries: the one for ``inverter_id``, or all."""
+def find_triggers(
+    hass, inverter_id: str | None, entry_id: str | None = None
+) -> dict[str, ReadNowTrigger]:
+    """The trigger for ``inverter_id``, or all. Across config entries, or in one."""
     if hass is None:
         return {}
     found: dict[str, ReadNowTrigger] = {}
-    for state in (getattr(hass, "data", {}).get(DOMAIN) or {}).values():
-        if not isinstance(state, dict):
+    for key, state in (getattr(hass, "data", {}).get(DOMAIN) or {}).items():
+        if not isinstance(state, dict) or (entry_id is not None and key != entry_id):
             continue
         for inv_id, trigger in (state.get("read_now") or {}).items():
             if inverter_id is None or inv_id == inverter_id:

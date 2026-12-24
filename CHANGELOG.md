@@ -34,8 +34,12 @@
   is for every brand on such a stick. Until now Home Assistant answered that the
   refresh had worked, and the next reading still came at its usual time. When
   the stick is away, or a change of a setting takes long, Home Assistant now
-  answers that the refresh failed. These inverters also get the "Read now" button in Home
-  Assistant and in the Svitgrid panel.
+  answers that the refresh failed. These inverters also get
+  the "Read now" button in Home Assistant and in the Svitgrid panel.
+- **A refresh in the app now reads every inverter that Home Assistant reads
+  itself.** Until now only the inverter that the refresh named was read, and the
+  others kept their old values. Inverters from Home Assistant entities are not
+  part of this: their values come from the entities at the usual times.
 - **Home Assistant's log is no longer filled when the stored solar strings
   cannot be read.** The file was tried again, with a traceback, at every
   reading. It is now left alone for a minute after a failure.

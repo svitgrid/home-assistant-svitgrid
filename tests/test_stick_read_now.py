@@ -200,6 +200,94 @@ async def test_without_an_inverter_id_one_started_read_is_a_success():
         assert client.ack_command.await_args.kwargs["body"]["success"] is True
 
 
+async def test_a_stick_that_is_away_does_not_stop_the_others():
+    async with Bench() as b:
+        away = StickReadNow()
+        app = _hass_with({"away": away, "inv1": b.trigger})
+        ok = await _send_poll_now(app, {"inverterId": "inv1"})
+        assert ok.ack_command.await_args.kwargs["body"]["success"] is True
+        await settle()
+        assert b.reader.calls == 2
+        # The named one decides the answer, and the other is read all the same.
+        failed = await _send_poll_now(app, {"inverterId": "away"})
+        body = failed.ack_command.await_args.kwargs["body"]
+        assert (body["success"], body["reason"]) == (False, "stick_offline")
+        await settle()
+        assert b.reader.calls == 3
+
+
+async def test_a_write_to_another_inverter_does_not_delay_the_answer():
+    async with Bench() as b:
+        other = StickReadNow()
+        other.is_here = lambda: True
+        with other.writes.running():
+            app = _hass_with({"other": other, "inv1": b.trigger})
+            client = await asyncio.wait_for(_send_poll_now(app, {"inverterId": "inv1"}), 1)
+        assert client.ack_command.await_args.kwargs["body"]["success"] is True
+
+
+async def test_two_direct_inverters_on_one_logger_are_read_one_after_another(monkeypatch):
+    import time
+
+    from custom_components.svitgrid.harvest import engine, transport
+    from custom_components.svitgrid.harvest.read_now import ReadNowTrigger
+
+    from .harvest.test_engine import SPEC
+
+    now, most, calls = 0, 0, []
+
+    def read(cfg, _ranges):
+        nonlocal now, most
+        calls.append(cfg["slave_id"])
+        now += 1
+        most = max(most, now)
+        time.sleep(0.02)
+        now -= 1
+        raise RuntimeError("no answer")  # one that fails must not stop the other
+
+    monkeypatch.setattr(transport, "_read_solarman", read)
+    monkeypatch.setattr(engine, "_first_reading_backoff", lambda _n: 300)
+    loop = asyncio.get_running_loop()
+    hass = SimpleNamespace(
+        is_stopping=False,
+        async_add_executor_job=lambda f, *a: loop.run_in_executor(None, f, *a),
+    )
+    triggers = {"inv1": ReadNowTrigger(), "inv2": ReadNowTrigger()}
+
+    async def done(count):
+        for _ in range(1000):
+            if len(calls) >= count and not any(t.in_flight for t in triggers.values()):
+                return
+            await asyncio.sleep(0.005)
+
+    tasks = [
+        asyncio.ensure_future(
+            engine.run_direct_harvest_loop(
+                hass=hass,
+                store=FakeStore(),
+                cadence=FakeCadence(interval_s=300),
+                inverter_id=inverter_id,
+                cfg={"ip": "10.0.0.9", "logger_serial": "1", "slave_id": unit},
+                spec_holder=SimpleNamespace(spec=SPEC),
+                read_now=trigger,
+            )
+        )
+        for unit, (inverter_id, trigger) in enumerate(triggers.items(), 1)
+    ]
+    try:
+        await done(2)
+        assert calls == [1, 2]  # the regular ones
+        client = await _send_poll_now(_hass_with(triggers), {"inverterId": "inv2"})
+        assert client.ack_command.await_args.kwargs["body"]["success"] is True
+        await done(4)
+        assert calls[2:] == [2, 1], "the named one goes first"
+        assert most == 1
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def test_the_regular_read_keeps_its_time(monkeypatch):
     """A refresh neither moves nor doubles the next regular read."""
     from custom_components.svitgrid.eybond_at import harvest
