@@ -7,6 +7,7 @@ import asyncio
 import json
 import pathlib
 import re
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -570,14 +571,28 @@ class TestARunningStation:
         assert (one["entity_map"], one["model"]) == (old["entity_map"], "EVO-6200")
 
     async def test_one_that_is_read_through_another_stick_stays(self, hass, search, station, cloud):
-        """Its stick was replaced by edit, and the cloud keeps the first number.
-        Two inverters never share an id, and the working one is not lost."""
+        """Its stick was replaced by edit, and the cloud has not taken over the
+        number of the new one yet. Two inverters never share an id, and the
+        working one is not lost."""
         entry, search.answers = station(), [[STICK]]
         before = dict(entry.data)
         cloud.add_inverter.return_value = inverter("ha-anenji", EVO_6200)
         result = await configure(hass, entry, *self.ADD, {"collector_pn": PN})
         assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "stick_of_another")
         assert result["description_placeholders"]["inverter"] == "Anenji ANJ-6200"
+        assert dict(entry.data) == before
+
+    async def test_one_that_a_board_reads_is_not_added(self, hass, search, station, cloud):
+        """The setup leaves the ids of an adopted board to the board, so this one
+        would be in the list and never be read."""
+        entry, search.answers = station(), [[STICK]]
+        before = dict(entry.data)
+        state = SimpleNamespace(edge_boxes={"b": SimpleNamespace(inverter_ids=["onBoard"])})
+        hass.data[DOMAIN] = {"keystore": SimpleNamespace(load=AsyncMock(return_value=state))}
+        cloud.add_inverter.return_value = inverter("onBoard", EVO_6200)
+        result = await configure(hass, entry, *self.ADD, {"collector_pn": PN})
+        assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "add_refused")
+        assert result["description_placeholders"] == {"reason": "INVERTER_ON_A_BOARD"}
         assert dict(entry.data) == before
 
     async def test_a_replaced_stick_is_picked_by_edit(self, hass, search, station, cloud):

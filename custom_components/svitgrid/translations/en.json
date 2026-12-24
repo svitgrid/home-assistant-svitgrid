@@ -437,7 +437,7 @@
       "inverter_not_found": "The inverter was not found.",
       "cannot_remove_last_inverter": "You cannot remove the last inverter. Delete the integration instead.",
       "addon_too_old": "The Svitgrid add-on is too old for this inverter: it needs version {minimum} or later, and version {installed} is installed. Update the Svitgrid integration, restart Home Assistant, and start again.",
-      "stick_of_another": "This Wi-Fi stick belongs to {inverter} in Svitgrid, and that inverter is read through another stick now. Nothing was changed. To read it through this stick, choose \"Edit an inverter\".",
+      "stick_of_another": "This Wi-Fi stick belongs to {inverter} in Svitgrid, and that inverter is read through another stick now. Nothing was changed. To read it through this stick, choose \"Edit an inverter\". If this is a different inverter, wait until {inverter} has sent new data, then try again.",
       "add_refused": "The Svitgrid cloud did not add this inverter: {reason}"
     },
     "progress": {

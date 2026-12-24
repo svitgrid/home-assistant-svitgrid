@@ -71,7 +71,7 @@ def _by_id(entry: ConfigEntry) -> dict[str, dict]:
     return {i["inverter_id"]: i for i in entry.data.get("inverters") or []}
 
 
-async def _edge_ids(hass: HomeAssistant) -> set[str]:
+async def edge_ids(hass: HomeAssistant) -> set[str]:
     """The inverters that an ED board has."""
     keystore = hass.data.get(DOMAIN, {}).get("keystore")
     state = await keystore.load() if keystore is not None else None
@@ -198,7 +198,7 @@ async def before_unload(hass: HomeAssistant, entry: ConfigEntry, state: dict) ->
     if not executors:
         return
     try:
-        configured, on_board = _by_id(entry), await _edge_ids(hass)
+        configured, on_board = _by_id(entry), await edge_ids(hass)
         leaving = [
             e
             for e in executors

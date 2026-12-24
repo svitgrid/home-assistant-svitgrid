@@ -1908,6 +1908,12 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
         except Exception:  # noqa: BLE001
             _LOGGER.exception("add_inverter API call failed")
             return self.async_abort(reason="cannot_connect")
+        if resp["inverterId"] in await pi30_leaving.edge_ids(self.hass):
+            # The setup leaves it to its board: added here, it would not be read.
+            _LOGGER.error("%s is read by an adopted board, so not added", resp["inverterId"])
+            return self.async_abort(
+                reason="add_refused", description_placeholders={"reason": "INVERTER_ON_A_BOARD"}
+            )
         inverters = self._inverters_listening_as(harvest_config)
         added = {
             "inverter_id": resp["inverterId"],
