@@ -410,7 +410,9 @@ class TestAStickThatIsAway:
         async def run(bench):
             executor = Pi30StickExecutor(hub=bench.hub, pn=PN, model_id="anern_evo_6200")
             failed(await executor.write("buzzer", 0), "pi30_stick_offline")
-            assert bench.now < 0.1
+            assert bench.now == pytest.approx(40, abs=0.5), "counted from the start"
+            failed(await executor.write("buzzer", 0), "pi30_stick_offline")
+            assert bench.now == pytest.approx(40, abs=0.5)
 
         run_bench([], run, **OURS)
 

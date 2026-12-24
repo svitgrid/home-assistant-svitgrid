@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from custom_components.svitgrid import pi30_holds
+from custom_components.svitgrid import command_poller, pi30_holds
 from custom_components.svitgrid.command_poller import process_command
 from custom_components.svitgrid.executors import pi30_rule_executor
 from custom_components.svitgrid.executors.edge_box import EdgeBoxExecutor
@@ -141,6 +141,8 @@ class FakeRules(Pi30RuleExecutor):
         )
         self.answer, self.ran = answer, []
 
+    waits_for_stick = False
+
     async def dispatch_rule(self, cmd_id, command, payload):
         self.ran.append((cmd_id, command, payload))
         return self.answer
@@ -149,8 +151,15 @@ class FakeRules(Pi30RuleExecutor):
         raise AssertionError("the owner's write came over the wrong way")
 
 
-async def from_the_cloud(
-    executor, name, payload=None, *, signed_for="i", signed_name=None, cmd_id="c"
+async def from_the_cloud(executor, name, payload=None, *, api=None, **signed):
+    api = api or AsyncMock()
+    await take_from_the_cloud(api, executor, name, payload, **signed)
+    await asyncio.gather(*command_poller._BESIDE_THE_LOOP)
+    return api.ack_command.call_args.kwargs["body"]
+
+
+async def take_from_the_cloud(
+    api, executor, name, payload=None, *, signed_for="i", signed_name=None, cmd_id="c"
 ):
     admin, admin_public = generate_keypair()
     ours, _ = generate_keypair()
@@ -161,7 +170,6 @@ async def from_the_cloud(
         "inverterId": signed_for,
         "payload": payload,
     }
-    api = AsyncMock()
     await process_command(
         command={
             "commandId": cmd_id,
@@ -181,7 +189,6 @@ async def from_the_cloud(
         executors_by_inverter={payload["inverterId"]: executor},
         envelope_enforce=False,
     )
-    return api.ack_command.call_args.kwargs["body"]
 
 
 @pytest.mark.parametrize("name", sorted(RULE_COMMANDS))
@@ -758,6 +765,92 @@ def test_a_signed_rule_goes_from_the_queue_to_the_stick(tmp_path, event, back, w
         assert [f.lstrip("0") for f in stick.fields] == before
 
     assert station(tmp_path, scenario, AnernStick(binary=binary)).setters == wire
+
+
+# ── a stick that has not connected yet ─────────────────────────────────────
+
+
+def right_after_a_reload(tmp_path, scenario, stick):
+    """`scenario(bench, executor)` begins with the hub, before the stick is here."""
+
+    async def run(bench):
+        executor = Pi30RuleExecutor(
+            hub=bench.hub,
+            pn=PN,
+            model_id=MODEL,
+            inverter_id=INVERTER,
+            holds=store_at(tmp_path / "holds.db"),
+            now_ms=Clock(),
+        )
+        assert bench.hub.session_for_pn(PN) is None
+        await scenario(bench, executor)
+
+    run_bench([stick], run, **OURS)
+    return stick
+
+
+def test_a_restore_right_after_a_reload_waits_for_the_stick(tmp_path):
+    async def event(_bench, _stick, start, _clock):
+        assert (await start().dispatch_rule("c-set", *profile()))[0]
+
+    before = station(tmp_path, event)
+    after = AnernStick()
+    after.fields = before.fields
+
+    async def scenario(_bench, executor):
+        name = "restore_priority_profile"
+        payload = {
+            "inverterId": INVERTER,
+            "cmdId": "c-set",
+            "prev": {"outputPriority": 1, "chargerPriority": 1},
+        }
+        ack = await from_the_cloud(executor, name, payload, signed_for=INVERTER)
+        assert ack["success"] is True, ack
+
+    assert right_after_a_reload(tmp_path, scenario, after).setters == ["POP01", "PCP01"]
+
+
+def test_a_stick_that_does_not_come_fails_the_command_as_before(tmp_path):
+    stick = AnernStick()
+    stick.powerless = True
+
+    async def scenario(bench, executor):
+        ok, answer = await executor.dispatch_rule("c-1", *profile())
+        assert (ok, answer["error"]) == (False, "pi30_stick_offline")
+        assert bench.now == pytest.approx(40, abs=1), "counted from the start"
+        began = bench.now
+        ok, answer = await executor.dispatch_rule("c-2", *profile())
+        assert (ok, answer["error"]) == (False, "pi30_stick_offline")
+        assert bench.now - began < 1
+
+    right_after_a_reload(tmp_path, scenario, stick)
+
+
+def test_commands_that_wait_for_the_stick_hold_up_no_other_and_keep_their_order(tmp_path):
+    stick = AnernStick()
+
+    async def scenario(bench, executor):
+        api = AsyncMock()
+
+        async def take(cmd_id, name, payload):
+            await take_from_the_cloud(
+                api, executor, name, payload, signed_for=INVERTER, cmd_id=cmd_id
+            )
+
+        await take("c-1", *current(80))
+        await take("c-2", *current_back("c-1"))
+        other = FakeRules()
+        await take_from_the_cloud(api, other, "restore_priority_profile", cmd_id="c-3")
+        assert bench.now == 0
+        assert [c.kwargs["command_id"] for c in api.ack_command.await_args_list] == ["c-3"]
+        await asyncio.gather(*command_poller._BESIDE_THE_LOOP)
+        answers = {
+            c.kwargs["command_id"]: c.kwargs["body"]["success"]
+            for c in api.ack_command.await_args_list
+        }
+        assert answers == {"c-3": True, "c-1": True, "c-2": True}
+
+    assert right_after_a_reload(tmp_path, scenario, stick).setters == ["MCHGC080", "MCHGC060"]
 
 
 # ── the file and the reload ────────────────────────────────────────────────

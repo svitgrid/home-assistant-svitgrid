@@ -257,6 +257,7 @@ class EybondAtHub:
         # Serials that were here on this run. Only these are backed off for.
         self._seen_serials: set[str] = set()
         self._seen_at: dict[str, float] = {}
+        self._started_at: float | None = None
         self._hold_since: float | None = None
         # The same for each address, where PI30 is known.
         self._address_held_since: dict[str, float] = {}
@@ -320,15 +321,14 @@ class EybondAtHub:
         return next((s for s in self.pi30_sessions if pn and s.collector_pn == pn), None)
 
     def away_for(self, pn: str) -> float | None:
-        """Seconds since the stick `pn` was lost.
-
-        None while it is here, and when it was never here on this run.
+        """Seconds since the stick `pn` was lost, or since the hub started when
+        it has not been here yet. None while it is here.
         """
         if self.session_for_pn(pn) is not None:
             return None
         if any(s.collector_pn == pn and s.pi30_ready for s in self._sessions.values()):
             return 0.0  # its connection has just closed
-        lost_at = self._seen_at.get(pn)
+        lost_at = self._seen_at.get(pn, self._started_at)
         return None if lost_at is None else self._clock() - lost_at
 
     @property
@@ -514,6 +514,7 @@ class EybondAtHub:
             self._on_connection, self._config.listen_host, self._config.listen_port
         )
         self._actual_port = self._server.sockets[0].getsockname()[1]
+        self._started_at = self._clock()
         loop = asyncio.get_running_loop()
         transport, _ = await loop.create_datagram_endpoint(
             asyncio.DatagramProtocol, family=socket.AF_INET, allow_broadcast=True

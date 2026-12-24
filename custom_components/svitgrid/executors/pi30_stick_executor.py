@@ -9,8 +9,9 @@ The order of the queries, the retries and the answers are those of the phone's
   only a read-back tells what happened, never the ACK. A result that nothing
   shows is `pi30_write_unconfirmed`, an answer and not an exception, so that
   nobody sends the setter again.
-* A write that finds the stick gone waits up to `RETURN_S` from the loss. A
-  stick that was not here at all is `pi30_stick_offline` at once.
+* A write that finds the stick gone waits up to `RETURN_S` from the loss, or
+  from the start when the stick has not connected yet. After that it is
+  `pi30_stick_offline` at once.
 """
 
 from __future__ import annotations
@@ -48,6 +49,8 @@ _LOGGER = logging.getLogger(__name__)
 # that the queries and the setter still fit.
 WRITE_S = 90.0
 WAITS_S = 45.0
+# A stick is called every 3 s, and a silent one takes up to 33 s to identify
+# (`HubConfig.pi30_hold_s`).
 RETURN_S = 40.0
 REDIAL_S = 30.0
 SNAPSHOT_S = 60.0
@@ -181,6 +184,12 @@ class Pi30StickExecutor(BaseExecutor):
     # ── the line ──────────────────────────────────────────────────────────
     def _session(self):
         return self._hub.session_for_pn(self._pn)
+
+    @property
+    def waits_for_stick(self) -> bool:
+        """Whether a write would now wait for the stick to connect."""
+        away = self._hub.away_for(self._pn) if self._session() is None else None
+        return away is not None and away < RETURN_S
 
     async def _other_session(self, lost, until: float, run: _Run):
         """The stick's connection, when it is not `lost`. None after `until`."""

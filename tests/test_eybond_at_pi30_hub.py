@@ -910,8 +910,10 @@ class TestHowLongAStickIsAway:
 
         async def run(bench, session):
             assert bench.hub.away_for(PN) is None
-            assert bench.hub.away_for("E5000099") is None
+            assert bench.hub.away_for("E5000099") == pytest.approx(bench.now)
             await asyncio.sleep(100)
+            assert bench.hub.away_for("E5000099") == pytest.approx(bench.now), "since the start"
+            assert bench.another_hub().away_for(PN) is None, "a hub that never started"
             await session.close("a silence")
             assert bench.hub.away_for(PN) == 0
             stick.powerless = True

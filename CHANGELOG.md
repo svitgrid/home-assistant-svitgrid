@@ -36,6 +36,10 @@
   settings of that inverter once, a few seconds after the last change, and also
   when it gives your own value back by itself. A station that sends nothing to
   the cloud still sends nothing.
+- **A change of an Anern's setting right after a restart no longer fails.** The
+  Wi-Fi stick connects again a moment after Home Assistant starts. A change that
+  comes sooner, also the return of your own values at the end of an event, now
+  waits up to 40 seconds for the stick. Other inverters don't wait for it.
 - **A refresh in the app now reads an inverter on a SmartESS Wi-Fi stick.** This
   is for every brand on such a stick. Until now Home Assistant answered that the
   refresh had worked, and the next reading still came at its usual time. When

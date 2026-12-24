@@ -230,7 +230,7 @@ async def test_refreshes_that_wait_do_not_hold_up_the_next_command(monkeypatch):
         assert api.ack_command.await_count == 1  # inv1; no loop reads the others
         for other in others.values():
             other.begin_tick()
-        await asyncio.gather(*command_poller._REFRESHES)
+        await asyncio.gather(*command_poller._BESIDE_THE_LOOP)
         answers = [c.kwargs["body"]["success"] for c in api.ack_command.await_args_list]
         assert answers == [True, True, True]
 
@@ -261,7 +261,7 @@ async def test_an_unloaded_entry_answers_no_refresh(monkeypatch, unloaded):
             await _process_poll_now(b.app, api, {"inverterId": "inv1"}, entry)
             loop.cancel()  # as `async_unload_entry` does
             await asyncio.gather(loop, return_exceptions=True)
-        await asyncio.gather(*command_poller._REFRESHES, return_exceptions=True)
+        await asyncio.gather(*command_poller._BESIDE_THE_LOOP, return_exceptions=True)
         assert api.ack_command.await_count == (0 if unloaded == "entry-1" else 1)
 
 
@@ -274,7 +274,7 @@ async def test_an_answer_that_hangs_ends(monkeypatch, caplog):
     async with Bench() as b:
         monkeypatch.setattr(command_poller, "_REFRESH_HOLDS_S", 0.02)
         await _process_poll_now(b.app, SimpleNamespace(ack_command=hang), {"inverterId": "inv1"})
-        await asyncio.wait(set(command_poller._REFRESHES), timeout=1)
+        await asyncio.wait(set(command_poller._BESIDE_THE_LOOP), timeout=1)
         assert "could not be answered" in caplog.text
 
 
@@ -282,7 +282,7 @@ async def test_an_answer_that_cannot_be_sent_stops_nothing(caplog):
     async with Bench() as b:
         api = SimpleNamespace(ack_command=AsyncMock(side_effect=OSError("no network")))
         await _process_poll_now(b.app, api, {"inverterId": "inv1"})
-        await asyncio.gather(*command_poller._REFRESHES)
+        await asyncio.gather(*command_poller._BESIDE_THE_LOOP)
         await settle()
         assert "could not be answered" in caplog.text
         assert b.reader.calls == 2

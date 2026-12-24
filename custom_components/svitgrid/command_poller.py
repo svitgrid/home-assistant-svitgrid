@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -1149,9 +1149,9 @@ async def process_command(
             return
         # On a free stick the read starts at once, before a write that comes
         # next. On a busy one the wait must not hold up the next command.
-        refresh = asyncio.create_task(_answer_refresh(triggers, waited_for, answer, cmd_id))
-        _REFRESHES[refresh] = getattr(entry, "entry_id", None)
-        refresh.add_done_callback(_REFRESHES.pop)
+        refresh = _beside_the_loop(
+            _answer_refresh(triggers, waited_for, answer, cmd_id), entry, cmd_id
+        )
         await asyncio.wait({refresh}, timeout=_REFRESH_HOLDS_S)
         return
 
@@ -1356,67 +1356,24 @@ async def process_command(
             )
             return
 
-        success = True
-        try:
-            if rule_executor is not None:
-                success, result = await rule_executor.dispatch_rule(cmd_id, cmd_type, payload)
-            elif getattr(executor, "manual_only", None) is True:
-                raise NotImplementedError("written only from the home network")
-            # P2A A5: generic dispatch instead of hardcoded
-            # set_battery_charge. BaseExecutor.dispatch routes unknown
-            # command names to NotImplementedError so SmgIiExecutor (which
-            # only knows set_battery_charge) keeps working unchanged;
-            # YamlDispatcher overrides dispatch to handle all 4 commands.
-            else:
-                result = await executor.dispatch(cmd_type, payload)
-        except NotImplementedError as err:
-            _LOGGER.info(
-                "Executor doesn't support %s — ACKing as unsupported",
-                cmd_type,
-            )
-            await _send_signed_ack(
-                api_client=api_client,
-                api_key=api_key,
-                command_id=cmd_id,
-                success=False,
-                rejected=True,
-                reason=f"unsupported: {err}",
-                our_private_key=our_private_key,
-                our_signing_key_id=our_signing_key_id,
-                executor_version=executor_version,
-                envelope_check=envelope_report,
-            )
-            return
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.exception("Executor failed on command %s", cmd_id)
-            # A battery charge current failure carries the board's failed-ACK
-            # result: a bare `error` code and the prev/target/verify it knew.
-            ack_result = getattr(err, "ack", None)
-            await _send_signed_ack(
-                api_client=api_client,
-                api_key=api_key,
-                command_id=cmd_id,
-                success=False,
-                rejected=False,
-                result=ack_result if isinstance(ack_result, dict) else None,
-                reason=f"executor_error: {err}",
-                our_private_key=our_private_key,
-                our_signing_key_id=our_signing_key_id,
-                executor_version=executor_version,
-                envelope_check=envelope_report,
-            )
-            return
-        await _send_signed_ack(
+        run = _run_on_executor(
+            command=command,
+            executor=executor,
+            rule_executor=rule_executor,
             api_client=api_client,
             api_key=api_key,
-            command_id=cmd_id,
-            success=success,
-            result=result,
             our_private_key=our_private_key,
             our_signing_key_id=our_signing_key_id,
             executor_version=executor_version,
-            envelope_check=envelope_report,
+            envelope_report=envelope_report,
         )
+        if rule_executor is not None and rule_executor.waits_for_stick:
+            # The commands of other inverters go on meanwhile. Those of this one
+            # keep their order: the first step takes the place in its queue.
+            _beside_the_loop(run, entry, cmd_id)
+            await asyncio.sleep(0)
+        else:
+            await run
         return
 
     # === Arm 3: Unrecognized command — reject as unsupported ===
@@ -1430,6 +1387,84 @@ async def process_command(
         our_private_key=our_private_key,
         our_signing_key_id=our_signing_key_id,
         executor_version=executor_version,
+    )
+
+
+async def _run_on_executor(
+    *,
+    command: dict[str, Any],
+    executor: BaseExecutor,
+    rule_executor: Pi30RuleExecutor | None,
+    api_client: SvitgridApiClient,
+    api_key: str,
+    our_private_key: ec.EllipticCurvePrivateKey,
+    our_signing_key_id: str,
+    executor_version: str,
+    envelope_report: dict | None,
+) -> None:
+    """Runs a command that passed every check, and ACKs what it did."""
+    cmd_id, cmd_type = command["commandId"], command.get("command")
+    payload = command.get("payload") or {}
+    success = True
+    try:
+        if rule_executor is not None:
+            success, result = await rule_executor.dispatch_rule(cmd_id, cmd_type, payload)
+        elif getattr(executor, "manual_only", None) is True:
+            raise NotImplementedError("written only from the home network")
+        # P2A A5: generic dispatch instead of hardcoded
+        # set_battery_charge. BaseExecutor.dispatch routes unknown
+        # command names to NotImplementedError so SmgIiExecutor (which
+        # only knows set_battery_charge) keeps working unchanged;
+        # YamlDispatcher overrides dispatch to handle all 4 commands.
+        else:
+            result = await executor.dispatch(cmd_type, payload)
+    except NotImplementedError as err:
+        _LOGGER.info(
+            "Executor doesn't support %s — ACKing as unsupported",
+            cmd_type,
+        )
+        await _send_signed_ack(
+            api_client=api_client,
+            api_key=api_key,
+            command_id=cmd_id,
+            success=False,
+            rejected=True,
+            reason=f"unsupported: {err}",
+            our_private_key=our_private_key,
+            our_signing_key_id=our_signing_key_id,
+            executor_version=executor_version,
+            envelope_check=envelope_report,
+        )
+        return
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.exception("Executor failed on command %s", cmd_id)
+        # A battery charge current failure carries the board's failed-ACK
+        # result: a bare `error` code and the prev/target/verify it knew.
+        ack_result = getattr(err, "ack", None)
+        await _send_signed_ack(
+            api_client=api_client,
+            api_key=api_key,
+            command_id=cmd_id,
+            success=False,
+            rejected=False,
+            result=ack_result if isinstance(ack_result, dict) else None,
+            reason=f"executor_error: {err}",
+            our_private_key=our_private_key,
+            our_signing_key_id=our_signing_key_id,
+            executor_version=executor_version,
+            envelope_check=envelope_report,
+        )
+        return
+    await _send_signed_ack(
+        api_client=api_client,
+        api_key=api_key,
+        command_id=cmd_id,
+        success=success,
+        result=result,
+        our_private_key=our_private_key,
+        our_signing_key_id=our_signing_key_id,
+        executor_version=executor_version,
+        envelope_check=envelope_report,
     )
 
 
@@ -1549,8 +1584,9 @@ async def _process_charger_command(
     await ocpp_host.handle_command(command, report)
 
 
-# Refreshes whose answer waits for a read to start, and their config entries.
-_REFRESHES: dict[asyncio.Task, str | None] = {}
+# Commands that wait for a stick while the command loop goes on, and their
+# config entries.
+_BESIDE_THE_LOOP: dict[asyncio.Task, str | None] = {}
 _ANSWER_LIMIT_S = 30.0
 
 # How long a refresh holds up the next command. One poll brings five at most.
@@ -1559,6 +1595,21 @@ _REFRESH_HOLDS_S = 1.0
 # An older cloud sends one refresh per add-on in 30 s. The first of two may take
 # some seconds longer to arrive than the second.
 _FULL_ROUND_S = 25.0
+
+
+def _beside_the_loop(
+    work: Coroutine[Any, Any, None], entry: ConfigEntry | None, cmd_id: str
+) -> asyncio.Task:
+    async def safely() -> None:
+        try:
+            await work
+        except Exception:  # noqa: BLE001 - a key that was revoked stops the next poll
+            _LOGGER.exception("Command %s could not be answered", cmd_id)
+
+    task = asyncio.create_task(safely())
+    _BESIDE_THE_LOOP[task] = getattr(entry, "entry_id", None)
+    task.add_done_callback(_BESIDE_THE_LOOP.pop)
+    return task
 
 
 def _request_reads(
@@ -1588,29 +1639,26 @@ async def _answer_refresh(
     cmd_id: str,
 ) -> None:
     """ACK a refresh once one of its reads starts, or none can."""
-    try:
-        reasons = await asyncio.gather(
-            *(triggers[inv_id].started(request) for inv_id, request in requests.items())
-        )
-        not_started = {
-            inv_id: reason
-            for inv_id, reason in zip(requests, reasons, strict=True)
-            if reason is not None
-        }
-        _LOGGER.info(
-            "poll_now: immediate read requested for %s (already reading: %s, "
-            "not started: %s). cmd_id=%s",
-            list(requests),
-            [inv_id for inv_id, request in requests.items() if request is None] or "none",
-            not_started or "none",
-            cmd_id,
-        )
-        ack: dict[str, Any] = {"success": True}
-        if len(not_started) == len(requests):
-            ack = {"success": False, "rejected": False, "reason": next(iter(not_started.values()))}
-        await asyncio.wait_for(answer(**ack), _ANSWER_LIMIT_S)
-    except Exception:  # noqa: BLE001 - a key that was revoked stops the next poll
-        _LOGGER.exception("poll_now %s could not be answered", cmd_id)
+    reasons = await asyncio.gather(
+        *(triggers[inv_id].started(request) for inv_id, request in requests.items())
+    )
+    not_started = {
+        inv_id: reason
+        for inv_id, reason in zip(requests, reasons, strict=True)
+        if reason is not None
+    }
+    _LOGGER.info(
+        "poll_now: immediate read requested for %s (already reading: %s, "
+        "not started: %s). cmd_id=%s",
+        list(requests),
+        [inv_id for inv_id, request in requests.items() if request is None] or "none",
+        not_started or "none",
+        cmd_id,
+    )
+    ack: dict[str, Any] = {"success": True}
+    if len(not_started) == len(requests):
+        ack = {"success": False, "rejected": False, "reason": next(iter(not_started.values()))}
+    await asyncio.wait_for(answer(**ack), _ANSWER_LIMIT_S)
 
 
 def _is_loading(hass, entry, target: Any) -> bool:
@@ -1788,9 +1836,9 @@ async def run_loop(
         if _unsubscribe_trust is not None:
             _unsubscribe_trust()
         # The station may be home-only from now on: nothing more goes to the cloud.
-        for refresh, entry_id in list(_REFRESHES.items()):
+        for task, entry_id in list(_BESIDE_THE_LOOP.items()):
             if entry_id == getattr(entry, "entry_id", None):
-                refresh.cancel()
+                task.cancel()
 
 
 async def _run_loop_body(

@@ -75,7 +75,7 @@ async def _send_poll_now(hass, payload, entry=None):
     api_client.ack_command = AsyncMock()
     await _process_poll_now(hass, api_client, payload, entry)
     # A refresh that waits for its read to start is answered beside the loop.
-    await asyncio.gather(*command_poller._REFRESHES)
+    await asyncio.gather(*command_poller._BESIDE_THE_LOOP)
     return api_client
 
 
