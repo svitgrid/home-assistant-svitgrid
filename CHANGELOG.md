@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.39.0 — 2026-12-25
 
 ### Added
 - **Read-only probes for Svitgrid support.** Svitgrid's operator probe can
@@ -25,7 +25,7 @@
   The decisions are the same as before: a recorded test compares them over
   every identity, setting and sample word.
 
-## 0.38.0 — unreleased
+## 0.38.0 — 2026-12-22
 
 ### Added
 - **Tuya Wi-Fi sockets are controlled on the local network.** When the
