@@ -992,6 +992,61 @@ class EybondSmgSettingsExecutor(BaseExecutor):
     async def set_battery_charge(self, payload: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError("EybondSmgSettingsExecutor does not support set_battery_charge")
 
+    async def run_probe(self, command_name: str, payload: dict[str, Any]) -> tuple[bool, dict]:
+        """Runs one of the operator probe's unsigned read-only commands.
+
+        For svitgrid D-4285: ``read_inverter_settings``, ``scan_registers``
+        or ``register_dump``. Every read goes through a
+        ``settings_dump.ReadOnlyWindow``, which has no write method, and the
+        command lock is held, so it never runs beside another command.
+        Returns ``(success, result)`` in the ED-1 board's shape. Raises
+        ``NoCollectorConnected`` while no collector reports the serial.
+        """
+        from ..settings_dump import (
+            ALL_REGISTERS,
+            CollectorDumpError,
+            ReadOnlyWindow,
+            dump_collector_registers,
+            scan_collector_registers,
+        )
+
+        async with self._group_lock:
+            session = self._hub.session_for(self._inverter_serial)
+            if session is None:
+                raise NoCollectorConnected(
+                    f"no collector connected for serial {self._inverter_serial!r}"
+                )
+            window = ReadOnlyWindow(session, ALL_REGISTERS)
+            if command_name == "scan_registers":
+                fc = payload.get("functionCode")
+                return True, await scan_collector_registers(
+                    window,
+                    payload["startRegister"],
+                    payload["count"],
+                    fc if isinstance(fc, int) else None,
+                    timeout_s=self._timeout_s,
+                )
+            if command_name == "register_dump":
+                identity = getattr(session, "identity", None)
+                if isinstance(identity, DeviceIdentity):
+                    protocol = identity.protocol_number
+                else:
+                    protocol = (
+                        await window.read_registers(REG_PROTOCOL, 1, timeout_s=self._timeout_s)
+                    )[0]
+                try:
+                    pairs = await dump_collector_registers(
+                        window, protocol, timeout_s=self._timeout_s
+                    )
+                except CollectorDumpError as err:
+                    return False, {"code": err.code, "error": err.message}
+                return True, {
+                    "registers": {str(a): v for a, v in pairs.items()},
+                    "count": len(pairs),
+                    "transport": "eybond_at",
+                }
+            return True, await self._dispatch_on(window, "read_inverter_settings", payload)
+
     async def _session_after_loss(self, lost: RegisterLink) -> RegisterLink | None:
         """The identified session that replaced `lost`, or None in time."""
         loop = asyncio.get_running_loop()
