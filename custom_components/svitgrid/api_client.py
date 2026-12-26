@@ -90,6 +90,10 @@ class LogUploadFailed(SvitgridApiError):
 class CommandAckFailed(SvitgridApiError):
     """POST /commands/:id/ack returned non-2xx."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
 
 class DeviceEvicted(SvitgridApiError):
     """Server returned 410 Gone on an authenticated poll — the device key was
@@ -270,6 +274,11 @@ class SvitgridApiClient:
         """Mint a short-lived JWT for the MQTT wake-bell broker. Returns
         `{token, expiresAt, broker: {host, port, topic}}`.
 
+        `directCommands` (svitgrid P-159) holds the keys that commands over
+        MQTT are checked with. Only an answer over HTTPS may carry it. The
+        request names this version, because the server still has the old one
+        stored after an update.
+
         The :id path parameter is informational — identity comes from the
         x-api-key header. The bridge maps the api-key to the Firestore
         edgeDevices doc id, which is what the wake topic keys on.
@@ -279,14 +288,21 @@ class SvitgridApiClient:
         # Path param value doesn't matter — server identifies the device
         # from x-api-key. Use a placeholder so the route matches.
         url = f"{self._base}/api/v3/edge-devices/_/mqtt-token"
+        version = _integration_version()
         async with self._session.post(
             url,
             headers={"x-api-key": api_key},
-            json={},
+            json={"version": version} if version else {},
         ) as resp:
             if resp.status >= 400:
                 raise SvitgridApiError(f"mqtt-token failed: HTTP {resp.status}: {await _err(resp)}")
-            return await resp.json()
+            data = await resp.json()
+            if isinstance(data, dict) and "directCommands" in data:
+                hops = [url, *(str(r.url) for r in resp.history), str(resp.url)]
+                if not all(hop.startswith("https://") for hop in hops):
+                    _LOGGER.warning("mqtt-token: direct command keys refused, not over https")
+                    data = {k: v for k, v in data.items() if k != "directCommands"}
+            return data
 
     async def report_island_status(
         self, api_key: str, inverters: list[dict[str, Any]]
@@ -371,7 +387,7 @@ class SvitgridApiClient:
         url = f"{self._base}/api/v3/executors/commands/{command_id}/ack"
         async with self._session.post(url, headers={"x-api-key": api_key}, json=body) as resp:
             if resp.status >= 400:
-                raise CommandAckFailed(f"HTTP {resp.status}: {await _err(resp)}")
+                raise CommandAckFailed(f"HTTP {resp.status}: {await _err(resp)}", resp.status)
 
     async def post_coredump(
         self, api_key: str, body: dict[str, Any], *, for_device_id: str
