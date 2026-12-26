@@ -122,7 +122,9 @@ async def test_seven_connections_of_one_collector_are_read_one_at_a_time(socket_
 
 @pytest.mark.enable_socket
 async def test_two_collectors_behind_one_address_both_work(socket_enabled):
-    hub, a, b = _hub(expected_collectors=2), Stick(), Stick("99000000000002")
+    # Both paired: a collector that is not is closed (svitgrid D-2914).
+    hub = _hub(expected_collectors=2, expected_serials=(SERIAL, "99000000000002"))
+    a, b = Stick(), Stick("99000000000002")
     await hub.start()
     try:
         await a.dial(hub.listen_port)

@@ -397,6 +397,11 @@ async def discover_collectors(
     # real collector address from a NAT gateway in the picker label.
     lan_ip = lan_ip or (harvest_config or {}).get("advertised_ip")
     if running_hub is not None:
+        # Collectors that are not paired are closed outside a pairing search,
+        # so open one: the hub keeps them and announces to them for a while.
+        open_for_pairing = getattr(running_hub, "open_for_pairing", None)
+        if open_for_pairing is not None:
+            open_for_pairing()
         # Already serving. Collectors are connected or will be within one
         # announce interval, so give it a moment rather than answering "none".
         if not snapshot_collectors(running_hub, exclude=exclude, lan_ip=lan_ip):
