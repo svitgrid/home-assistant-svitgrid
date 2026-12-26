@@ -25,6 +25,8 @@ from custom_components.svitgrid.keystore import SvitgridKeystore
 from custom_components.svitgrid.reading_store import ReadingStore
 from custom_components.svitgrid.signing import generate_keypair, serialize_private_key
 
+from .direct_support import TOKEN
+
 _ACTIVE_LIFECYCLE = {"state": "active", "reason": None, "since": None}
 
 ISLAND_KEY = "i" * 43
@@ -436,6 +438,46 @@ async def test_a_local_only_entry_reports_no_island_status(hass, enable_custom_i
     m["island_report"].assert_not_called()
     # A guest station fetches no outage schedule either (svitgrid D-2153).
     m["outage_schedule"].assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cloud_ingest", "island_keys", "allowed"),
+    [(None, False, True), (True, True, False), (False, False, False)],
+)
+async def test_direct_commands_only_on_a_plain_cloud_station(
+    hass, enable_custom_integrations, cloud_ingest, island_keys, allowed
+):
+    """svitgrid P-159: no direct topic with the cloud copy off or an island
+    set up. The poll and the wake stay as they are."""
+    await _seed_keystore(hass, island_keys=island_keys)
+    entry = _cloud_entry(cloud_ingest=cloud_ingest)
+    _, mocks = await _setup(hass, entry)
+    direct = mocks["mqtt_wake"].call_args.kwargs["direct"]
+    assert direct is mocks["command"].call_args.kwargs["direct"]
+    assert (await direct.admit(TOKEN, "ed-1") is not None) is allowed
+    if allowed:
+        # A phone pairs for an island while the connection is open.
+        await hass.data[DOMAIN]["keystore"].async_add_island_key("phone-2", "k" * 43)
+        assert await direct.admit(TOKEN, "ed-1") is None
+
+
+@pytest.mark.asyncio
+async def test_the_list_of_started_commands_outlives_a_reload_and_goes_with_the_entry(
+    hass, enable_custom_integrations, tmp_path
+):
+    from custom_components.svitgrid import async_remove_entry, async_unload_entry
+
+    await _seed_keystore(hass, island_keys=False)
+    entry = _cloud_entry(cloud_ingest=True)
+    first = (await _setup(hass, entry))[1]["command"].call_args.kwargs["direct"]
+    with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=True)):
+        await async_unload_entry(hass, entry)
+    assert first._stopped
+    second = (await _setup(hass, entry))[1]["command"].call_args.kwargs["direct"]
+    assert second is not first and second._ledger is first._ledger
+    await async_remove_entry(hass, entry)
+    assert entry.entry_id not in hass.data[DOMAIN]["command_ledgers"]
 
 
 @pytest.mark.asyncio
