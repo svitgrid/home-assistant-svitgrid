@@ -216,7 +216,15 @@ class TestARunningStation:
 
     def test_one_that_is_here_already_is_shown_at_once(self):
         sticks = [AnenjiStick(), AnenjiStick("new", "10.0.0.8", serial=OTHER_SERIAL)]
-        found, _, took = search(sticks, ANENJI, running=ONE_ANENJI, exclude={SERIAL})
+        # An earlier search left it connected (svitgrid D-2914).
+        config = ONE_ANENJI | {"expected_serials": (SERIAL, OTHER_SERIAL)}
+
+        def dropped_from_the_setup(bench):
+            bench.hub._config.expected_serials = (SERIAL,)
+
+        found, _, took = search(
+            sticks, ANENJI, running=config, exclude={SERIAL}, before=dropped_from_the_setup
+        )
         assert [c.serial for c in found] == [OTHER_SERIAL]
         assert took == 0
 

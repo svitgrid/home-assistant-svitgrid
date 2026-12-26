@@ -351,8 +351,14 @@ class StubHub:
     pi30_sessions: tuple = ()
     advertised_ip: str | None = None
 
-    def pairing(self, **_):
+    def search(self, **_):
         return contextlib.nullcontext()
+
+    def open_for_pairing(self):
+        pass
+
+    async def listen_also(self, _address):
+        pass
 
     def refused_since(self, _at):
         return []

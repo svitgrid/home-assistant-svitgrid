@@ -60,6 +60,7 @@ class Connection:
         self.bench, self.stick, self.port = bench, stick, port
         self.reader = asyncio.StreamReader()
         self.open = True
+        self.forgotten = False
         self.buf = b""
         self.task = asyncio.ensure_future(bench.hub._on_connection(self.reader, self))
 
@@ -69,7 +70,7 @@ class Connection:
 
     def write(self, data: bytes) -> None:
         self.bench.note(self.stick.name, data.hex())
-        if self.open and not self.stick.powerless:
+        if self.open and not self.stick.powerless and not self.forgotten:
             self.stick.received(self, data)
 
     async def drain(self) -> None:
@@ -141,8 +142,10 @@ class Stick:
         self.powerless = True
 
     def return_from_power_loss(self, address: str | None = None) -> None:
-        """The hub's end of the old connection stays open."""
+        """The hub's end of the old connection stays open, and nobody answers."""
         self.powerless = False
+        if self.connection is not None:
+            self.connection.forgotten = True
         self.connection = None
         self.address = self.lan = address or self.address
         self.dial()

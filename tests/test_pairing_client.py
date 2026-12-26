@@ -248,7 +248,7 @@ async def test_finalize_non_json_failure_is_still_a_plain_error(mock_session):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("version", "headers"), [("0.39.0", {"x-integration-version": "0.39.0"}), (None, {})]
+    ("version", "headers"), [("0.40.0", {"x-integration-version": "0.40.0"}), (None, {})]
 )
 async def test_both_pairing_calls_say_which_build_this_is(mock_session, version, headers):
     """The cloud takes silence for an old add-on, and refuses an Anern then
@@ -264,10 +264,10 @@ async def test_both_pairing_calls_say_which_build_this_is(mock_session, version,
 
 @pytest.mark.asyncio
 async def test_a_refusal_keeps_the_version_the_cloud_asks_for(mock_session):
-    body = {"code": "ADDON_TOO_OLD", "error": "too old", "minAddonVersion": "0.39.0"}
+    body = {"code": "ADDON_TOO_OLD", "error": "too old", "minAddonVersion": "0.40.0"}
     mock_session.post.return_value = _mock_response(422, body)
     client = PairingClient(mock_session, api_base="https://a")
     with pytest.raises(PairingRefused) as err:
         await client.finalize(secret="s", public_key_hex="04", signing_key_id="k")
     assert err.value.code == "ADDON_TOO_OLD"
-    assert err.value.detail["minAddonVersion"] == "0.39.0"
+    assert err.value.detail["minAddonVersion"] == "0.40.0"

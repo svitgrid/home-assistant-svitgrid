@@ -244,7 +244,7 @@ class TestWhenPi30IsTried:
         stick = Pi30Stick()
 
         async def run(bench):
-            with bench.hub.pairing(pi30=True):
+            with bench.hub.search(pi30=True):
                 stick.dial()
                 await bench.until(found(bench))
             stick.dial()
@@ -269,7 +269,7 @@ class TestWhenPi30IsTried:
             await asyncio.sleep(60)
             assert healthy.dials == 1
             new.powerless = False
-            with bench.hub.pairing(pi30=stick is Pi30Stick):
+            with bench.hub.search(pi30=stick is Pi30Stick):
                 started = bench.now
                 assert await bench.until(lambda: is_found(bench.hub)) - started < 5
                 await asyncio.sleep(40)
@@ -285,7 +285,7 @@ class TestWhenPi30IsTried:
 
         async def run(bench):
             await asyncio.sleep(60)
-            with bench.hub.pairing(pi30=pi30):
+            with bench.hub.search(pi30=pi30):
                 await asyncio.sleep(12)
                 assert healthy.dials <= 3
                 await asyncio.sleep(120)
@@ -301,7 +301,7 @@ class TestWhenPi30IsTried:
             new.powerless = True
             await asyncio.sleep(60)
             new.powerless = False
-            with bench.hub.pairing(pi30=True):
+            with bench.hub.search(pi30=True):
                 await bench.until(found(bench))
 
         nat = {"announce_target": "10.0.0.8,10.0.0.9", "advertised_ip": "10.0.0.2"}
@@ -592,7 +592,7 @@ class TestTheHealthyOneIsSpared:
 
         async def run(bench):
             await asyncio.sleep(120)
-            with bench.hub.pairing(pi30=True):
+            with bench.hub.search(pi30=True):
                 since = bench.now
                 await asyncio.sleep(12)
                 calls = [at - since for at in announces(bench, since)]
@@ -600,13 +600,13 @@ class TestTheHealthyOneIsSpared:
 
         run_bench([anenji, anern], run, **BOTH)
 
-    def test_anenji_only_keeps_its_pace(self):
-        """Filed on its own. This station is not touched here."""
+    def test_an_anenji_while_another_one_was_never_seen(self):
+        """svitgrid D-4229."""
         here, away = AnenjiStick(), AnenjiStick("away", "10.0.0.8", serial="99000000000001")
         away.powerless = True
         config = {"expected_collectors": 2, "expected_serials": (SERIAL, away.serial)}
         run_bench([here, away], self._five_minutes, **config)
-        assert here.dials > 60
+        assert here.dials <= 18
 
 
 class TestCommands:

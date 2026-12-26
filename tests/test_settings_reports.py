@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 import functools
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from custom_components.svitgrid import settings_sync
+from custom_components.svitgrid.command_poller import process_command
 from custom_components.svitgrid.const import DOMAIN
 from custom_components.svitgrid.executors.pi30_rule_executor import Pi30RuleExecutor
 from custom_components.svitgrid.settings_reports import SettingsReports
 from custom_components.svitgrid.settings_sync import settings_sync_loop
+from custom_components.svitgrid.signing import generate_keypair
 
 from .eybond_bench import run_bench
 from .eybond_pi30_stick import PN, AnernStick
@@ -216,3 +219,36 @@ async def test_the_regular_report_keeps_its_time(monkeypatch):
     assert ticks == [["a", "b"], ["b"], ["a", "b"]]
     loop.cancel()
     await asyncio.gather(loop, return_exceptions=True)
+
+
+@pytest.mark.parametrize("cmd", ["read_inverter_settings", "scan_registers", "register_dump"])
+def test_an_operator_probe_during_a_hold_reads_nothing(tmp_path, cmd):
+    """The probe is for SMG II alone (svitgrid D-4285)."""
+
+    async def scenario(s):
+        assert (await s.executor.run_rule("c1", *current(80)))["ok"]
+        await s.bench.until(lambda: len(s.api.bodies) == 2)
+        s.stick.asked.clear()
+        api = AsyncMock()
+        await process_command(
+            command={
+                "commandId": "p",
+                "command": cmd,
+                "payload": {"inverterId": INVERTER, "startRegister": 1, "count": 5},
+            },
+            api_client=api,
+            api_key="k",
+            trusted_public_keys_hex={},
+            our_private_key=generate_keypair()[0],
+            our_signing_key_id="x",
+            executor_version="1",
+            keystore=None,
+            executors_by_inverter={INVERTER: s.executor},
+        )
+        assert "unsupported_inverter" in str(api.ack_command.await_args)
+        assert s.stick.asked == []
+        s.clock.now_ms += 2 * HOUR
+        await s.executor.check_deadlines()
+        assert int(s.stick.fields[14]) == 60
+
+    station(tmp_path, scenario)

@@ -82,6 +82,7 @@ from .log_upload import _UPLOAD_LOCK, run_upload, window_error
 from .mqtt_control import apply_cadence
 from .ocpp.command_check import ocpp_command_check
 from .ocpp.contract import COMMAND_TYPE as OCPP_COMMAND_TYPE
+from .settings_dump import ProbeLimiter
 from .signing import public_key_to_hex, sign_payload
 
 if TYPE_CHECKING:
@@ -111,6 +112,13 @@ async def apply_cloud_endpoint_change(hass, entry, url):
 
     return await _real(hass, entry, url)
 
+
+# svitgrid D-4285: the operator probe's read-only commands, run unsigned with
+# the ED-1 board's payloads and answers; at most 12 an hour per inverter, for
+# the life of this Home Assistant process.
+PROBE_LIMITER = ProbeLimiter()
+
+UNSIGNED_PROBE_COMMANDS = frozenset({"read_inverter_settings", "scan_registers", "register_dump"})
 
 # 2025-01-01 UTC: a host clock before it is not set (the board's and the
 # phone's rule for skipping the signed window).
@@ -1194,6 +1202,31 @@ async def process_command(
         )
         return
 
+    # === Arm 1g: the operator probe's unsigned reads (svitgrid D-4285) ===
+    # read_inverter_settings, scan_registers and register_dump with no
+    # signature. No owner signed them, so they run only through a read-only
+    # window (function code 03, no write method), only on an SMG II inverter
+    # on an EyBond collector, at most 12 an hour per inverter. A signed
+    # command goes on to Arm 2 as before.
+    if cmd_type in UNSIGNED_PROBE_COMMANDS and not command.get("signature"):
+        probe = _beside_the_loop(
+            _run_unsigned_probe(
+                command=command,
+                executors_by_inverter=executors_by_inverter,
+                hass=hass,
+                api_client=api_client,
+                api_key=api_key,
+                our_private_key=our_private_key,
+                our_signing_key_id=our_signing_key_id,
+                executor_version=executor_version,
+            ),
+            entry,
+            cmd_id,
+        )
+        # A long scan does not hold up the commands of other inverters.
+        await asyncio.wait({probe}, timeout=_PROBE_HOLDS_S)
+        return
+
     # === Arms 2 and 3 require a verified admin signature ===
     sig = command.get("signature")
     sig_key_id = command.get("signingKeyId")
@@ -1493,6 +1526,71 @@ _NAMED_BY_THE_SIGNATURE = frozenset(
 )
 
 
+async def _run_unsigned_probe(
+    *,
+    command: dict[str, Any],
+    executors_by_inverter: dict[str, BaseExecutor] | None,
+    hass: HomeAssistant | None,
+    api_client: SvitgridApiClient,
+    api_key: str,
+    our_private_key: ec.EllipticCurvePrivateKey,
+    our_signing_key_id: str,
+    executor_version: str,
+) -> None:
+    """Runs one of the operator probe's unsigned reads and acks it (D-4285).
+
+    The answer has the ED-1 board's shape, plus ``modelId``; the API stores
+    a settings read as the settings mirror. Every refusal acks false with its
+    reason.
+    """
+    from .executors.smg_settings_executor import EybondSmgSettingsExecutor
+    from .settings_sync import find_known_inverter, known_inverter_model_id
+
+    cmd_id = command["commandId"]
+    cmd_type = command["command"]
+    payload = command.get("payload") or {}
+    if not isinstance(payload, dict):
+        payload = {}
+    inverter_id = payload.get("inverterId")
+    executor = (executors_by_inverter or {}).get(inverter_id) if inverter_id else None
+    success = False
+    result: dict[str, Any]
+    if executor is None:
+        result = {"rejected": True, "reason": "unknown_inverter"}
+    elif not isinstance(executor, EybondSmgSettingsExecutor):
+        result = {"rejected": True, "reason": "unsupported_inverter"}
+    elif cmd_type == "scan_registers" and not (
+        type(payload.get("startRegister")) is int and type(payload.get("count")) is int
+    ):
+        result = {"rejected": True, "reason": "bad_payload"}
+    elif (refusal := PROBE_LIMITER.take(inverter_id)) is not None:
+        result = refusal
+    else:
+        known = find_known_inverter(hass, inverter_id) if hass is not None else None
+        model_id = known_inverter_model_id(known) if known else None
+        try:
+            success, result = await executor.run_probe(cmd_type, payload)
+        except Exception as err:  # noqa: BLE001 — any collector failure is the ack's reason
+            result = {"error": str(err) or type(err).__name__}
+        else:
+            if cmd_type == "register_dump":
+                result = {**result, "inverterId": inverter_id}
+            if model_id and cmd_type != "scan_registers":
+                result = {**result, "modelId": model_id}
+    if not success:
+        _LOGGER.info("Unsigned %s %s for %s: %s", cmd_type, cmd_id, inverter_id, result)
+    await _send_signed_ack(
+        api_client=api_client,
+        api_key=api_key,
+        command_id=cmd_id,
+        success=success,
+        result=result,
+        our_private_key=our_private_key,
+        our_signing_key_id=our_signing_key_id,
+        executor_version=executor_version,
+    )
+
+
 async def _run_tuya_set_state(
     *,
     command: dict[str, Any],
@@ -1584,13 +1682,16 @@ async def _process_charger_command(
     await ocpp_host.handle_command(command, report)
 
 
-# Commands that wait for a stick while the command loop goes on, and their
+# Commands that wait for a stick, or read long, while the command loop goes on, and their
 # config entries.
 _BESIDE_THE_LOOP: dict[asyncio.Task, str | None] = {}
 _ANSWER_LIMIT_S = 30.0
 
 # How long a refresh holds up the next command. One poll brings five at most.
 _REFRESH_HOLDS_S = 1.0
+
+# The same for a read of the operator probe.
+_PROBE_HOLDS_S = 1.0
 
 # An older cloud sends one refresh per add-on in 30 s. The first of two may take
 # some seconds longer to arrive than the second.

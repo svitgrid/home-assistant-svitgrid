@@ -29,8 +29,15 @@ stick's own part number routes it (svitgrid D-3743); see `_try_pi30`.
 
 An inverter's `harvest_config` records the serial it belongs to, and the hub
 routes on that. A connection whose serial matches no configured inverter is
-kept and reported — it is almost certainly a collector the user has not paired
-yet — but nothing publishes from it.
+closed once it identifies, and gets no heartbeat: it is someone else's, or one
+the user has not paired yet. Only while a pairing form searches
+(`open_for_pairing`), or when no serial is configured at all (discovery, and
+older entries), is it kept, so the user can pick it.
+
+A second connection that claims the serial of a collector we already serve
+does not replace it while the first one still answers, unless it comes from
+the same address: that is the collector redialling before its old socket died
+(svitgrid D-2914).
 
 **Never route by connection order or by IP.** Order is whatever the collectors
 happen to do after a power cut, and a DHCP lease can move.
@@ -61,6 +68,8 @@ ANNOUNCE_UDP_PORT = 58899
 DEFAULT_ANNOUNCE_TARGET = "255.255.255.255"
 RECALLS_BEFORE_BROADCAST = 10
 RECOVERY_BROADCAST_INTERVAL_S = 60.0
+# How long a pairing form's search keeps collectors that are not paired yet.
+PAIRING_WINDOW_S = 300.0
 
 
 def default_local_ip() -> str:
@@ -154,11 +163,11 @@ class HubConfig:
     # that is silent needs 27 s of them, and may miss two calls before.
     held_call_s: float = 15.0
     held_pairing_call_s: float = 7.5
-    # On a station with a PI30 stick, some of ours are here and one that is
-    # missing can only be found by a call that all of them hear, and redial
-    # on. That call keeps the usual pace this long, then goes out this rarely.
+    # With some of our collectors here and others missing, how long a call that
+    # all of them hear, and redial on, keeps its usual pace, and how often it
+    # goes out after that. See `_must_spare`. The phone uses the same values.
     partial_fast_for_s: float = 30.0
-    partial_interval_s: float = 60.0
+    partial_announce_interval_s: float = 60.0
     # A pairing flow on a station whose collectors are all here. Each call
     # makes a healthy one redial, so they are few: once a pass, at most
     # `pairing_calls` for one flow.
@@ -230,6 +239,7 @@ class EybondAtHub:
         self._clock = clock
         self._on_diag = on_diag
         self._server: asyncio.AbstractServer | None = None
+        self._also: dict[str, asyncio.AbstractServer] = {}
         self._udp: asyncio.DatagramTransport | None = None
         self._sessions: dict[str, CollectorSession] = {}
         self._last_address_by_serial: dict[str, str] = {}
@@ -283,6 +293,10 @@ class EybondAtHub:
         self._none_since: float | None = None
         self._last_partial = float("-inf")
         self._next_sparing = float("-inf")
+        self._pairing_until = float("-inf")
+        # Whom we let go of already, so a neighbour's collector that redials all
+        # day logs once.
+        self._let_go: set[str] = set()
 
     # ── properties ────────────────────────────────────────────────────────
     @property
@@ -344,7 +358,7 @@ class EybondAtHub:
         )
 
     @contextlib.contextmanager
-    def pairing(
+    def search(
         self,
         *,
         pi30: bool,
@@ -361,6 +375,7 @@ class EybondAtHub:
         is not at the address typed for an old one. One that `fits` ends the
         calls.
         """
+        self.open_for_pairing()
         self._pairing_targets, self._pairing_ip = targets, advertised_ip
         self._pairing_fits = fits
         self._pairings += 1
@@ -496,6 +511,25 @@ class EybondAtHub:
     def _signal_change(self) -> None:
         self._changed.set()
 
+    @property
+    def pairing(self) -> bool:
+        """True while a pairing form may be open, see `open_for_pairing`."""
+        return self._clock() < self._pairing_until
+
+    def open_for_pairing(self, seconds: float = PAIRING_WINDOW_S) -> None:
+        """Keep collectors that are not paired, for `seconds`. `search` calls them.
+
+        A pairing form on a running hub offers what is connected and not yet
+        configured, and the owner takes a while to pick. Outside this window
+        such a collector is closed.
+        """
+        self._pairing_until = max(self._pairing_until, self._clock() + seconds)
+
+    def _is_paired(self, route_id: str | None) -> bool:
+        """Also a stick that is only waited for: it is let in (`limit_calls`)."""
+        ours = (*self._config.expected_serials, *self._config.expected_pns)
+        return route_id in ours or not (ours or self._all_forgotten)
+
     def unclaimed(self) -> list[CollectorSession]:
         """Identified sessions that no configured inverter has claimed.
 
@@ -510,9 +544,7 @@ class EybondAtHub:
 
     # ── lifecycle ─────────────────────────────────────────────────────────
     async def start(self) -> None:
-        self._server = await asyncio.start_server(
-            self._on_connection, self._config.listen_host, self._config.listen_port
-        )
+        self._server = await self._listen()
         self._actual_port = self._server.sockets[0].getsockname()[1]
         self._started_at = self._clock()
         loop = asyncio.get_running_loop()
@@ -524,13 +556,56 @@ class EybondAtHub:
         self._tasks.append(asyncio.create_task(self._tick_loop()))
         _LOGGER.info("EyBond hub listening on port %s", self._actual_port)
 
+    async def _listen(self) -> asyncio.AbstractServer:
+        """Listen on the advertised address where we can, else on every address.
+
+        Collectors are told to dial `advertised_ip`, so nothing else needs the
+        listener. In a bridge-mode container that address is the host's and
+        cannot be bound; the published port reaches the container's own, so
+        the listener falls back to every address. A `listen_host` the user
+        typed wins.
+        """
+        host, advertised = self._config.listen_host, self._config.advertised_ip
+        if host == "0.0.0.0" and advertised:
+            try:
+                return await asyncio.start_server(
+                    self._on_connection, advertised, self._config.listen_port
+                )
+            except OSError as err:
+                _LOGGER.info(
+                    "cannot listen on the advertised address %s (%s); listening on every address",
+                    advertised,
+                    err,
+                )
+        return await asyncio.start_server(self._on_connection, host, self._config.listen_port)
+
+    async def listen_also(self, address: str | None) -> None:
+        """Take connections on `address` too, until the hub stops.
+
+        A pairing form can announce another address of this host than the stored
+        one, and the listener may be on the stored one alone (`_listen`).
+        """
+        if self._server is None or not address or address in self._also:
+            return
+        bound = self._server.sockets[0].getsockname()[0]
+        if bound in ("0.0.0.0", address) or self._config.listen_host != "0.0.0.0":
+            return
+        try:
+            self._also[address] = await asyncio.start_server(
+                self._on_connection, address, self._actual_port
+            )
+        except OSError as err:
+            _LOGGER.info("cannot listen on %s as well: %s", address, err)
+
     async def stop(self) -> None:
         # First: nobody is called or let in while the connections close.
         if self._udp:
             self._udp.close()
             self._udp = None
-        if self._server:
-            self._server.close()
+        also = list(self._also.values())
+        self._also.clear()
+        for server in (*also, *filter(None, [self._server])):
+            server.close()
         for task in self._tasks:
             task.cancel()
         for task in self._tasks:
@@ -547,6 +622,9 @@ class EybondAtHub:
             with contextlib.suppress(Exception):
                 await self._server.wait_closed()
             self._server = None
+        for server in also:
+            with contextlib.suppress(Exception):
+                await server.wait_closed()
 
     # ── announce ──────────────────────────────────────────────────────────
     async def _announce_loop(self) -> None:
@@ -809,7 +887,7 @@ class EybondAtHub:
         elif (since := self._partial_since) is not None and (
             now - since >= self._config.partial_fast_for_s
         ):
-            pace = self._config.partial_interval_s
+            pace = self._config.partial_announce_interval_s
         # Half an interval early, as in `_back_off`.
         return now - self._last_call >= pace - self._config.announce_interval_s / 2
 
@@ -838,19 +916,35 @@ class EybondAtHub:
                 self._partial_since = now
         elif self._none_since is None:
             self._none_since = now
-        elif now - self._none_since >= 2 * self._config.pi30_hold_s:
+        elif now - self._none_since >= (
+            2 * self._config.pi30_hold_s if self._knows_pi30 else self._config.identify_hold_s
+        ):
             # Not a healthy one that redials: a silent stick needs one hold.
             self._partial_since = None
             self._last_partial = float("-inf")
 
     def _must_spare(self, now: float) -> bool:
-        """Whether a call that every collector hears has to wait (`hub.dart`)."""
+        """Whether a call that every collector hears has to wait.
+
+        Every announce makes every collector that hears it redial, the
+        connected ones too. With one of two paired sticks missing since the
+        start, the hub broadcast every 3 s for good, and the healthy stick
+        reconnected 100 times in 300 s (svitgrid D-4229, simulated). The back
+        off in `_back_off` does not help there: it waits only for collectors
+        that were here on this run. So after `partial_fast_for_s` at the usual
+        pace, such a call goes out once per `partial_announce_interval_s`, and
+        between two of them only the hosts are called where none of ours is.
+
+        A moment with none of ours here, such as the healthy stick redialling,
+        does not end this (`_note_partial`). The same rule as the phone's
+        `_slowForMissing` in svitgrid's `eybond_at/hub.dart`.
+        """
         since = self._partial_since
-        if not self._config.expected_pns or since is None:
+        if not self._wanted or since is None:
             return False
         if now - since < self._config.partial_fast_for_s:
             return False
-        if now - self._last_partial < self._config.partial_interval_s:
+        if now - self._last_partial < self._config.partial_announce_interval_s:
             return True
         self._last_partial = now
         return False
@@ -1047,6 +1141,10 @@ class EybondAtHub:
 
     async def _route(self, session: CollectorSession, route_id: str) -> None:
         self._named_strangers.discard(session.address)
+        if not self._is_paired(route_id) and not self.pairing:
+            await self._let_go_of(session)
+            self._signal_change()
+            return
         await self._drop_stale_duplicates(session)
         wanted = self._wanted
         if session.connected and (not wanted or route_id in wanted):
@@ -1161,6 +1259,32 @@ class EybondAtHub:
         if not AtResponse(command="DTUPN", value=value).is_unsupported:
             session.collector_pn = printable(value, 64)
 
+    async def _let_go_of(self, session: CollectorSession) -> None:
+        """Close a collector whose serial, or PN, is not paired here.
+
+        Serving it would hold a neighbour's inverter off its own app, and its
+        heartbeat would keep the connection alive for ever.
+        """
+        route_id = session.route_id
+        if route_id not in self._let_go:
+            self._let_go.add(route_id)
+            _LOGGER.info(
+                "collector %s is inverter %s, which is not paired here; closing it",
+                session.address,
+                route_id,
+            )
+        await session.close("not one of our inverters")
+
+    async def _close_unpaired(self) -> None:
+        """Close the collectors a pairing search kept, once it is over."""
+        if self.pairing:
+            return
+        for session in list(self._sessions.values()):
+            if session.route_id is None or not session.connected:
+                continue
+            if not self._is_paired(session.route_id):
+                await self._let_go_of(session)
+
     async def _drop_stale_duplicates(self, session: CollectorSession) -> None:
         """Close any OTHER session reporting the same inverter serial, or PN.
 
@@ -1169,12 +1293,40 @@ class EybondAtHub:
         harvest loops poll the same serialized line, and the newer connection
         is the live one.
 
-        Keyed on the serial the DEVICE reports, never on its address: two
-        collectors can share a source address, and one collector's address can
-        change under DHCP.
+        Keyed on the serial the DEVICE reports, never on its address alone:
+        two collectors can share a source address, and one collector's address
+        can change under DHCP. But a claim from ANOTHER address replaces the
+        session we serve only once that session stops answering: a serial is
+        only what a device says, and a second device saying it must not take
+        a working collector over (svitgrid D-2914). Behind NAT every
+        connection has the gateway's address, so there this proof is lost.
         """
         for key, other in list(self._sessions.items()):
             if other is session or other.route_id != session.route_id:
+                continue
+            if (
+                other.connected
+                and other.address != session.address
+                and await other.still_there(self._config.txn_timeout_ms / 1000)
+            ):
+                _LOGGER.warning(
+                    "a connection from %s claims inverter %s, which %s serves and "
+                    "still answers; refusing it",
+                    session.address,
+                    session.route_id,
+                    other.address,
+                )
+                await session.close("another collector serves this inverter")
+                return
+            if other.address != session.address:
+                _LOGGER.info(
+                    "inverter %s moved from %s to %s; the old connection stopped answering",
+                    session.route_id,
+                    other.address,
+                    session.address,
+                )
+                await other.close("superseded by a newer connection")
+                self._sessions.pop(key, None)
                 continue
             # The newest connection is identified first, so the one that just
             # finished can be the older of the two.
@@ -1243,11 +1395,16 @@ class EybondAtHub:
     async def _tick_loop(self) -> None:
         while True:
             await asyncio.sleep(self._config.tick_interval_s)
+            await self._close_unpaired()
             for session in list(self._sessions.values()):
                 await session.tick()
                 if self._knows_pi30 and session in self._to_identify.get(session.address, ()):
                     # It waits for its turn, and a binary stick must not be
                     # greeted with AT text before that.
+                    continue
+                # A collector that is not paired gets no heartbeat.
+                unpaired = session.route_id is not None and not self._is_paired(session.route_id)
+                if unpaired and not self.pairing:
                     continue
                 # Keeps an idle session alive; see HEARTBEAT_IDLE_MS.
                 # On its own: the tick is what ends a wait, so it cannot wait.
@@ -1259,6 +1416,7 @@ class EybondAtHub:
 
 __all__ = [
     "ANNOUNCE_UDP_PORT",
+    "PAIRING_WINDOW_S",
     "DEFAULT_ANNOUNCE_TARGET",
     "DEFAULT_LISTEN_PORT",
     "PREFIX",

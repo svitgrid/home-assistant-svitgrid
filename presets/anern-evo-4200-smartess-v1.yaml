@@ -10,7 +10,7 @@
 # Not measured on a real unit yet. One MPPT, from the maker's product page.
 #
 # The cloud must not have this preset before an add-on release with version
-# 0.39.0 is out: an older add-on cannot read the inverter.
+# 0.40.0 is out: an older add-on cannot read the inverter.
 
 id: anern-evo-4200-smartess-v1
 version: "1"

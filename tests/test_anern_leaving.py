@@ -639,7 +639,7 @@ def test_a_pairing_still_looks_for_the_stick_that_was_let_go(tmp_path):
         await home.setup(entry_of())
         await asyncio.sleep(LIMIT_S + 60)
         home.stick.powerless = False
-        with home.bench.hub.pairing(pi30=True):
+        with home.bench.hub.search(pi30=True):
             await home.here()
             found = home.bench.now
             await asyncio.sleep(30)

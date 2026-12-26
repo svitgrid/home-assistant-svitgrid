@@ -834,6 +834,23 @@ class CollectorSession:
             raise TransactionFailed(f"reply is for {response.command!r}, expected {command!r}")
         return response.value
 
+    async def still_there(self, timeout_s: float) -> bool:
+        """Whether the stick itself answers on this connection.
+
+        Asked in the framing it speaks, after the request that holds the line:
+        a silent inverter is no dead stick. Anything that comes in counts.
+        """
+        heard = self._last_rx_ms
+        try:
+            if self.framing is CollectorFraming.BINARY:
+                turn_s = self.answer_timeout_ms / 1000 + timeout_s
+                await self._raw_turn(_Want.HEARTBEAT, build_heartbeat, timeout_s, turn_s)
+            else:
+                await self.at_query("HTBT", timeout_s=timeout_s)
+        except (TransactionFailed, ConnectionError):
+            return self.connected and self._last_rx_ms != heard
+        return self.connected
+
     # ── teardown ──────────────────────────────────────────────────────────
     async def close(self, reason: str = "closed") -> None:
         if self._closed:

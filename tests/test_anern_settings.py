@@ -438,7 +438,7 @@ async def test_a_command_from_the_cloud_is_refused():
         trusted_public_keys_hex={"admin": admin_public},
         our_private_key=ours,
         our_signing_key_id="ours",
-        executor_version="0.39.0",
+        executor_version="0.40.0",
         keystore=AsyncMock(),
         executors_by_inverter={"i": executor},
         envelope_enforce=False,

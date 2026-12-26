@@ -575,11 +575,14 @@ async def discover_collectors(
         return found
 
     if running_hub is not None:
+        # Outside a pairing search the hub closes who is not paired.
+        running_hub.open_for_pairing()
+        await running_hub.listen_also(advertised_ip)
         if not seen and (found := await fitting(running_hub)):
             return found
         targets = harvest_config and harvest_config.get("announce_target", DEFAULT_ANNOUNCE_TARGET)
         # Everything that is set up may be here, and then the hub is silent.
-        with running_hub.pairing(
+        with running_hub.search(
             pi30=bool(rated), targets=targets, advertised_ip=advertised_ip, fits=fits
         ):
             return await search(running_hub)
