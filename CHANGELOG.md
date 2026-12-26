@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Changed
+- **A Wi-Fi stick that is not paired is no longer served.** The integration
+  used to keep every EyBond stick that dialled in, and kept it alive with a
+  heartbeat, also a neighbour's. Now a stick whose inverter serial is not
+  paired here is closed as soon as it names its serial. While an add-inverter
+  form searches, such sticks are kept for 5 minutes so you can pick one, and
+  for its first 15 seconds the integration calls them even when every paired
+  stick is connected. With no serial configured, every stick is kept as
+  before (svitgrid D-2914).
+- **A second connection cannot take over a paired stick.** A connection from
+  another address that names the serial of a stick already served replaces it
+  only when the served stick no longer answers. A stick that reconnects from
+  its own address replaces its old connection as before (svitgrid D-2914).
+- **The listener uses the advertised address.** With "Home Assistant's
+  address on your home network" set, the integration listens on that address
+  only. When it cannot, as in a bridge-mode container, it listens on every
+  address as before (svitgrid D-2914).
+
 ### Fixed
 - **A missing Wi-Fi stick no longer makes a healthy one reconnect.** With two
   Anenji sticks paired and one of them off since Home Assistant started, the
