@@ -13,6 +13,7 @@ import asyncio
 import logging
 import time
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -44,6 +45,7 @@ from .const import (
     TRUSTED_KEY_RESYNC_MIN_INTERVAL_S,
     UPLOAD_LOGS_COMMAND,
 )
+from .direct_commands import DirectCommands, Runner
 from .entry_reload import update_entry_skipping_listener_reload
 from .envelope_check import (
     ACTION_REFUSE,
@@ -189,8 +191,10 @@ async def process_command(
     ocpp_host: Any | None = None,
     device_id: str | None = None,
     tuya_host: Any | None = None,
-) -> None:
-    """Process one polled command. Three dispatch arms:
+) -> bool:
+    """Process one command, from the poll or from an MQTT message. True when
+    it was left alone, neither run nor acked, so that it can come again
+    (svitgrid P-159). Three dispatch arms:
       1. Internal trust commands (add_trusted_key, revoke_trusted_key) —
          update cache + keystore, ACK success.
       2. Dispatchable inverter commands — verify admin signature, dispatch
@@ -204,7 +208,7 @@ async def process_command(
     cmd_id = command.get("commandId")
     if not cmd_id:
         _LOGGER.warning("Skipping command with no commandId: %s", command)
-        return
+        return True
     cmd_type = command.get("command")
 
     # === Arm 0: charger commands (svitgrid D-3732) ===
@@ -214,7 +218,7 @@ async def process_command(
     # route, so it waited for its expiry. Every one is acked now.
     charger_type = command.get("type")
     if cmd_type is None and isinstance(charger_type, str) and charger_type.startswith("evse_"):
-        await _process_charger_command(
+        return await _process_charger_command(
             command=command,
             charger_type=charger_type,
             api_client=api_client,
@@ -224,7 +228,6 @@ async def process_command(
             ocpp_host=ocpp_host,
             device_id=device_id or "",
         )
-        return
 
     # === Arm 1: Internal trust commands ===
     if cmd_type == ADD_TRUSTED_KEY_COMMAND:
@@ -232,7 +235,7 @@ async def process_command(
         key_id = payload.get("signingKeyId") if isinstance(payload, dict) else None
         if not key_id:
             _LOGGER.warning("Skipping malformed add_trusted_key %s: %s", cmd_id, payload)
-            return
+            return True
         # A key revoked over the LAN stays revoked. The cloud cannot tell an
         # owner's approval from the app re-pushing a key it still lists as
         # approved, so only a LAN pairing the owner approves trusts it again.
@@ -254,7 +257,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
         # The board's rules (svitgrid D-2336): a held key is a no-op success,
         # a new key needs a signature from a key held here, and an empty store
         # takes an unsigned first key only until it has held one.
@@ -279,7 +282,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
         if decision.outcome == "proceed":
             trusted_public_keys_hex[key_id] = payload["publicKeyHex"]
             if keystore is not None:
@@ -316,7 +319,7 @@ async def process_command(
             our_signing_key_id=our_signing_key_id,
             executor_version=executor_version,
         )
-        return
+        return False
 
     if cmd_type == REVOKE_TRUSTED_KEY_COMMAND:
         payload = command.get("payload") or {}
@@ -327,7 +330,7 @@ async def process_command(
         key_id = payload.get("keyIdToRevoke") or payload.get("signingKeyId")
         if not isinstance(key_id, str) or not key_id:
             _LOGGER.warning("Skipping malformed revoke_trusted_key %s: %s", cmd_id, payload)
-            return
+            return True
         # Checked before the key goes: a phone that revokes its own key signs
         # with it (svitgrid D-2339). Reported, not enforced.
         key_auth = key_command_auth(trusted_public_keys_hex, command)
@@ -355,7 +358,7 @@ async def process_command(
             executor_version=executor_version,
             key_auth=key_auth,
         )
-        return
+        return False
 
     if cmd_type == CLEAR_TRUSTED_KEYS_COMMAND:
         # The add-on has never run a clear, and the server stopped sending one
@@ -373,7 +376,7 @@ async def process_command(
             executor_version=executor_version,
             key_auth=key_command_auth(trusted_public_keys_hex, command),
         )
-        return
+        return False
 
     # === Arm 1c: set_cloud_endpoint (sub-project E) ===
     # Internal because the URL allow-list IS the trust boundary; an admin
@@ -403,7 +406,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         # YAML-config installs don't have a ConfigEntry to mutate — ACK
         # rejected (NOT success) so the cloud audit log accurately reflects
@@ -426,7 +429,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         # Pre-flight auth probe — mirrors firmware D5's ce_apply_url two-step.
         # Use the current api_client's session so we don't create a bare
@@ -453,7 +456,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         # Probe succeeded — ACK SUCCESS on the ORIGINAL endpoint, THEN apply.
         # If apply came first, the reload would tear down the api_client
@@ -486,7 +489,7 @@ async def process_command(
                 cmd_id,
                 url,
             )
-        return
+        return False
 
     # === Arm 1c-bis: set_harvest_config (SP-D follow-up) ===
     # Internal (no admin signature required) — RBAC-gated at the API level
@@ -520,7 +523,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         if not await probe_modbus_reachable(ip, port):
             _LOGGER.error(
@@ -540,7 +543,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         # Probe succeeded — ACK SUCCESS FIRST, THEN apply + reload.
         await _send_signed_ack(
@@ -568,7 +571,7 @@ async def process_command(
                 cmd_id,
                 payload,
             )
-        return
+        return False
 
     # Arm: add_inverter — the app created an inverter in the cloud for a
     # station that is ALREADY paired, and this is the only thing that tells us.
@@ -598,7 +601,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         if not inverter_id:
             _LOGGER.error("add_inverter rejected — payload names no inverterId. cmd_id=%s", cmd_id)
@@ -613,7 +616,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         existing = list(entry.data.get("inverters") or [])
 
@@ -638,7 +641,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         # The same cap /api/svitgrid/hello promises the app and the API
         # enforces at claim. Accepting past it is how an inverter ends up
@@ -660,7 +663,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         # ACK before apply/reload: the reload tears down the api_client
         # mid-flight, the same race the arms above avoid the same way.
@@ -674,7 +677,7 @@ async def process_command(
             executor_version=executor_version,
         )
         await apply_add_inverter(hass, entry, inverter_entry_from_api(payload))
-        return
+        return False
 
     # === Arm 1c-ter: set_read_source (relay <-> native harvest) ===
     # Internal (RBAC-gated at the API). Payload:
@@ -703,7 +706,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         if not inverter_id or mode not in ("native", "relay"):
             await _send_signed_ack(
@@ -717,7 +720,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         configured_inverters = entry.data.get("inverters") or []
         target_inv = next(
@@ -741,7 +744,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         # Finding I1: reverting to relay clears harvest_config and falls back
         # to relaying entity_map-driven sensor readings. An inverter with no
@@ -768,7 +771,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         harvest_config = None
         if mode == "native":
@@ -785,7 +788,7 @@ async def process_command(
                     our_signing_key_id=our_signing_key_id,
                     executor_version=executor_version,
                 )
-                return
+                return False
             if not await probe_modbus_reachable(hc_wire["ip"], hc_wire["port"]):
                 _LOGGER.error(
                     "set_read_source probe failed — %s:%s not reachable. cmd_id=%s",
@@ -804,7 +807,7 @@ async def process_command(
                     our_signing_key_id=our_signing_key_id,
                     executor_version=executor_version,
                 )
-                return
+                return False
             # snake-case for storage, through the same converter as /finalize
             # and add_inverter, with this arm's defaults for absent fields.
             harvest_config = {
@@ -835,7 +838,7 @@ async def process_command(
                 inverter_id,
                 mode,
             )
-        return
+        return False
 
     # === Arm 1d: enable_island / disable_island ===
     # Trusted via the command channel (RBAC-gated at the API level — household
@@ -860,7 +863,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         payload = command.get("payload") or {}
 
@@ -912,7 +915,7 @@ async def process_command(
                     our_signing_key_id=our_signing_key_id,
                     executor_version=executor_version,
                 )
-                return
+                return False
 
             # Without a keystore we cannot seed the island key. Applying the
             # cloud_ingest flip + reload anyway would bring the add-on up with
@@ -936,7 +939,7 @@ async def process_command(
                     our_signing_key_id=our_signing_key_id,
                     executor_version=executor_version,
                 )
-                return
+                return False
 
             await keystore.async_add_island_key(
                 island_device_id,
@@ -987,7 +990,7 @@ async def process_command(
             cmd_id,
         )
         hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
-        return
+        return False
 
     # === Arm 1d-bis: set_cloud_ingest ===
     # Flips the cloud sender ONLY — island key and island routing untouched.
@@ -1012,7 +1015,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         payload = command.get("payload") or {}
         enabled = payload.get("enabled")
@@ -1037,7 +1040,7 @@ async def process_command(
                 our_signing_key_id=our_signing_key_id,
                 executor_version=executor_version,
             )
-            return
+            return False
 
         # ACK BEFORE applying — the reload cancels this poller task while it is
         # suspended on the ACK's network I/O, so an apply-first ordering would
@@ -1062,7 +1065,7 @@ async def process_command(
             cmd_id,
         )
         hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
-        return
+        return False
 
     # === Arm 1e: poll_now ("Refresh now") ===
     # Internal (no admin signature) — the app queues this to force an immediate
@@ -1106,7 +1109,7 @@ async def process_command(
             our_signing_key_id=our_signing_key_id,
             executor_version=executor_version,
         )
-        return
+        return False
 
     # === Arm 1f: upload_logs ===
     # Internal (no admin signature), for parity with the ED-1. Ack at once and
@@ -1145,7 +1148,7 @@ async def process_command(
             our_signing_key_id=our_signing_key_id,
             executor_version=executor_version,
         )
-        return
+        return False
 
     # === Arm 1g: the operator probe's unsigned reads (svitgrid D-4285) ===
     # read_inverter_settings, scan_registers and register_dump with no
@@ -1164,7 +1167,7 @@ async def process_command(
             our_signing_key_id=our_signing_key_id,
             executor_version=executor_version,
         )
-        return
+        return False
 
     # === Arms 2 and 3 require a verified admin signature ===
     sig = command.get("signature")
@@ -1173,7 +1176,7 @@ async def process_command(
 
     if not sig or not sig_key_id or signed_event_data is None:
         _LOGGER.warning("Skipping unsigned non-internal command %s", cmd_id)
-        return
+        return True
 
     if not sig_key_id or sig_key_id not in trusted_public_keys_hex:
         _LOGGER.warning(
@@ -1182,11 +1185,11 @@ async def process_command(
             sig_key_id,
             len(trusted_public_keys_hex),
         )
-        return
+        return True
 
     if not verify_signed_command(trusted_public_keys_hex, sig_key_id, signed_event_data, sig):
         _LOGGER.warning("Skipping command %s — admin signature verification failed", cmd_id)
-        return
+        return True
 
     # === Arm 2: Dispatchable commands ===
     # svitgrid D-4127: a Tuya Wi-Fi socket's `set_state` names the socket by
@@ -1247,7 +1250,7 @@ async def process_command(
         )
         if action == ACTION_RETRY_LATER:
             # Neither run nor ack: the API delivers it again.
-            return
+            return True
         # D-1714: a value outside the rule's signed limits, a command the
         # limits do not name, or a time outside the signed window is refused at
         # every level. `value_bounds_missing` is only reported.
@@ -1282,7 +1285,7 @@ async def process_command(
                 executor_version=executor_version,
                 envelope_check=envelope_report,
             )
-            return
+            return False
         if tuya_set_state:
             await _run_tuya_set_state(
                 command=command,
@@ -1294,7 +1297,7 @@ async def process_command(
                 executor_version=executor_version,
                 envelope_report=envelope_report,
             )
-            return
+            return False
         # None inverter_id (missing from payload) also falls through to the
         # no-executor rejection below — .get(None) misses on a str-keyed dict.
         executor = (executors_by_inverter or {}).get(inverter_id)
@@ -1317,7 +1320,7 @@ async def process_command(
                 executor_version=executor_version,
                 envelope_check=envelope_report,
             )
-            return
+            return False
 
         try:
             # P2A A5: generic dispatch instead of hardcoded
@@ -1343,7 +1346,7 @@ async def process_command(
                 executor_version=executor_version,
                 envelope_check=envelope_report,
             )
-            return
+            return False
         except Exception as err:  # noqa: BLE001
             _LOGGER.exception("Executor failed on command %s", cmd_id)
             # A battery charge current failure carries the board's failed-ACK
@@ -1362,7 +1365,7 @@ async def process_command(
                 executor_version=executor_version,
                 envelope_check=envelope_report,
             )
-            return
+            return False
         await _send_signed_ack(
             api_client=api_client,
             api_key=api_key,
@@ -1374,7 +1377,7 @@ async def process_command(
             executor_version=executor_version,
             envelope_check=envelope_report,
         )
-        return
+        return False
 
     # === Arm 3: Unrecognized command — reject as unsupported ===
     await _send_signed_ack(
@@ -1388,6 +1391,7 @@ async def process_command(
         our_signing_key_id=our_signing_key_id,
         executor_version=executor_version,
     )
+    return False
 
 
 async def _run_unsigned_probe(
@@ -1512,11 +1516,12 @@ async def _process_charger_command(
     executor_version: str,
     ocpp_host: Any | None,
     device_id: str,
-) -> None:
+) -> bool:
     """An `evse_ocpp` command goes to the OCPP host after its signature
     check (ocpp/command_check.py); the host acks it when the charger answers.
     Any other charger command, and an OCPP one with no host running, is
-    acked as `unsupported`: this integration drives no other charger."""
+    acked as `unsupported`: this integration drives no other charger. True when
+    it was left alone, as in `process_command`."""
     cmd_id = str(command["commandId"])
 
     async def _ack(body: dict[str, Any]) -> None:
@@ -1530,26 +1535,25 @@ async def _process_charger_command(
     if charger_type != OCPP_COMMAND_TYPE or ocpp_host is None:
         _LOGGER.warning("Charger command %s (%s): unsupported here", cmd_id, charger_type)
         await _ack({"status": "failed", "error": "unsupported"})
-        return
+        return False
     refusal, report, retry_later = ocpp_command_check(
         command, trusted_public_keys_hex, device_id, int(time.time())
     )
     if retry_later:
         # No clock yet: neither sent nor acked; the API delivers it again.
-        return
+        return True
     if refusal is not None:
         _LOGGER.warning("Refusing OCPP command %s: %s (%s)", cmd_id, refusal, report)
         await _ack(
             {"status": "failed", "error": refusal, **({"envelopeCheck": report} if report else {})}
         )
-        return
+        return False
     await ocpp_host.handle_command(command, report)
+    return False
 
 
-async def _send_signed_ack(
+def signed_ack_body(
     *,
-    api_client: SvitgridApiClient,
-    api_key: str,
     command_id: str,
     success: bool,
     our_private_key: ec.EllipticCurvePrivateKey,
@@ -1560,7 +1564,7 @@ async def _send_signed_ack(
     reason: str | None = None,
     envelope_check: dict | None = None,
     key_auth: dict | None = None,
-) -> None:
+) -> dict[str, Any]:
     """Build + sign an ACK. commandId is FIRST in the signed payload
     (Plan A's enforceHaSignedAck requires it for replay protection).
 
@@ -1582,23 +1586,43 @@ async def _send_signed_ack(
     if reason is not None:
         ack_fields["reason"] = reason
 
-    signed_payload = {"commandId": command_id, **ack_fields}
-    signature = sign_payload(signed_payload, our_private_key)
+    signature = sign_payload({"commandId": command_id, **ack_fields}, our_private_key)
+    return {
+        **ack_fields,
+        **({"envelopeCheck": envelope_check} if envelope_check else {}),
+        **({"keyAuth": key_auth} if key_auth is not None else {}),
+        "signature": signature,
+        "signingKeyId": our_signing_key_id,
+    }
 
+
+async def _send_signed_ack(
+    *, api_client: SvitgridApiClient, api_key: str, command_id: str, **ack: Any
+) -> None:
+    """Sends `signed_ack_body` of `ack`."""
+    body = signed_ack_body(command_id=command_id, **ack)
     try:
-        await api_client.ack_command(
-            api_key=api_key,
-            command_id=command_id,
-            body={
-                **ack_fields,
-                **({"envelopeCheck": envelope_check} if envelope_check else {}),
-                **({"keyAuth": key_auth} if key_auth is not None else {}),
-                "signature": signature,
-                "signingKeyId": our_signing_key_id,
-            },
-        )
+        await api_client.ack_command(api_key=api_key, command_id=command_id, body=body)
     except CommandAckFailed:
         _LOGGER.exception("ACK for command %s rejected by server", command_id)
+
+
+def _refusal_body(
+    command_id: str, charger: bool, *, state: KeystoreState, executor_version: str, **fields: Any
+) -> dict[str, Any]:
+    """The ack of a command that direct_commands.py did not run, in the shape
+    of its queue."""
+    if charger:
+        error = (fields.get("result") or {}).get("error") or fields.get("reason")
+        return {"status": "failed", "error": error, "executorVersion": executor_version}
+    return signed_ack_body(
+        command_id=command_id,
+        success=False,
+        our_private_key=state.load_private_key(),
+        our_signing_key_id=state.signing_key_id,
+        executor_version=executor_version,
+        **fields,
+    )
 
 
 async def run_loop(
@@ -1621,6 +1645,7 @@ async def run_loop(
     ocpp_host: Any = None,  # ocpp.host.OcppHost; None on a host without OCPP
     tuya_host: Any = None,  # tuya.host.TuyaHost; None on a host without it
     lan_ip: Any = None,  # async () -> str | None, sent as X-Lan-Ip
+    direct: DirectCommands | None = None,  # None: every command comes from the poll
 ) -> None:
     """Polling coroutine. Exits when hass.is_stopping becomes True.
 
@@ -1692,8 +1717,11 @@ async def run_loop(
             ocpp_host=ocpp_host,
             tuya_host=tuya_host,
             lan_ip=lan_ip,
+            direct=direct,
         )
     finally:
+        if direct is not None:
+            direct.unbind()
         if _unsubscribe_trust is not None:
             _unsubscribe_trust()
 
@@ -1718,6 +1746,7 @@ async def _run_loop_body(
     ocpp_host: Any = None,
     tuya_host: Any = None,
     lan_ip: Any = None,
+    direct: DirectCommands | None = None,
 ) -> None:
     """`run_loop` after the trusted keys are seeded: resync, then poll."""
 
@@ -1841,6 +1870,54 @@ async def _run_loop_body(
             len(trusted_public_keys_hex),
         )
 
+    async def _run_command(
+        command: dict[str, Any], *, state: KeystoreState, envelope_enforce: bool
+    ) -> bool:
+        """Every command goes through here, from the poll and from MQTT."""
+        if activity is not None:
+            activity.record_command(
+                kind=str(command.get("command") or command.get("type") or "unknown"),
+                payload=command.get("payload") or {},
+                result=None,
+                success=True,
+            )
+        # A signed command whose key we don't know is the exact
+        # signature of a lost cache. Repair before judging it, so the
+        # user's very first control action after the loss succeeds
+        # instead of vanishing. Throttled: a household really can send
+        # a command signed by a key we're right to reject, and that
+        # must not turn into a request per command per poll.
+        _sig_key_id = command.get("signingKeyId")
+        if (
+            _sig_key_id
+            and command.get("signature")
+            and _sig_key_id not in trusted_public_keys_hex
+            and (
+                _resync_state["at"] is None
+                or asyncio.get_running_loop().time() - _resync_state["at"]
+                >= TRUSTED_KEY_RESYNC_MIN_INTERVAL_S
+            )
+        ):
+            await _resync_trusted_keys(f"unknown key {_sig_key_id[:12]}")
+        return await process_command(
+            command=command,
+            api_client=direct.route if direct is not None else api_client,
+            api_key=state.api_key,
+            trusted_public_keys_hex=trusted_public_keys_hex,
+            our_private_key=state.load_private_key(),
+            our_signing_key_id=state.signing_key_id,
+            executor_version=executor_version,
+            keystore=keystore,  # type: ignore[arg-type]
+            executors_by_inverter=executors_by_inverter,
+            hass=hass,
+            entry=entry,
+            activity=activity,
+            envelope_enforce=envelope_enforce,
+            ocpp_host=ocpp_host,
+            tuya_host=tuya_host,
+            device_id=(entry_data or {}).get("edge_device_id"),
+        )
+
     await _resync_trusted_keys("startup")
 
     while not hass.is_stopping and (lifecycle is None or lifecycle.active):
@@ -1893,50 +1970,24 @@ async def _run_loop_body(
             # MQTT-primary install hears from between HTTP acks.
             if control is not None and isinstance(resp, dict):
                 apply_cadence(control, resp)
-            for command in resp.get("commands", []):
-                if activity is not None:
-                    activity.record_command(
-                        kind=str(command.get("command") or command.get("type") or "unknown"),
-                        payload=command.get("payload") or {},
-                        result=None,
-                        success=True,
+            received_at = time.monotonic()
+            run = partial(
+                _run_command, state=state, envelope_enforce=resp.get("envelopeEnforce") is True
+            )
+            if direct is not None:
+                await direct.bind(
+                    Runner(
+                        run=run,
+                        refusal=partial(
+                            _refusal_body, state=state, executor_version=executor_version
+                        ),
                     )
-                # A signed command whose key we don't know is the exact
-                # signature of a lost cache. Repair before judging it, so the
-                # user's very first control action after the loss succeeds
-                # instead of vanishing. Throttled: a household really can send
-                # a command signed by a key we're right to reject, and that
-                # must not turn into a request per command per poll.
-                _sig_key_id = command.get("signingKeyId")
-                if (
-                    _sig_key_id
-                    and command.get("signature")
-                    and _sig_key_id not in trusted_public_keys_hex
-                    and (
-                        _resync_state["at"] is None
-                        or asyncio.get_running_loop().time() - _resync_state["at"]
-                        >= TRUSTED_KEY_RESYNC_MIN_INTERVAL_S
-                    )
-                ):
-                    await _resync_trusted_keys(f"unknown key {_sig_key_id[:12]}")
-                await process_command(
-                    command=command,
-                    api_client=api_client,
-                    api_key=state.api_key,
-                    trusted_public_keys_hex=trusted_public_keys_hex,
-                    our_private_key=state.load_private_key(),
-                    our_signing_key_id=state.signing_key_id,
-                    executor_version=executor_version,
-                    keystore=keystore,  # type: ignore[arg-type]
-                    executors_by_inverter=executors_by_inverter,
-                    hass=hass,
-                    entry=entry,
-                    activity=activity,
-                    envelope_enforce=resp.get("envelopeEnforce") is True,
-                    ocpp_host=ocpp_host,
-                    tuya_host=tuya_host,
-                    device_id=(entry_data or {}).get("edge_device_id"),
                 )
+            for command in resp.get("commands", []):
+                if direct is not None:
+                    await direct.run_polled(command, received_at)
+                else:
+                    await run(command)
         except DeviceEvicted:
             # 410 Gone — owning household deleted. Authoritative eviction:
             # stop all command polling (matches ESP32 firmware behavior).
