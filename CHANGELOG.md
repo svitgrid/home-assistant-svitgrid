@@ -39,7 +39,9 @@
   program and your value. The notice goes away by itself if the stick returns
   before the hold ends and the values are given back.
 - **Before you go back to a version below 0.40.0**, wait until no rule or event
-  holds a setting of an Anern. An older version does not give your values back.
+  holds a setting of an Anern. An older version does not give your values back
+  and does not read the Anern. An Anenji beside it can then reconnect about once
+  a minute.
 - **An inverter with a SmartESS Wi-Fi stick can be added to a station that
   already runs.** Svitgrid, Configure, "Add an inverter with a SmartESS Wi-Fi
   stick". While it looks for the new stick, a connected one may reconnect up
@@ -70,8 +72,8 @@
 - When no stick answers, or none fits, the screen offers to search again, to
   enter the addresses, and to finish now. The list of sticks offers the same.
   The texts about the network are translated.
-- "Edit an inverter" says that it changes a Wi-Fi stick as well as sensors, and
-  it is in Ukrainian too.
+- "Edit an inverter" says that it changes a Wi-Fi stick as well as sensors. Its
+  title and description are in Ukrainian too.
 - The first pairing is in Ukrainian to the end: the code, the waiting and the
   errors.
 - "Add an inverter from Home Assistant sensors" is now called "Add an inverter
@@ -149,12 +151,8 @@
   sends which input each string is wired to. An ED board's reading was judged by
   the number of strings only, so one string on PV3 was stored as 0 W. This
   needs a version of the app that sends the inputs.
-- **A signed local request cannot be sent again after a restart.** A copy of one
-  taken on the home network was accepted a second time when Home Assistant had
-  restarted in the minutes that the request was good for. Used requests are now
-  kept on disk. A command that the app repeats gets the first answer, also after
-  a restart. When the disk is full or read-only, requests are remembered until
-  the next restart, and still work (svitgrid D-4234).
+- **Requests from the app on the home network are checked more strictly**
+  (svitgrid D-4234).
 - **An address typed for Home Assistant itself is stored only when it is
   needed**, in a container or on a second network. It was kept for the whole
   station, so after Home Assistant got a new address no stick was called back.
