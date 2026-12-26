@@ -1099,6 +1099,21 @@ def has_landed_writes(exec_state: dict) -> bool:
     )
 
 
+def _started_at(state: dict) -> float:
+    """When an event's run started, for ordering the events that hold one
+    setting. A start that was not recorded counts as the latest (the cloud's
+    rule in smg-grid-chain.ts)."""
+    at = _iso_to_ms(state.get(LAST_ACTIVATED_KEY))
+    return math.inf if at is None else at
+
+
+def _holds(state: dict, keys) -> bool:
+    """Whether an event's run still holds the setting its prior *keys* name."""
+    if state.get(RELEASED_KEY) or state.get(_REMOVAL_KEY):
+        return False
+    return all(state.get(k) is not None for k in keys)
+
+
 def _holder(key: str | None, others) -> _Write | None:
     """Another event's write of the register *key* names, while it holds it.
 
@@ -1107,17 +1122,30 @@ def _holder(key: str | None, others) -> _Write | None:
     skips the restore when another sell_to_grid event is active
     (deactivateSellToGrid); writing the other event's value also covers two
     modes that write different values to one register.
+
+    With several holders, the one that started last wins: its value is the
+    one on the inverter, and an earlier one's would undo it for the rest of
+    its window. The owner's value is safe either way: each holder took it from
+    the event that held the register when it started
+    (``event_scheduler_loop.capture_priors``), and the last one to end writes
+    it back.
     """
     if key is None:
         return None
+    best: _Write | None = None
+    best_at = -math.inf
     for other in others or ():
         state = other.get("executionState") or {}
-        if state.get(key) is None or state.get(RELEASED_KEY) or state.get(_REMOVAL_KEY):
+        if not _holds(state, (key,)):
+            continue
+        at = _started_at(state)
+        if best is not None and at <= best_at:
             continue
         for write in _event_writes(other, state):
             if write.key == key:
-                return write
-    return None
+                best, best_at = write, at
+                break
+    return best
 
 
 def _guard_sunset(work_mode, reading: dict | None):
@@ -1502,7 +1530,7 @@ def evaluate_event(
         and _cloud_skip_reason(event) is None
         and _runs_on_smg_rules(event, model_id)
     ):
-        decision = _evaluate_smg_rules(event, reading, exec_state, now_utc, tz)
+        decision = _evaluate_smg_rules(event, reading, exec_state, now_utc, tz, others)
     if decision is None:
         decision = _evaluate_event(
             event, reading, exec_state, now_utc, tz, others, model_id, socket_control, maintenance
@@ -3268,20 +3296,64 @@ def _runs_on_smg_rules(event: dict, model_id: str | None) -> bool:
     )
 
 
-def _smg_restore(event: dict, exec_state: dict, new_state: dict, now_utc: datetime):
+def _numbers(values) -> bool:
+    return all(isinstance(v, int | float) and not isinstance(v, bool) for v in values)
+
+
+def _smg_holder(action_type: str, others) -> list | None:
+    """The values another live Anenji rule wrote to the setting of
+    *action_type*, or None when no other rule holds it.
+
+    With several holders, the one that started last wins, as in ``_holder``.
+    """
+    rule = _SMG_RULES[action_type]
+    best, best_at = None, -math.inf
+    for other in others or ():
+        state = other.get("executionState") or {}
+        if not _holds(state, rule.priors):
+            continue
+        at = _started_at(state)
+        if best is not None and at <= best_at:
+            continue
+        for action in _priority_actions(other):
+            if not isinstance(action, dict) or action.get("type") != action_type:
+                continue
+            values = [action.get(f) for f in rule.fields]
+            if _numbers(values):
+                best, best_at = values, at
+                break
+    return best
+
+
+def _smg_restore(event: dict, exec_state: dict, new_state: dict, now_utc: datetime, others=()):
     """Write back the owner's values the activation read. The restore names
     the rule's own values, so the executor skips it when the owner changed
-    the setting meanwhile. A value never read is reported, not made up."""
+    the setting meanwhile. A value never read is reported, not made up.
+
+    A setting another rule in *others* still holds is handed to that rule's
+    values instead, named against this rule's own: the owner's value would
+    undo the live rule for the rest of its window. The owner's value is not
+    lost: the live rule holds it too (``event_scheduler_loop.capture_priors``)
+    and writes it back when it ends. When this rule started first, the unit
+    already holds the later rule's values, and the executor skips the write.
+    """
     commands, missing = [], []
     for action in _priority_actions(event):
         rule = _SMG_RULES[action["type"]]
+        wrote = [action.get(f) for f in rule.fields]
+        held = _smg_holder(action["type"], others)
+        if held is not None:
+            payload = dict(zip(rule.values, held, strict=True))
+            if _numbers(wrote):
+                payload.update(zip(rule.expected, wrote, strict=True))
+            commands.append((rule.restore, payload))
+            continue
         prior = [exec_state.get(k) for k in rule.priors]
         if any(p is None for p in prior):
             missing.append(rule.restore)
             continue
         payload = dict(zip(rule.values, prior, strict=True))
-        wrote = [action.get(f) for f in rule.fields]
-        if all(isinstance(w, int | float) and not isinstance(w, bool) for w in wrote):
+        if _numbers(wrote):
             payload.update(zip(rule.expected, wrote, strict=True))
         commands.append((rule.restore, payload))
     for key in SMG_PRIOR_KEYS:
@@ -3293,7 +3365,7 @@ def _smg_restore(event: dict, exec_state: dict, new_state: dict, now_utc: dateti
 
 
 def _evaluate_smg_rules(
-    event: dict, reading: dict, exec_state: dict, now_utc: datetime, tz: str
+    event: dict, reading: dict, exec_state: dict, now_utc: datetime, tz: str, others=()
 ) -> EvaluatorDecision:
     """An Anenji catalogue rule (the cloud's activateCustom for D-3873).
 
@@ -3304,7 +3376,7 @@ def _evaluate_smg_rules(
     new_state = copy.deepcopy(exec_state)
     if not is_event_in_window(event.get("schedule") or {}, now_utc, tz):
         if exec_state.get("status") == "active":
-            return _smg_restore(event, exec_state, new_state, now_utc)
+            return _smg_restore(event, exec_state, new_state, now_utc, others)
         if new_state.get("status") == "pending_condition":
             new_state["status"] = "idle"
             new_state.pop("conditionMetSince", None)
@@ -3312,7 +3384,7 @@ def _evaluate_smg_rules(
 
     decision = _eval_custom(event, reading, exec_state, new_state, now_utc, smg_rules=True)
     if decision.action == "deactivate":
-        return _smg_restore(event, exec_state, copy.deepcopy(exec_state), now_utc)
+        return _smg_restore(event, exec_state, copy.deepcopy(exec_state), now_utc, others)
     if decision.action != "activate":
         return decision
     commands = []

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **Two island events that change one setting at the same time keep each
+  other's values.** When one of them ended, the setting went back to the
+  owner's value even though the other one still ran (an Anenji grid or battery
+  charge current, or its SOC thresholds), or to the value of the wrong event
+  when three ran at once (a Deye register). Now an event that ends while
+  others still hold the setting puts back the value of the one that started
+  last, and the last one to end puts back the owner's value. Back-to-back and
+  nested events work as before. The cloud fixed the same class in svitgrid
+  D-4323.
+
 ## 0.40.0 — 2026-12-26
 
 ### Added
