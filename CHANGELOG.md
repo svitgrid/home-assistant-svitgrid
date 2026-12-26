@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.39.1 — 2026-12-26
 
 ### Changed
 - **A Wi-Fi stick that is not paired is no longer served.** The integration
