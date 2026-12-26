@@ -433,3 +433,121 @@ def test_one_pass_is_one_copy_to_a_known_collector():
         passes.append(sorted(udp.sent))
     assert all(len(p) == 1 for p in passes)
     assert {p[0] for p in passes} == {"10.0.0.9", "255.255.255.255", "10.0.0.255"}
+
+
+# ── Two of ours, one missing (svitgrid D-4229) ─────────────────────────────
+# A collector redials on every announce it hears, the connected ones too. With
+# two sticks paired and one never here since the start, the hub broadcast every
+# 3 s for good, and the healthy stick reconnected 100 times in 300 s. The phone
+# slows the announce in this case (`_slowForMissing` in svitgrid's
+# `eybond_at/hub.dart`): the normal interval for 30 s, then once a minute.
+MISSING = "99000000000002"
+
+
+class _Here:
+    def __init__(self, serial: str, address: str) -> None:
+        self.serial, self.address = serial, address
+        self.identity = object()
+        self.connected = True
+        self.last_answer_ms = None
+
+
+def _two_of_ours(now, **extra):
+    hub, udp = _announcing(
+        now,
+        announce_target="255.255.255.255",
+        expected_collectors=2,
+        expected_serials=(SERIAL, MISSING),
+        **extra,
+    )
+    hub._sessions["healthy"] = _Here(SERIAL, "10.0.0.9")
+    hub._last_address_by_serial[SERIAL] = "10.0.0.9"
+    hub._seen_serials.add(SERIAL)
+    return hub, udp
+
+
+def _heard_by(udp, address, start):
+    return sum(1 for t in udp.sent[start:] if t in (address, "255.255.255.255"))
+
+
+def test_a_missing_stick_does_not_make_the_healthy_one_redial():
+    now = [100.0]
+    hub, udp = _two_of_ours(now)
+    for _ in range(100):
+        hub._send_announce()
+        now[0] += 3
+    # 30 s at 3 s (10), then one a minute over 270 s (5).
+    assert _heard_by(udp, "10.0.0.9", 0) <= 16
+
+
+def test_the_missing_stick_is_still_called_once_a_minute():
+    now = [100.0]
+    hub, udp = _two_of_ours(now)
+    sent_at = []
+    for _ in range(200):
+        before = len(udp.sent)
+        hub._send_announce()
+        if len(udp.sent) > before:
+            sent_at.append(now[0])
+        now[0] += 3
+    late = [t for t in sent_at if t >= 130]
+    assert late, "a missing stick was never called again"
+    assert max(b - a for a, b in zip(late, late[1:], strict=False)) <= 63
+
+
+def test_the_missing_sticks_own_address_is_called_without_the_healthy_one():
+    now = [100.0]
+    hub, udp = _two_of_ours(now)
+    hub._last_address_by_serial[MISSING] = "10.0.0.22"
+    hub._seen_serials.add(MISSING)
+    for _ in range(100):
+        hub._send_announce()
+        now[0] += 3
+    assert "10.0.0.22" in udp.sent[-20:]
+    assert _heard_by(udp, "10.0.0.9", 0) <= 16
+
+
+def test_a_short_redial_of_the_healthy_stick_keeps_the_announce_slow():
+    now = [100.0]
+    hub, udp = _two_of_ours(now)
+    for _ in range(20):
+        hub._send_announce()
+        now[0] += 3
+    healthy = hub._sessions.pop("healthy")
+    hub._send_announce()
+    now[0] += 3
+    hub._sessions["healthy"] = healthy
+    start = len(udp.sent)
+    for _ in range(15):
+        hub._send_announce()
+        now[0] += 3
+    assert _heard_by(udp, "10.0.0.9", start) <= 2
+
+
+def test_with_none_of_ours_here_the_announce_is_fast_again():
+    now = [100.0]
+    hub, udp = _two_of_ours(now)
+    for _ in range(20):
+        hub._send_announce()
+        now[0] += 3
+    del hub._sessions["healthy"]
+    for _ in range(6):
+        hub._send_announce()
+        now[0] += 3
+    start = len(udp.sent)
+    for _ in range(5):
+        hub._send_announce()
+        now[0] += 3
+    assert len(udp.sent) - start >= 2
+
+
+def test_discovery_is_never_slowed():
+    now = [100.0]
+    hub, udp = _announcing(
+        now, announce_target="255.255.255.255", expected_collectors=0, expected_serials=()
+    )
+    hub._sessions["one"] = _Here(SERIAL, "10.0.0.9")
+    for _ in range(40):
+        hub._send_announce()
+        now[0] += 3
+    assert len(udp.sent) == 40

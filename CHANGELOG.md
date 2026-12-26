@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **A missing Wi-Fi stick no longer makes a healthy one reconnect.** With two
+  Anenji sticks paired and one of them off since Home Assistant started, the
+  integration called the missing stick with a broadcast every 3 seconds. Every
+  stick redials when it hears that call, so the healthy stick reconnected
+  about 100 times in 5 minutes and its readings had gaps. Now, while some
+  paired sticks are connected and others are missing, the call goes out at the
+  normal rate for 30 seconds and then once a minute, as the Svitgrid app does.
+  Between those calls, only addresses that reach no connected stick are
+  called (svitgrid D-4229).
+
 ## 0.39.0 — 2026-12-25
 
 ### Added

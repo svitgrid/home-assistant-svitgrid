@@ -132,6 +132,11 @@ class HubConfig:
     # frees. Empty means "unknown" -- discovery, and older entries that carry
     # no serial -- and then the raw count applies as before.
     expected_serials: tuple[str, ...] = ()
+    # With some of our collectors here and others missing, how long the
+    # announce keeps its normal interval, and how often it goes out after
+    # that. See `_slow_for_missing`. The phone uses the same values.
+    partial_fast_for_s: float = 30.0
+    partial_announce_interval_s: float = 60.0
 
 
 class EybondAtHub:
@@ -176,6 +181,10 @@ class EybondAtHub:
         self._backoff_passes = 0
         self._next_announce = float("-inf")
         self._way = 0
+        self._partial_since: float | None = None
+        self._last_partial_announce: float | None = None
+        self._none_here_since: float | None = None
+        self._next_sparing = float("-inf")
 
     # ── properties ────────────────────────────────────────────────────────
     @property
@@ -315,13 +324,17 @@ class EybondAtHub:
         else:
             here = len(self._sessions)
         if expected and here >= expected:
+            self._partial_since = None
+            self._last_partial_announce = None
             return  # everyone is here; announcing would only cause redials
         if self._hold_for_identification():
             return
         now = self._clock()
+        slow = bool(wanted) and self._slow_for_missing(here, now)
+        if slow and now < self._next_sparing:
+            return
         if now < self._next_announce:
             return
-        self._back_off(now)
 
         our_ip = self._config.advertised_ip or self._ip_provider()
         command = f"set>server={our_ip}:{self._actual_port};".encode()
@@ -372,7 +385,20 @@ class EybondAtHub:
                 targets = recovery_targets
                 recovery_search = True
 
-        for target in self._one_way(targets):
+        if slow:
+            # Between the slow announces, only hosts that no connected
+            # collector of ours sits on: a broadcast reaches the healthy one.
+            ways = self._sparing(targets)
+            if not ways:
+                return
+            self._next_sparing = now + 5 * self._config.announce_interval_s
+        else:
+            ways = None
+        self._back_off(now)
+        if ways is None:
+            ways = self._one_way(targets)
+
+        for target in ways:
             try:
                 self._udp.sendto(command, (target, self._config.announce_port))
             except OSError as err:
@@ -393,6 +419,58 @@ class EybondAtHub:
                         self._recall_attempts[serial] = min(
                             RECALLS_BEFORE_BROADCAST, self._recall_attempts.get(serial, 0) + 1
                         )
+
+    def _slow_for_missing(self, here: int, now: float) -> bool:
+        """True while this pass should stay quiet: some of ours are here, others
+        are missing, and the slow interval has not passed.
+
+        Every announce makes every collector that hears it redial, the
+        connected ones too. With one of two paired sticks missing since the
+        start, the hub broadcast every 3 s for good, and the healthy stick
+        reconnected 100 times in 300 s (svitgrid D-4229, simulated). The back
+        off in `_back_off` does not help there: it waits only for collectors
+        that were here on this run. So after `partial_fast_for_s` at the
+        normal interval, the announce goes out once per
+        `partial_announce_interval_s`.
+
+        A moment with none of ours here, such as the healthy stick redialling
+        on a slow announce, does not reset this. Only none here for longer
+        than `identify_hold_s` does, or all of ours here. The same rule as the
+        phone's `_slowForMissing` in svitgrid's `eybond_at/hub.dart`.
+        """
+        if here == 0:
+            if self._none_here_since is None:
+                self._none_here_since = now
+            if now - self._none_here_since >= self._config.identify_hold_s:
+                self._partial_since = None
+                self._last_partial_announce = None
+        else:
+            self._none_here_since = None
+            if self._partial_since is None:
+                self._partial_since = now
+        since = self._partial_since
+        if since is None or now - since < self._config.partial_fast_for_s:
+            return False
+        last = self._last_partial_announce
+        if last is not None and now - last < self._config.partial_announce_interval_s:
+            return True
+        self._last_partial_announce = now
+        return False
+
+    def _sparing(self, targets: list[str]) -> list[str]:
+        """The hosts among `targets` that reach no connected collector.
+
+        No broadcast, and no address a session came from. Behind NAT every
+        session seems to come from the gateway, so a host in the list can be
+        a connected collector we cannot recognise: then nothing goes out
+        between the slow announces.
+        """
+        connected = {s.address for s in self._sessions.values()}
+        if any(
+            not is_dialable_peer(a, advertised_ip=self._config.advertised_ip) for a in connected
+        ):
+            return []
+        return [t for t in targets if not t.endswith(".255") and t not in connected]
 
     def _came_or_went(self, serial: str) -> None:
         """The next announce waits for nothing: the gap had grown for another."""
