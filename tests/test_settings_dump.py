@@ -10,11 +10,14 @@ ED-1 board's shape, so the probe reads every host the same way.
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from custom_components.svitgrid import command_poller
 from custom_components.svitgrid.command_poller import process_command
+from custom_components.svitgrid.executors.smg_settings_executor import EybondSmgSettingsExecutor
 from custom_components.svitgrid.eybond_at.register_map import PLATFORMS
 from custom_components.svitgrid.eybond_at.session import TransactionFailed, TransactionRefused
 from custom_components.svitgrid.settings_dump import (
@@ -363,3 +366,22 @@ async def test_a_signed_read_still_goes_to_the_signature_gate():
     # Not trusted: skipped without an ack, and nothing was read.
     api_client.ack_command.assert_not_awaited()
     assert link.reads == []
+
+
+async def test_a_long_probe_does_not_hold_up_the_next_command(monkeypatch):
+    """An Anern's values go back with the next one (svitgrid D-3743)."""
+    monkeypatch.setattr(command_poller, "_PROBE_HOLDS_S", 0.01)
+    may_end = asyncio.Event()
+
+    class Slow(EybondSmgSettingsExecutor):
+        async def run_probe(self, _command, _payload):
+            await may_end.wait()
+            return True, {"registers": []}
+
+    slow = Slow(hub=None, inverter_id="slow", inverter_serial="1")
+    scan = _cmd("c1", "scan_registers", "slow", {"startRegister": 1, "count": 5})
+    api = await _process(scan, {"slow": slow})
+    api.ack_command.assert_not_awaited()
+    may_end.set()
+    await asyncio.sleep(0.01)
+    api.ack_command.assert_awaited_once()

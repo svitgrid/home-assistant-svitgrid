@@ -103,6 +103,8 @@ Set `harvest_config` on the inverter:
 | `advertised_ip` | auto-detected | The address we tell the collector to dial. **Required for HA in a bridge-mode container** |
 | `announce_port` | 58899 | The collector's fixed command port |
 | `slave_id` | 1 | Modbus slave of the inverter behind the collector |
+| `inverter_serial` | none | Which inverter this is, for an SMG II. See "Several inverters" |
+| `collector_pn` | none | The same for a PI30 inverter: the PN of its stick. See "Anern (PI30)" |
 | `cloud_proxy_host` | none | Vendor cloud to relay to. See below |
 | `cloud_proxy_port` | none | Required whenever the host is set |
 
@@ -289,6 +291,22 @@ vendor relay. Sharing a scheduler would attribute one collector's response to
 another's request, and with no transaction id nothing downstream could detect
 it.
 
+### An inverter that the owner deletes in the app
+
+The phone can take its stick back at once, so the hub must stop calling it. With
+the cloud copy on, the command `remove_inverter` says so. A true island polls no
+command. It compares the inverters in the answer for the outage schedule instead
+(`cloud_inverters.py`, `inverterIds`). An inverter goes only when all of this is
+true:
+
+- The hub reads it through a Wi-Fi stick. An inverter on the local network stays.
+- An earlier list named it.
+- Two answers in a row, 5 minutes to an hour apart, leave it out, and name
+  another inverter of this setup.
+- No inverter was added since the first of the two.
+
+No list (an older API), an empty one, or an error changes nothing.
+
 ### Which inverter is which
 
 The collector says so. `harvest_config.inverter_serial` is the routing key,
@@ -321,6 +339,19 @@ on the port, and its broadcast would yank already-working collectors onto a
 listener about to be torn down. A temporary listener is opened only when no hub
 runs at all — the first EyBond inverter on the installation.
 
+**A search on a running station calls out.** With every collector connected the
+hub is silent, so a new one would never dial in. While a pairing form looks,
+the hub announces at once and then every 6 seconds, three times at most, and
+stops when a new collector is found. A connected one hears the call too and
+redials each time, except where `announce_target` names hosts one by one.
+
+A search takes 12 seconds. It goes on, to 45 seconds at most, only while a
+collector is still being identified. For an SMG II it ends at 12 seconds when
+one is found.
+
+Every inverter on the hub shares the listener keys, so a new one takes them
+from the first: one that differs stops the whole hub.
+
 ### What the topology means downstream
 
 The hub is unchanged in every case; topology decides how Svitgrid models the
@@ -331,3 +362,103 @@ inverters, not how we talk to them.
 | `Phase P1/P2/P3` | Three inverter documents, one phase each, summed by the household |
 | `Parallel` | Three documents, master and slaves, `sharedBattery` |
 | `Single` ×3 | Three unrelated inverters |
+
+## Anern (PI30)
+
+An Anern EVO-4200 or EVO-6200 has the same stick and speaks PI30 through it, not
+Modbus. It shares the hub with the SMG II inverters.
+
+- **Identity.** PI30 gives no serial that can be relied on, so
+  `harvest_config.collector_pn` is the routing key. A stick that does not tell
+  its PN is closed, with the reason in the log.
+- **When PI30 is tried.** Only when a configured inverter has a `collector_pn`,
+  or while a pairing form looks for one of `PI30_MODELS`. Otherwise the hub
+  sends the bytes it always sent.
+- **Which model.** `QPIRI` gives the rated battery voltage, 24 V for the
+  EVO-4200 and 48 V for the EVO-6200, and the picker lists only what fits. A
+  stick on AT text is not asked, because there an inverter that does not answer
+  costs the connection. It is listed without a voltage. One that was identified
+  before the pairing is asked before it is listed.
+- **Readings.** `QPIGS` every 5 minutes (`pi30_reader.py`), decoded as the phone
+  does. A failed `QPIGS` posts nothing.
+- **Settings.** `Pi30StickExecutor` reads and writes them, with the catalogue
+  and the refusal codes of the phone. They are read with the settings sync,
+  served on `/settings`, and copied to the cloud unless the station is an
+  island.
+- **A write by the owner** arrives only as a signed command on the home network.
+  The setter leaves once. Its result comes from a read-back, never from the ACK
+  alone. A result that nothing shows is `pi30_write_unconfirmed`.
+- **A rule or a calendar event** arrives only through the cloud's command queue,
+  as one of the eight commands in `RULE_COMMANDS` (`pi30_rules.py`).
+  `Pi30RuleExecutor` runs them. The queue takes nothing else for an Anern, and
+  the island scheduler and the home network take no rule. The signature must
+  name the command and the inverter, also when `envelopeEnforce` is off. The
+  contract is `tests/fixtures/anern_rule_commands.json`, vendored from the
+  monorepo and replayed by `tests/test_anern_rule_vectors.py`.
+- **The owner's values** are in `pi30_holds.db` before a rule's setter leaves.
+  Home Assistant looks at the deadlines once a minute and at each start, without
+  the cloud. A stick that is away keeps its record. While the file cannot be
+  used, no rule runs. A damaged file is moved aside as `.damaged-<time>`, with an
+  error in the log.
+- **The cloud learns how a hold ended without a command** from
+  `telemetry.lastLocalRevert` of a readings batch, the field that an ED board
+  uses. Readings normally go over MQTT, without `telemetry`. So when the report
+  changed, the next reading goes in one HTTP batch instead (`HoldEnds` in
+  `reading_sender.py`). If that fails, or gets no answer in 15 seconds, it is
+  tried again after 10 seconds, then after longer and longer, up to 5 minutes
+  (15 after a 401), and the readings go over MQTT in the meantime. Without a
+  reading there is no batch, and the report waits: if Home Assistant reads only
+  this Anern and its stick is away, the cloud learns of a value that is not back
+  when the readings start again. The report has `at`, `cmdId`, `ok`, `action`,
+  `error`, `left`, and the other holds in `more`. It is a state. The end stays
+  in `pi30_holds.db` and is in each HTTP batch until a later hold of that
+  inverter and action ends without a command. A command that takes over or ends
+  the hold clears a failed end. The end of an inverter that is not read here any
+  more is dropped. An older cloud keeps `at`, `cmdId` and `ok` of the first one,
+  drops the rest, and takes the readings. With the cloud upload off, nothing is
+  sent.
+- **An Anern that leaves the setup** gets the owner's values back first
+  (`pi30_leaving.py`), in 60 seconds at most. If its stick is away, the hub lets
+  that stick in later for this alone, with no reading and no command.
+- **A station that is deleted in the app** (the cloud answers 410) stops the hub
+  at once, because the phone reads the sticks from then on (`StickHub`). When an
+  event still holds a value of an Anern, the hub lets every other stick go, gives
+  the value back without waiting for the end of the event, and then stops. The
+  limits below apply to it too. A new pairing gets the port, and the holds.
+  On a true island, which neither polls nor uploads, a 410 for its report or for
+  the outage schedule means the same for its sticks. The rest of the island goes
+  on. When `pi30_holds.db` cannot be read, the hub stops 10 minutes after the
+  deletion, with an error in the log.
+- **A stick obeys the last call it hears**, and the owner may have moved it to a
+  phone. So the hub calls such a stick for 10 minutes in all, restarts included:
+  from when the inverter left or its station was deleted. When the
+  calls end, it logs an error and raises the repair notice, once for each hold. A
+  stick that connects by itself is still served until 10 minutes after that or
+  after the end of the event, whichever is later, and the notice clears itself when the values are back. Then the hold
+  ends.
+- **One hub has the port.** After a deletion the hub waits up to 60 seconds for
+  the stick. A new pairing or another setup stops it first, in 10 seconds at
+  most, and takes the hold over when it has the same stick. With a hold on
+  record, hubs start one at a time (`stick_port`). The search of a pairing form
+  keeps the port until it ends, so a hub that starts meanwhile cannot open it.
+  With no hold on record nobody waits.
+- **A repair notice belongs to one hold**, by its command id. It goes away when
+  its value is back, or when a new event takes the hold over. A voltage that has
+  no room to go back keeps its notice. When another inverter answers on the
+  stick, the notice says that it is about the earlier one (`value_left_earlier`),
+  and nothing clears it.
+- **An inverter that an ED board or another source reads now** gets no write
+  from Home Assistant. If a value is still owed, it logs an error and raises the
+  repair notice `value_left`. It does the same when the integration is removed
+  and the stick did not come.
+- **Voltages that are out of order.** No rule starts over them (`pi30_order`),
+  because a restore could not put them back.
+- **A downgrade below 0.40.0** during a rule leaves the rule's value on the
+  inverter until the next upgrade.
+- **A repeated command id** gets the first answer for 5 minutes, also while the
+  first is still running. The answers are kept in memory, so a restart of Home
+  Assistant forgets them.
+- **A late reply.** A stick can label it with the newest transaction id. After a
+  command with no answer, a setter waits until the line was quiet for 8 seconds.
+- **The vendor relay** is not available for these sticks.
+- **Unproven.** No real Anern has been read through this integration yet.

@@ -25,16 +25,22 @@ class _Turn:
         self.started = asyncio.Event()
         self.over = asyncio.Event()
         self.started_at = 0.0
+        # Set when this one left the queue: whoever waits for it waits for that.
+        self.before: _Turn | None = None
 
     def start(self) -> None:
         self.started_at = time.monotonic()
         self.started.set()
 
     async def over_or_abandoned(self) -> None:
-        # A waiter that was cancelled is over without ever starting.
+        # A waiter that was cancelled is over without ever starting. The one it
+        # waited for may still be on the wire.
         while not self.started.is_set() and not self.over.is_set():
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self.started.wait(), 0.1)
+        if self.before is not None:
+            await self.before.over_or_abandoned()
+            return
         while not self.over.is_set():
             left = self._grace_s() - (time.monotonic() - self.started_at)
             if left <= 0:
@@ -65,6 +71,7 @@ class LineGate:
                 if left > 0:
                     await asyncio.sleep(left)
         except asyncio.CancelledError:
+            mine.before = before
             mine.over.set()
             raise
         mine.start()

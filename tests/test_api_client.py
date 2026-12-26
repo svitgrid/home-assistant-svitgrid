@@ -16,6 +16,7 @@ _MANIFEST_PATH = _REPO_ROOT / "custom_components" / "svitgrid" / "manifest.json"
 _MANIFEST_VERSION = json.loads(_MANIFEST_PATH.read_text())["version"]
 
 from custom_components.svitgrid.api_client import (
+    AddInverterRefused,
     BootstrapFailed,
     BootstrapWindowExpired,
     CommandAckFailed,
@@ -444,6 +445,34 @@ class TestAddInverter:
         with pytest.raises(SvitgridApiError):
             await client.add_inverter(api_key="k", preset_id="p")
 
+    async def test_a_model_goes_beside_the_preset(self):
+        session, _ = _mock_session_with_response(200, {"inverterId": "ha-x"})
+        client = SvitgridApiClient(session, api_base="https://api.example")
+        await client.add_inverter(api_key="k", preset_id="p", model_id="anenji_new")
+        assert session.post.call_args.kwargs["json"] == {"presetId": "p", "modelId": "anenji_new"}
+
+    @pytest.mark.parametrize("stick", [{"collectorPn": "E50000200000000001"}, {}, None])
+    async def test_the_stick_goes_beside_the_preset(self, stick):
+        session, _ = _mock_session_with_response(200, {"inverterId": "old"})
+        client = SvitgridApiClient(session, api_base="https://api.example")
+        await client.add_inverter(api_key="k", preset_id="p", stick=stick)
+        assert session.post.call_args.kwargs["json"] == {"presetId": "p", **(stick or {})}
+
+    async def test_it_says_which_build_this_is(self):
+        session, _ = _mock_session_with_response(200, {"inverterId": "ha-x"})
+        client = SvitgridApiClient(session, api_base="https://api.example")
+        await client.add_inverter(api_key="k", preset_id="p", integration_version="0.40.0")
+        assert session.post.call_args.kwargs["headers"]["x-integration-version"] == "0.40.0"
+
+    async def test_a_refusal_carries_its_reason(self):
+        body = {"code": "ADDON_TOO_OLD", "error": "too old", "minAddonVersion": "0.40.0"}
+        session, _ = _mock_session_with_response(422, body)
+        client = SvitgridApiClient(session, api_base="https://api.example")
+        with pytest.raises(AddInverterRefused) as err:
+            await client.add_inverter(api_key="k", preset_id="p")
+        assert (err.value.code, err.value.message) == ("ADDON_TOO_OLD", "too old")
+        assert err.value.detail["minAddonVersion"] == "0.40.0"
+
     async def test_neither_preset_nor_inverter_raises_before_request(self):
         session, _ = _mock_session_with_response(200, {})
         client = SvitgridApiClient(session, api_base="https://api.example")
@@ -679,6 +708,26 @@ class TestBatchHaVersion:
             "trustedKeyCount": 1,
             "trustedKeyIdPrefixes": ["0a1b2c3d"],
         }
+
+    async def test_batch_body_carries_the_ends_of_holds_only_when_there_are_some(self):
+        """svitgrid D-3743: in the field that the board uses for the same report."""
+        session, _ = _mock_session_with_response(200, {"results": []})
+        client = SvitgridApiClient(session, api_base="https://api.example")
+        end = {"cmdId": "c", "ok": True, "action": "pi30_thresholds"}
+        reports = [None, end, end]
+        client.hold_ends = lambda: reports.pop(0)
+        sent = session.post.call_args_list
+        await client.push_readings_batch(api_key="k" * 64, readings=[])
+        assert "telemetry" not in sent[-1].kwargs["json"]
+        await client.push_readings_batch(api_key="k" * 64, readings=[])
+        assert sent[-1].kwargs["json"]["telemetry"] == {"lastLocalRevert": end}
+        client.key_store_report = {"trustedKeyCount": 0}
+        await client.push_readings_batch(api_key="k" * 64, readings=[])
+        assert sent[-1].kwargs["json"]["telemetry"] == {
+            "trustedKeyCount": 0,
+            "lastLocalRevert": end,
+        }
+        assert client.key_store_report == {"trustedKeyCount": 0}
 
     def test_integration_version_reads_manifest(self):
         from custom_components.svitgrid.api_client import _integration_version

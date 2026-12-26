@@ -133,7 +133,9 @@ async def test_the_picked_collector_reaches_the_created_entry(hass: HomeAssistan
 
     with preset_patch, _on_lan(), _mock_discovery(found):
         await flow.async_step_pair_finalize()
-        result = await flow.async_step_eybond_collector({"inverter_serial": SERIAL})
+        result = await flow.async_step_eybond_collector(
+            {"inverter_serial": SERIAL, "model_id": "anenji_anj_6200"}
+        )
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
     # Finishing re-enters pair_finalize. Nothing may ask a second time: the
@@ -202,13 +204,26 @@ async def test_a_preset_lookup_that_fails_does_not_break_pairing(hass: HomeAssis
     inverter in the cloud and no integration on this side -- a state the user
     can only escape by deleting things they cannot see.
     """
-    flow = _make_flow(hass, preset_id="anenji-smartess-v1")
+    flow = _make_flow(hass, preset_id="not-bundled-v1")
     preset_patch, _ = _mock_preset(None)
 
     with preset_patch, _on_lan():
         result = await flow.async_step_pair_finalize()
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
+
+
+@pytest.mark.asyncio
+async def test_a_failed_lookup_still_asks_for_a_bundled_collector(hass: HomeAssistant) -> None:
+    """Without the question the inverter was created and never read."""
+    flow = _make_flow(hass, preset_id="anenji-smartess-v1")
+    preset_patch, _ = _mock_preset(None)
+
+    with preset_patch, _on_lan(), _mock_discovery([]):
+        result = await flow.async_step_pair_finalize()
+        await hass.async_block_till_done()
+
+    assert result["step_id"] in ("eybond_search", "eybond_nothing")
 
 
 @pytest.mark.asyncio
@@ -351,7 +366,9 @@ async def test_com_a11_pair_poll_and_refresh_after_reconnect(hass, protocol, pv,
         preset_patch, _ = _mock_preset(EYBOND_PRESET)
         with preset_patch, _on_lan(), _mock_discovery(found):
             await flow.async_step_pair_finalize()
-            result = await flow.async_step_eybond_collector({"inverter_serial": found[0].serial})
+            result = await flow.async_step_eybond_collector(
+                {"inverter_serial": found[0].serial, "model_id": "anenji"}
+            )
         assert result["type"] == FlowResultType.CREATE_ENTRY
         inverter = result["data"]["inverters"][0]
         serial = inverter["harvest_config"]["inverter_serial"]

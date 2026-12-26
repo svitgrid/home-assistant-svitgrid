@@ -1105,6 +1105,22 @@ class ReadingStore:
     async def get_outage_schedule_state(self) -> dict | None:
         return await self._hass.async_add_executor_job(self._get_outage_schedule_state_sync)
 
+    # What the cloud's list of this device's inverters said (cloud_inverters).
+    def _get_cloud_inverters_sync(self) -> dict | None:
+        value = self._get_meta_sync(self._lifecycle_key("cloud_inverters"))
+        try:
+            state = json.loads(value) if value else None
+        except ValueError:
+            return None
+        return state if isinstance(state, dict) else None
+
+    async def get_cloud_inverters(self) -> dict | None:
+        return await self._hass.async_add_executor_job(self._get_cloud_inverters_sync)
+
+    async def set_cloud_inverters(self, state: dict) -> None:
+        key = self._lifecycle_key("cloud_inverters")
+        await self._hass.async_add_executor_job(self._set_meta_sync, key, json.dumps(state))
+
     async def island_report_rows(
         self, inverter_id: str, since_iso: str
     ) -> tuple[dict | None, list[tuple[str, dict]]]:
@@ -1266,6 +1282,16 @@ class ReadingStore:
         rs = self._get_meta_sync(self._lifecycle_key("lifecycle_reason")) or None
         sn = self._get_meta_sync(self._lifecycle_key("lifecycle_since")) or None
         return {"state": st, "reason": rs or None, "since": sn or None}
+
+    # A true island whose cloud key was revoked. Its lifecycle stays active: only
+    # its Wi-Fi sticks are let go (svitgrid D-3743). Of this device, as above.
+    async def note_key_revoked(self) -> None:
+        key = self._lifecycle_key("cloud_key_revoked")
+        await self._hass.async_add_executor_job(self._set_meta_sync, key, "1")
+
+    async def key_revoked(self) -> bool:
+        key = self._lifecycle_key("cloud_key_revoked")
+        return bool(await self._hass.async_add_executor_job(self._get_meta_sync, key))
 
     def _purge_unowned_lifecycle_sync(self) -> None:
         """Drop the pre-0.21.7 unscoped lifecycle rows once this store knows its

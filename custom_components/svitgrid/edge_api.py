@@ -46,6 +46,7 @@ from .keystore import EdgeBoxEntry, KeystoreState
 from .settings_read_plan import onboarding_body, settings_snapshot_kind_for
 from .settings_sync import store_edge_settings_snapshot
 from .signing import compute_key_id, payload_sha256
+from .solar_strings import solar_strings_if_readable
 from .zigbee_devices import device_id_for_ieee
 from .zigbee_devices import now_iso as zigbee_now_iso
 
@@ -698,7 +699,17 @@ async def _latest_grid_event(store, inverter_id: str) -> dict | None:
     return await latest(inverter_id) if latest is not None else None
 
 
-async def _ingest_one(store, box: EdgeBoxEntry, reading) -> dict:
+async def _with_strings(hass, inverter_id: str, inverter: dict) -> dict:
+    """The inverter with its `solarConfig.strings`, as on the cloud's document,
+    when the app sent them (`solar_strings.py`)."""
+    store = await solar_strings_if_readable(hass)
+    layout = store.layout(inverter_id) if store is not None else None
+    if layout is None:
+        return inverter
+    return {**inverter, "solarConfig": {"strings": layout["strings"]}}
+
+
+async def _ingest_one(hass, store, box: EdgeBoxEntry, reading) -> dict:
     """Store one reading of the box; the per-item result in the cloud's shape."""
     inverter_id = reading.get("inverterId") if isinstance(reading, dict) else None
     if (
@@ -723,7 +734,8 @@ async def _ingest_one(store, box: EdgeBoxEntry, reading) -> dict:
         await _previous_reading(store, inverter_id),
         await _latest_grid_event(store, inverter_id),
     )
-    result = edge_reading_pipeline.process(reading, box.inverters[inverter_id], prev, now=_now())
+    inverter = await _with_strings(hass, inverter_id, box.inverters[inverter_id])
+    result = edge_reading_pipeline.process(reading, inverter, prev, now=_now())
     if result.rejected == "schema":
         # The cloud's schema answers 400, not 422.
         return {
@@ -840,7 +852,9 @@ class EdgeIngestBatchView(_EdgeView):
         if not isinstance(readings, list):
             return self.json({"error": "Validation error"}, status_code=400)
         store = entry_state["store"]
-        results = [await _ingest_one(store, box, reading) for reading in readings]
+        results = [
+            await _ingest_one(request.app["hass"], store, box, reading) for reading in readings
+        ]
         # Sockets ride a reading, taken at its time; a board with no inverter
         # sends them at the root of an empty batch (`readings.ts`).
         for reading, result in zip(readings, results, strict=True):
@@ -881,7 +895,7 @@ class EdgeIngestReadingView(_EdgeView):
             return self.json({"error": "store_unavailable"}, status_code=503)
         store = entry_state["store"]
         reading = await _json_body(request)
-        result = await _ingest_one(store, box, reading)
+        result = await _ingest_one(request.app["hass"], store, box, reading)
         if not result["ok"]:
             refusal = {"error": result["error"]}
             if result.get("reason") is not None:

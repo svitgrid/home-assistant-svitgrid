@@ -1,0 +1,1145 @@
+{
+  "comment": "Anern EVO-4200/6200 settings catalogue (D-3743): the 32 LCD programs in the inverter's order. Dart, C, Python and API tests read this file; Dart and the API carry pinned copies. bounds and defaults are per voltage class (24 = EVO-4200, 48 = EVO-6200). Choice defaults are codes. pi30_settings_catalogue.json stays the catalogue of the Edecoa and the Daxtromn.",
+  "family": "anern_evo",
+  "models": [
+    "anern_evo_4200",
+    "anern_evo_6200"
+  ],
+  "voltageClass": {
+    "anern_evo_4200": 24,
+    "anern_evo_6200": 48
+  },
+  "ratedWatts": {
+    "anern_evo_4200": 4200,
+    "anern_evo_6200": 6200
+  },
+  "evidence": "docs/inverter-research/2026-12-22-anern-evo-settings-open-evidence.md",
+  "sources": {
+    "M": {
+      "title": "Anern AN-SCI-EVO 3.6/4.2/6.2 kW user manual, Polish copy, section 5.4, printed pages 14-21",
+      "url": "https://www.anern.com/products/an-sci-evo-series-solar-inverter-an-sci-evo4200l-6200l/"
+    },
+    "F": {
+      "title": "Anern ECO-6200 fork of Antoxa1081/home-assistant-dess-monitor-local, CHANGELOG.md v1.1.0-anern.1, anern.8 and anern.10 (facts only; fork URL and commit not known)",
+      "url": "https://github.com/Antoxa1081/home-assistant-dess-monitor-local"
+    },
+    "A": {
+      "title": "Voltronic PI30 communication protocol, 2015-09-24 customer edition",
+      "url": "https://raw.githubusercontent.com/jblance/mpp-solar/master/docs/protocols/PI30_Communication-Protocol-20150924-Customer.pdf"
+    },
+    "B": {
+      "title": "Edecoa PC software strings (SolarPowerSystem.exe), Q4 source B",
+      "path": "docs/inverter-research/2026-09-23-edecoa-em-624a.md"
+    },
+    "V": {
+      "title": "ha-eybond-local support archive issue 54, Victor NM-PRO-6.2KW, QMN VMII-NXPW5KW (facts only, MPL-2.0)",
+      "url": "https://github.com/groove-max/ha-eybond-local/issues/54"
+    }
+  },
+  "refusalCodes": [
+    "pi30_locked",
+    "pi30_screen_only",
+    "pi30_flag_unproven",
+    "pi30_needs_user_battery",
+    "pi30_cso_unavailable",
+    "pi30_out_of_range",
+    "pi30_not_offered",
+    "pi30_order",
+    "pi30_not_read",
+    "pi30_identity_changed",
+    "pi30_session_changed",
+    "pi30_stick_offline",
+    "pi30_write_refused",
+    "pi30_not_kept",
+    "pi30_write_unconfirmed"
+  ],
+  "orderingEpsilonV": 0.001,
+  "constraints": [
+    {
+      "kind": "strictAscending",
+      "keys": [
+        "cutoffVoltage",
+        "backToGridVoltage",
+        "backToBatteryVoltage"
+      ],
+      "epsilonV": 0.001
+    }
+  ],
+  "programs": [
+    {
+      "program": "01",
+      "key": "outputPriority",
+      "nameEn": "Output source priority",
+      "access": "editable",
+      "read": {
+        "command": "QPIRI",
+        "field": 17
+      },
+      "write": {
+        "wire": "POP",
+        "digits": 2
+      },
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "USb",
+          "pi30Key": "USB"
+        },
+        {
+          "code": 1,
+          "lcd": "SUb",
+          "pi30Key": "SUB"
+        },
+        {
+          "code": 2,
+          "lcd": "SbU",
+          "pi30Key": "SBU"
+        }
+      ],
+      "bounds": null,
+      "defaults": {
+        "24": 1,
+        "48": 1
+      },
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B",
+        "V"
+      ],
+      "notes": null
+    },
+    {
+      "program": "02",
+      "key": "maxChargeCurrent",
+      "nameEn": "Max charging current",
+      "access": "editable",
+      "read": {
+        "command": "QPIRI",
+        "field": 15
+      },
+      "write": {
+        "wire": "MCHGC",
+        "digits": 3,
+        "fallback": {
+          "wire": "MNCHGC",
+          "prefix": "0",
+          "digits": 3
+        }
+      },
+      "choices": null,
+      "bounds": {
+        "24": {
+          "min": 10,
+          "max": 120,
+          "step": 10
+        },
+        "48": {
+          "min": 10,
+          "max": 120,
+          "step": 10
+        }
+      },
+      "defaults": {
+        "24": 60,
+        "48": 60
+      },
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B"
+      ],
+      "notes": "When the unit answers NAK to MCHGC for a value in its own QMCHGCR list, the host sends MNCHGC once, then reads back."
+    },
+    {
+      "program": "03",
+      "key": "acInputRange",
+      "nameEn": "AC input voltage range",
+      "access": "locked",
+      "read": {
+        "command": "QPIRI",
+        "field": 16
+      },
+      "write": null,
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "APL"
+        },
+        {
+          "code": 1,
+          "lcd": "UPS"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": "commissioning",
+      "sources": [
+        "M",
+        "A"
+      ],
+      "notes": null
+    },
+    {
+      "program": "05",
+      "key": "batteryType",
+      "nameEn": "Battery type",
+      "access": "locked",
+      "read": {
+        "command": "QPIRI",
+        "field": 13
+      },
+      "write": null,
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "AGn",
+          "pi30Key": "AGM"
+        },
+        {
+          "code": 1,
+          "lcd": "FLd",
+          "pi30Key": "FLd"
+        },
+        {
+          "code": 2,
+          "lcd": "USE",
+          "pi30Key": "USE"
+        },
+        {
+          "code": 3,
+          "lcd": "LIb",
+          "pi30Key": "LIb"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": "commissioning",
+      "sources": [
+        "M",
+        "A"
+      ],
+      "notes": "Programs 26, 27 and 29 open only while this field reads 2 (USE)."
+    },
+    {
+      "program": "06",
+      "key": "overloadRestart",
+      "nameEn": "Auto restart on overload",
+      "access": "editable",
+      "read": {
+        "command": "QFLAG",
+        "letter": "u"
+      },
+      "write": {
+        "flag": "u"
+      },
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "LtD"
+        },
+        {
+          "code": 1,
+          "lcd": "LtE"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B"
+      ],
+      "notes": null
+    },
+    {
+      "program": "07",
+      "key": "overTemperatureRestart",
+      "nameEn": "Auto restart on over-temperature",
+      "access": "editable",
+      "read": {
+        "command": "QFLAG",
+        "letter": "v"
+      },
+      "write": {
+        "flag": "v"
+      },
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "ttD"
+        },
+        {
+          "code": 1,
+          "lcd": "ttE"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B"
+      ],
+      "notes": null
+    },
+    {
+      "program": "09",
+      "key": "outputFrequency",
+      "nameEn": "Output frequency",
+      "access": "locked",
+      "read": {
+        "command": "QPIRI",
+        "field": 4
+      },
+      "write": null,
+      "choices": [
+        {
+          "code": 50,
+          "lcd": "50"
+        },
+        {
+          "code": 60,
+          "lcd": "60"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": "commissioning",
+      "sources": [
+        "M",
+        "A"
+      ],
+      "notes": null
+    },
+    {
+      "program": "10",
+      "key": "outputVoltage",
+      "nameEn": "Output voltage",
+      "access": "locked",
+      "read": {
+        "command": "QPIRI",
+        "field": 3
+      },
+      "write": null,
+      "choices": [
+        {
+          "code": 220,
+          "lcd": "220"
+        },
+        {
+          "code": 230,
+          "lcd": "230"
+        },
+        {
+          "code": 240,
+          "lcd": "240"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": "commissioning",
+      "sources": [
+        "M",
+        "A"
+      ],
+      "notes": null
+    },
+    {
+      "program": "11",
+      "key": "maxAcChargeCurrent",
+      "nameEn": "Max utility charging current",
+      "access": "editable",
+      "read": {
+        "command": "QPIRI",
+        "field": 14
+      },
+      "write": {
+        "wire": "MUCHGC",
+        "digits": 3
+      },
+      "choices": null,
+      "bounds": {
+        "24": {
+          "min": 2,
+          "max": 100,
+          "step": 10,
+          "options": [
+            2,
+            10,
+            20,
+            30,
+            40,
+            50,
+            60,
+            70,
+            80,
+            90,
+            100
+          ]
+        },
+        "48": {
+          "min": 2,
+          "max": 100,
+          "step": 10,
+          "options": [
+            2,
+            10,
+            20,
+            30,
+            40,
+            50,
+            60,
+            70,
+            80,
+            90,
+            100
+          ]
+        }
+      },
+      "defaults": {
+        "24": 30,
+        "48": 30
+      },
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B"
+      ],
+      "notes": "The options are 2 A, then every 10 A from 10 to 100 A."
+    },
+    {
+      "program": "12",
+      "key": "backToGridVoltage",
+      "nameEn": "Voltage back to utility",
+      "access": "editable",
+      "read": {
+        "command": "QPIRI",
+        "field": 9
+      },
+      "write": {
+        "wire": "PBCV",
+        "format": "nn.n"
+      },
+      "choices": null,
+      "bounds": {
+        "24": {
+          "min": 21.0,
+          "max": 25.5,
+          "step": 0.5
+        },
+        "48": {
+          "min": 42,
+          "max": 51,
+          "step": 1
+        }
+      },
+      "defaults": {
+        "24": 23.0,
+        "48": 46
+      },
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B"
+      ],
+      "notes": null
+    },
+    {
+      "program": "13",
+      "key": "backToBatteryVoltage",
+      "nameEn": "Voltage back to battery",
+      "access": "editable",
+      "read": {
+        "command": "QPIRI",
+        "field": 23
+      },
+      "write": {
+        "wire": "PBDV",
+        "format": "nn.n"
+      },
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "FUL",
+          "offered": false,
+          "note": "wire value 00.0 per A; not seen on an EVO"
+        }
+      ],
+      "bounds": {
+        "24": {
+          "min": 24.0,
+          "max": 29.0,
+          "step": 0.5
+        },
+        "48": {
+          "min": 48,
+          "max": 58,
+          "step": 1
+        }
+      },
+      "defaults": {
+        "24": 27.0,
+        "48": 54
+      },
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B",
+        "V"
+      ],
+      "notes": "Above bulk is allowed: the read-back decides (D-4195). FUL is listed and not offered."
+    },
+    {
+      "program": "16",
+      "key": "chargerPriority",
+      "nameEn": "Charger source priority",
+      "access": "editable",
+      "read": {
+        "command": "QPIRI",
+        "field": 18
+      },
+      "write": {
+        "wire": "PCP",
+        "digits": 2
+      },
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "CSO",
+          "pi30Key": "CSO",
+          "modbus": {
+            "slave": 5,
+            "function": 6,
+            "register": 5017,
+            "value": 0
+          },
+          "gate": {
+            "models": [
+              "anern_evo_6200"
+            ],
+            "framings": [
+              "binary"
+            ]
+          },
+          "sources": [
+            "F"
+          ]
+        },
+        {
+          "code": 1,
+          "lcd": "SNU",
+          "pi30Key": "SNU"
+        },
+        {
+          "code": 2,
+          "lcd": "OSO",
+          "pi30Key": "OSO"
+        }
+      ],
+      "bounds": null,
+      "defaults": {
+        "24": 1,
+        "48": 1
+      },
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B",
+        "F",
+        "V"
+      ],
+      "notes": "VMII codes. The EVO-6200 answers ACK to PCP00 and ignores it, so CSO goes through holding register 5017 on slave 5, on the EVO-6200 over the binary stick framing only."
+    },
+    {
+      "program": "18",
+      "key": "buzzer",
+      "nameEn": "Alarm control",
+      "access": "editable",
+      "read": {
+        "command": "QFLAG",
+        "letter": "a"
+      },
+      "write": {
+        "flag": "a"
+      },
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "bOF"
+        },
+        {
+          "code": 1,
+          "lcd": "bON"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B"
+      ],
+      "notes": null
+    },
+    {
+      "program": "19",
+      "key": "returnToDefaultScreen",
+      "nameEn": "Auto return to main screen",
+      "access": "editable",
+      "read": {
+        "command": "QFLAG",
+        "letter": "k"
+      },
+      "write": {
+        "flag": "k"
+      },
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "HEP"
+        },
+        {
+          "code": 1,
+          "lcd": "ESP"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B"
+      ],
+      "notes": null
+    },
+    {
+      "program": "20",
+      "key": "backlight",
+      "nameEn": "Backlight",
+      "access": "editable",
+      "read": {
+        "command": "QFLAG",
+        "letter": "x"
+      },
+      "write": {
+        "flag": "x"
+      },
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "LOF"
+        },
+        {
+          "code": 1,
+          "lcd": "LON"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B"
+      ],
+      "notes": null
+    },
+    {
+      "program": "22",
+      "key": "sourceInterruptAlarm",
+      "nameEn": "Beep on source loss",
+      "access": "editable",
+      "read": {
+        "command": "QFLAG",
+        "letter": "y"
+      },
+      "write": {
+        "flag": "y"
+      },
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "AOF"
+        },
+        {
+          "code": 1,
+          "lcd": "AON"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B"
+      ],
+      "notes": null
+    },
+    {
+      "program": "23",
+      "key": "overloadBypass",
+      "nameEn": "Overload bypass",
+      "access": "editable",
+      "read": {
+        "command": "QFLAG",
+        "letter": "b"
+      },
+      "write": {
+        "flag": "b"
+      },
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "byD"
+        },
+        {
+          "code": 1,
+          "lcd": "byE"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B"
+      ],
+      "notes": null
+    },
+    {
+      "program": "25",
+      "key": "recordFaultCode",
+      "nameEn": "Record fault code",
+      "access": "locked",
+      "read": {
+        "command": "QFLAG",
+        "letter": "z"
+      },
+      "write": null,
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "FdS"
+        },
+        {
+          "code": 1,
+          "lcd": "FEN"
+        }
+      ],
+      "bounds": null,
+      "defaults": {
+        "24": 1,
+        "48": 1
+      },
+      "lockReason": "noSecondSource",
+      "sources": [
+        "M",
+        "A"
+      ],
+      "notes": "Only A names letter z; the vendor software (B) never sends PEz or PDz."
+    },
+    {
+      "program": "26",
+      "key": "bulkVoltage",
+      "nameEn": "Bulk charging voltage",
+      "access": "editableWhenUserBattery",
+      "read": {
+        "command": "QPIRI",
+        "field": 11
+      },
+      "write": {
+        "wire": "PCVV",
+        "format": "nn.n"
+      },
+      "choices": null,
+      "bounds": {
+        "24": {
+          "min": 25.0,
+          "max": 29.0,
+          "step": 0.1
+        },
+        "48": {
+          "min": 48.0,
+          "max": 58.0,
+          "step": 0.1
+        }
+      },
+      "defaults": {
+        "24": 28.2,
+        "48": 56.4
+      },
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B",
+        "V"
+      ],
+      "notes": null
+    },
+    {
+      "program": "27",
+      "key": "floatVoltage",
+      "nameEn": "Float charging voltage",
+      "access": "editableWhenUserBattery",
+      "read": {
+        "command": "QPIRI",
+        "field": 12
+      },
+      "write": {
+        "wire": "PBFT",
+        "format": "nn.n"
+      },
+      "choices": null,
+      "bounds": {
+        "24": {
+          "min": 25.0,
+          "max": 29.0,
+          "step": 0.1
+        },
+        "48": {
+          "min": 48.0,
+          "max": 58.0,
+          "step": 0.1
+        }
+      },
+      "defaults": {
+        "24": 27.0,
+        "48": 54.0
+      },
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B",
+        "V"
+      ],
+      "notes": null
+    },
+    {
+      "program": "29",
+      "key": "cutoffVoltage",
+      "nameEn": "Low DC cut-off voltage",
+      "access": "editableWhenUserBattery",
+      "read": {
+        "command": "QPIRI",
+        "field": 10
+      },
+      "write": {
+        "wire": "PSDV",
+        "format": "nn.n"
+      },
+      "choices": null,
+      "bounds": {
+        "24": {
+          "min": 20.0,
+          "max": 24.0,
+          "step": 0.1
+        },
+        "48": {
+          "min": 40.0,
+          "max": 48.0,
+          "step": 0.1
+        }
+      },
+      "defaults": {
+        "24": 20.0,
+        "48": 40.0
+      },
+      "lockReason": null,
+      "sources": [
+        "M",
+        "A",
+        "B",
+        "V"
+      ],
+      "notes": null
+    },
+    {
+      "program": "30",
+      "key": "equalization",
+      "nameEn": "Battery equalization",
+      "access": "locked",
+      "read": null,
+      "write": null,
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "EdS"
+        },
+        {
+          "code": 1,
+          "lcd": "EEN"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": "commissioning",
+      "sources": [
+        "M"
+      ],
+      "notes": null
+    },
+    {
+      "program": "31",
+      "key": "equalizationVoltage",
+      "nameEn": "Equalization voltage",
+      "access": "locked",
+      "read": null,
+      "write": null,
+      "choices": null,
+      "bounds": {
+        "24": {
+          "min": 25.0,
+          "max": 31.5,
+          "step": 0.1
+        },
+        "48": {
+          "min": 48.0,
+          "max": 61.0,
+          "step": 0.1
+        }
+      },
+      "defaults": {
+        "24": 29.2,
+        "48": 58.4
+      },
+      "lockReason": "commissioning",
+      "sources": [
+        "M"
+      ],
+      "notes": "Step 0.1 V is assumed; M gives the range only."
+    },
+    {
+      "program": "33",
+      "key": "equalizationTime",
+      "nameEn": "Equalized time",
+      "access": "locked",
+      "read": null,
+      "write": null,
+      "choices": null,
+      "bounds": {
+        "24": {
+          "min": 5,
+          "max": 900,
+          "step": 5
+        },
+        "48": {
+          "min": 5,
+          "max": 900,
+          "step": 5
+        }
+      },
+      "defaults": {
+        "24": 60,
+        "48": 60
+      },
+      "lockReason": "commissioning",
+      "sources": [
+        "M"
+      ],
+      "notes": "Minutes."
+    },
+    {
+      "program": "34",
+      "key": "equalizationTimeout",
+      "nameEn": "Equalized timeout",
+      "access": "locked",
+      "read": null,
+      "write": null,
+      "choices": null,
+      "bounds": {
+        "24": {
+          "min": 5,
+          "max": 900,
+          "step": 5
+        },
+        "48": {
+          "min": 5,
+          "max": 900,
+          "step": 5
+        }
+      },
+      "defaults": {
+        "24": 120,
+        "48": 120
+      },
+      "lockReason": "commissioning",
+      "sources": [
+        "M"
+      ],
+      "notes": "Minutes."
+    },
+    {
+      "program": "35",
+      "key": "equalizationInterval",
+      "nameEn": "Equalization interval",
+      "access": "locked",
+      "read": null,
+      "write": null,
+      "choices": null,
+      "bounds": {
+        "24": {
+          "min": 0,
+          "max": 90,
+          "step": 1
+        },
+        "48": {
+          "min": 0,
+          "max": 90,
+          "step": 1
+        }
+      },
+      "defaults": {
+        "24": 30,
+        "48": 30
+      },
+      "lockReason": "commissioning",
+      "sources": [
+        "M"
+      ],
+      "notes": "Days."
+    },
+    {
+      "program": "36",
+      "key": "equalizationNow",
+      "nameEn": "Equalize immediately",
+      "access": "screenOnly",
+      "read": null,
+      "write": null,
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "AdS"
+        },
+        {
+          "code": 1,
+          "lcd": "AEN"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": "noSafeCommand",
+      "sources": [
+        "M"
+      ],
+      "notes": null
+    },
+    {
+      "program": "37",
+      "key": "gridTie",
+      "nameEn": "Grid-tie operation",
+      "access": "screenOnly",
+      "read": null,
+      "write": null,
+      "choices": [
+        {
+          "code": 0,
+          "lcd": "OFF"
+        },
+        {
+          "code": 1,
+          "lcd": "HYd"
+        }
+      ],
+      "bounds": null,
+      "defaults": null,
+      "lockReason": "noSafeCommand",
+      "sources": [
+        "M"
+      ],
+      "notes": "Options as M prints them."
+    },
+    {
+      "program": "38",
+      "key": "gridTieCurrent",
+      "nameEn": "Grid-tie current",
+      "access": "screenOnly",
+      "read": null,
+      "write": null,
+      "choices": null,
+      "bounds": null,
+      "defaults": null,
+      "lockReason": "noSafeCommand",
+      "sources": [
+        "M"
+      ],
+      "notes": "Options not quoted from M."
+    },
+    {
+      "program": "39",
+      "key": "ledPattern",
+      "nameEn": "LED pattern light",
+      "access": "screenOnly",
+      "read": null,
+      "write": null,
+      "choices": null,
+      "bounds": null,
+      "defaults": null,
+      "lockReason": "noSafeCommand",
+      "sources": [
+        "M"
+      ],
+      "notes": "Options not quoted from M."
+    },
+    {
+      "program": "41",
+      "key": "dualOutput",
+      "nameEn": "Dual output",
+      "access": "screenOnly",
+      "read": null,
+      "write": null,
+      "choices": null,
+      "bounds": null,
+      "defaults": null,
+      "lockReason": "noSafeCommand",
+      "sources": [
+        "M"
+      ],
+      "notes": "Options not quoted from M."
+    },
+    {
+      "program": "42",
+      "key": "dualOutputVoltage",
+      "nameEn": "Dual output voltage point",
+      "access": "screenOnly",
+      "read": null,
+      "write": null,
+      "choices": null,
+      "bounds": {
+        "24": {
+          "min": 20.0,
+          "max": 26.0,
+          "step": 0.1
+        },
+        "48": {
+          "min": 40.0,
+          "max": 46.0,
+          "step": 0.1
+        }
+      },
+      "defaults": {
+        "24": 22.0,
+        "48": 44.0
+      },
+      "lockReason": "noSafeCommand",
+      "sources": [
+        "M"
+      ],
+      "notes": "Step 0.1 V is assumed; M gives the range only."
+    }
+  ]
+}

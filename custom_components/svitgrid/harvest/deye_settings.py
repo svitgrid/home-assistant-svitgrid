@@ -5,8 +5,8 @@ One setting per command, planned by the shared catalogue
 ``packages/inverter_protocol/deye-settings.json`` by
 ``scripts/sync-edge-command-fixtures.sh``). The phone harvester
 (``deye_settings_executor.dart``), the S3 (``components/deye_settings``) and
-the API fence plan from the same file, so this add-on refuses exactly what
-they refuse.
+the API fence plan from the same file, so this add-on refuses what they
+refuse, and one thing more: see ``_NOT_TURNED_ON_HERE``.
 
 Every check runs against registers read from the inverter in this command,
 not against a mirror that can be minutes old: the setting's own register,
@@ -48,6 +48,11 @@ DEYE_10W_POWER_MODELS = frozenset(
 # them; this keeps a later edit from writing one anyway.
 _BLOCKED_REGISTERS = frozenset({20, 80, 201, 202, 203, 210, 211, 220, 221, 222})
 
+# Bat Supply@Grid Cut opens the inverter's grid relay on purpose. The board and
+# the phone know such a cut; this integration still reports it as an outage, so
+# it only turns the box off (svitgrid D-3856).
+_NOT_TURNED_ON_HERE = frozenset({"batSupplyAtGridCut"})
+
 _BATTERY_MODE_NAMES = {0: "voltage", 1: "soc", 2: "none"}
 
 # Seconds between the write and its read-back, as the phone and the board wait.
@@ -59,7 +64,8 @@ class DeyeSetting:
     key: str
     mirror_key: str
     encoding: str
-    register3p: int
+    # None for a setting a 3-phase unit does not have (svitgrid D-3856).
+    register3p: int | None
     register1p: int
     unit: str
     min: int | None
@@ -71,7 +77,7 @@ class DeyeSetting:
     requires_battery_mode: str | None
     writable: bool
 
-    def register_for(self, three_phase: bool) -> int:
+    def register_for(self, three_phase: bool) -> int | None:
         return self.register3p if three_phase else self.register1p
 
     def to_display(self, word: int) -> int:
@@ -84,6 +90,15 @@ class DeyeSetting:
 class DeyeConstraint:
     low: str
     high: str
+    rule: str
+
+
+@dataclass(frozen=True)
+class DeyeRequirement:
+    """``key`` is on only while ``on`` is on, in a family that has both."""
+
+    key: str
+    on: str
     rule: str
 
 
@@ -118,7 +133,7 @@ class DeyeSettingsCatalogue:
                 key=s["key"],
                 mirror_key=s["mirrorKey"],
                 encoding=s["encoding"],
-                register3p=int(s["register3p"]),
+                register3p=None if s["register3p"] is None else int(s["register3p"]),
                 register1p=int(s["register1p"]),
                 unit=s.get("unit", ""),
                 min=s.get("min"),
@@ -135,19 +150,27 @@ class DeyeSettingsCatalogue:
         self.constraints: list[DeyeConstraint] = [
             DeyeConstraint(c["low"], c["high"], c["rule"]) for c in data["constraints"]
         ]
+        self.requires: list[DeyeRequirement] = [
+            DeyeRequirement(r["key"], r["on"], r["rule"]) for r in data.get("requires", [])
+        ]
 
     def by_key(self, key: str) -> DeyeSetting | None:
         return next((s for s in self.settings if s.key == key), None)
 
-    def partners(self, key: str) -> list[DeyeSetting]:
-        """The settings *key* is checked against, in constraint order."""
+    def partners(self, key: str, three_phase: bool) -> list[DeyeSetting]:
+        """The settings *key* is checked against that this family has."""
         out = []
         for c in self.constraints:
             if c.low == key:
                 out.append(self.by_key(c.high))
             elif c.high == key:
                 out.append(self.by_key(c.low))
-        return [p for p in out if p is not None]
+        for r in self.requires:
+            if r.key == key:
+                out.append(self.by_key(r.on))
+            elif r.on == key:
+                out.append(self.by_key(r.key))
+        return [p for p in out if p is not None and p.register_for(three_phase) is not None]
 
     def plan_write(
         self,
@@ -178,6 +201,9 @@ class DeyeSettingsCatalogue:
                 "notOnThisModel",
                 f"{key} is not written on this model, whose power registers count 10 W.",
             )
+        register = s.register_for(three_phase)
+        if register is None:
+            return _refused("notOnThisModel", f"{key} is not on this inverter family.")
         # bool is an int in Python; the other hosts take only a number.
         if (
             isinstance(value, bool)
@@ -226,7 +252,26 @@ class DeyeSettingsCatalogue:
             if not low < high:
                 return _refused("constraint", c.rule)
 
-        register = s.register_for(three_phase)
+        for r in self.requires:
+            # Only turning `key` on, or `on` off, can break the rule.
+            if r.key == key and v == 1:
+                partner, needed = self.by_key(r.on), 1
+            elif r.on == key and v == 0:
+                partner, needed = self.by_key(r.key), 0
+            else:
+                continue
+            if partner is None or partner.register_for(three_phase) is None:
+                continue
+            other = current.get(partner.key)
+            if other is None:
+                return _refused(
+                    "partnerUnread",
+                    f"{partner.key} has not been read from the inverter yet, so {key} "
+                    "cannot be checked against it.",
+                )
+            if other != needed:
+                return _refused("constraint", r.rule)
+
         if register in _BLOCKED_REGISTERS:
             return _refused("notWritable", f"Register {register} is never written.")
         if s.encoding == "bit":
@@ -300,12 +345,14 @@ async def apply_deye_setting(
         return _answer(False, plan.message)
 
     own_register = setting.register_for(three_phase)
+    if own_register is None:
+        return _answer(False, f"{key} is not on this inverter family.")
     mode_register = (
         catalogue.battery_mode_register[three_phase]
         if setting.requires_battery_mode is not None
         else None
     )
-    partners = catalogue.partners(key)
+    partners = catalogue.partners(key, three_phase)
     reads = [own_register]
     if mode_register is not None:
         reads.append(mode_register)
@@ -338,6 +385,11 @@ async def apply_deye_setting(
     if not plan.ok:
         _LOGGER.info("deye setting %s refused: %s", key, plan.message)
         return _answer(False, plan.message, setting.to_display(own_word))
+
+    if key in _NOT_TURNED_ON_HERE and plan.raw and not current[key]:
+        message = f"{key} is not turned on through Home Assistant yet."
+        _LOGGER.info("deye setting %s refused: %s", key, message)
+        return _answer(False, message, current[key])
 
     target = plan.raw if plan.mask is None else apply_bits(own_word, plan.mask, plan.raw or 0)
     if target == own_word:

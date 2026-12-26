@@ -22,9 +22,8 @@ NOW = int(time.time())
 
 
 def _until(delta_s: int = 300) -> str:
-    return (datetime.fromtimestamp(NOW, UTC) + timedelta(seconds=delta_s)).strftime(
-        "%Y-%m-%dT%H:%M:%S.000Z"
-    )
+    """From when it is signed: a slow run reaches some tests long after `NOW`."""
+    return (datetime.now(UTC) + timedelta(seconds=delta_s)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def _cmd(**over) -> dict:

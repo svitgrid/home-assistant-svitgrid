@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 from ..readings_publisher import (
@@ -37,6 +38,8 @@ from ..readings_publisher import (
     gate_payload,
 )
 from .identity import UnknownPlatform
+from .pi30_reader import Pi30StickReader
+from .read_now import StickReadNow
 from .reader import EybondAtReader
 from .session import TransactionFailed
 
@@ -62,19 +65,19 @@ async def poll_once(*, reader, inverter_id: str, store) -> dict | None:
     values at all, and the gate is what stops a half-reading reaching the API.
     """
     reading = await reader.read()
-    if not reading.complete:
-        _LOGGER.debug(
-            "%s: reading incomplete, missing blocks %s", inverter_id, reading.missing_blocks
-        )
+    if reading is None:
+        return None
+    if missing_blocks := getattr(reading, "missing_blocks", ()):
+        _LOGGER.debug("%s: reading incomplete, missing blocks %s", inverter_id, missing_blocks)
     values: dict[str, Any] = dict(reading.values)
     payload = assemble_payload(inverter_id=inverter_id, fields=values)
-    measured_fields = set(payload)
+    measured_fields = set(payload) - getattr(reading, "not_measured", frozenset())
     payload, missing = gate_payload(payload)
     # A map can require more than the add-on's core: the Sumry/GES map also
     # needs grid power and load power before a reading is worth storing.
-    missing = sorted(
-        set(missing) | {f for f in reading.register_map.core_fields if f not in payload}
-    )
+    register_map = getattr(reading, "register_map", None)
+    core_fields = register_map.core_fields if register_map else ()
+    missing = sorted(set(missing) | {f for f in core_fields if f not in payload})
     if missing:
         _LOGGER.debug("%s: gated, missing required fields %s", inverter_id, missing)
         return None
@@ -102,7 +105,8 @@ async def run_eybond_harvest_loop(
     *,
     hass,
     hub,
-    inverter_serial: str | None,
+    inverter_serial: str | None = None,
+    collector_pn: str | None = None,
     store,
     cadence,
     inverter_id: str,
@@ -110,6 +114,7 @@ async def run_eybond_harvest_loop(
     activity=None,
     sleep=asyncio.sleep,
     reader_factory=None,
+    read_now: StickReadNow | None = None,
 ) -> None:
     """Poll the collector on the shared cadence until shutdown.
 
@@ -117,16 +122,23 @@ async def run_eybond_harvest_loop(
     from the shared cadence holder each tick so the sender can adjust it, and
     any exception falls back to the default interval rather than spinning.
 
+    `collector_pn` names the stick of a PI30 inverter, which has no serial.
+
     `sleep` is injectable so tests can drive many ticks quickly. The cadence
     clamp has a 5 s floor, which is right in production and far too slow for a
     test; overriding the WAIT keeps the clamp itself under test.
+
+    A request on `read_now` runs one more poll here, between two regular ones,
+    and leaves their schedule as it was. `sleep` is not used then.
     """
+    route_id = collector_pn or inverter_serial
     _LOGGER.info(
-        "EyBond harvest loop started for inverter %s (serial %s)",
+        "EyBond harvest loop started for inverter %s (%s %s)",
         inverter_id,
-        inverter_serial or "unset",
+        "stick" if collector_pn else "serial",
+        route_id or "unset",
     )
-    make_reader = reader_factory or EybondAtReader
+    make_reader = reader_factory or (Pi30StickReader if collector_pn else EybondAtReader)
     current_session = None
     reader = None
     unknown_platform_logged = False
@@ -134,13 +146,46 @@ async def run_eybond_harvest_loop(
     first_reading_done = False
     failed_first_polls = 0
 
-    while not hass.is_stopping and (lifecycle is None or lifecycle.active):
+    def alive() -> bool:
+        return not hass.is_stopping and (lifecycle is None or lifecycle.active)
+
+    async def read_one() -> dict | None:
+        """One reading, with the request it answers, if there is one."""
+        if read_now is None:
+            return await poll_once(reader=reader, inverter_id=inverter_id, store=store)
+        waiters = read_now.begin_tick()
+        outcome: dict[str, Any] = {
+            "inverterId": inverter_id,
+            "outcome": "failed",
+            "missingFields": [],
+            "detail": "",
+        }
+        try:
+            payload = await poll_once(reader=reader, inverter_id=inverter_id, store=store)
+            outcome["outcome"] = "stored" if payload is not None else "incomplete"
+            return payload
+        except Exception as err:
+            if isinstance(err, TransactionFailed):
+                outcome["outcome"] = "unreachable"
+            outcome["detail"] = str(err)
+            raise
+        finally:
+            read_now.end_tick(waiters, outcome)
+
+    async def tick() -> float:
+        """One poll. Returns the seconds until the next regular one."""
+        nonlocal current_session, reader, unknown_platform_logged
+        nonlocal first_reading_done, failed_first_polls
         next_sleep_s = _clamp_interval(float(cadence.interval_s))
         try:
             # Routed by the serial the COLLECTOR reports at register 186 --
             # never connection order, never IP. Order is whatever the
             # collectors do after a power cut, and a DHCP lease moves.
-            session = hub.session_for(inverter_serial)
+            session = (
+                hub.session_for_pn(collector_pn)
+                if collector_pn
+                else hub.session_for(inverter_serial)
+            )
             if session is not current_session:
                 # A different session is a different connection, and possibly
                 # a different device. A fresh reader re-identifies rather than
@@ -157,16 +202,18 @@ async def run_eybond_harvest_loop(
                 # the first reading lands with onboarding instead of minutes
                 # after it.
                 _LOGGER.debug(
-                    "%s: serial %s not connected, waiting",
+                    "%s: %s not connected, waiting",
                     inverter_id,
-                    inverter_serial or "unset",
+                    route_id or "a collector with no serial",
                 )
+                if read_now is not None:
+                    read_now.refuse_away()
                 if hasattr(hub, "wait_for_change"):
                     await hub.wait_for_change(min(next_sleep_s, _WAITING_FOR_COLLECTOR_S))
-                    continue
+                    return 0.0
                 next_sleep_s = min(next_sleep_s, _WAITING_FOR_COLLECTOR_S)
             else:
-                payload = await poll_once(reader=reader, inverter_id=inverter_id, store=store)
+                payload = await read_one()
                 if payload is not None:
                     _LOGGER.debug("%s: reading appended", inverter_id)
                     first_reading_done = True
@@ -234,4 +281,16 @@ async def run_eybond_harvest_loop(
             _LOGGER.exception("%s: unexpected harvest error", inverter_id)
             next_sleep_s = _DEFAULT_INTERVAL_S
 
-        await sleep(next_sleep_s)
+        return next_sleep_s
+
+    while alive():
+        next_sleep_s = await tick()
+        if next_sleep_s <= 0:
+            continue
+        if read_now is None:
+            await sleep(next_sleep_s)
+            continue
+        deadline = time.monotonic() + next_sleep_s
+        while alive() and (left := deadline - time.monotonic()) > 0:
+            if await read_now.wait(left):
+                await tick()

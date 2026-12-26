@@ -27,6 +27,8 @@ class ReadNowTrigger:
         self._waiters: list[asyncio.Future] = []
         self.in_flight = False
         self.last_outcome: dict[str, Any] | None = None
+        # When a refresh last asked for every inverter, on the monotonic clock.
+        self.round_at = float("-inf")
 
     @property
     def requested(self) -> bool:
@@ -41,10 +43,21 @@ class ReadNowTrigger:
         """
         if self.in_flight:
             return None
+        return self._queue()
+
+    def _queue(self) -> asyncio.Future:
+        """A request that the next poll answers."""
         fut = asyncio.get_running_loop().create_future()
         self._waiters.append(fut)
         self._event.set()
         return fut
+
+    async def started(self, request: asyncio.Future | None) -> str | None:
+        """Why the read of ``request`` did not start, or None when it did.
+
+        This loop takes every request at once, so there is nothing to wait for.
+        """
+        return None
 
     async def wait(self, seconds: float) -> bool:
         """Sleep up to ``seconds``; return True if a read was requested."""
@@ -68,13 +81,15 @@ class ReadNowTrigger:
                 fut.set_result(outcome)
 
 
-def find_triggers(hass, inverter_id: str | None) -> dict[str, ReadNowTrigger]:
-    """Triggers across config entries: the one for ``inverter_id``, or all."""
+def find_triggers(
+    hass, inverter_id: str | None, entry_id: str | None = None
+) -> dict[str, ReadNowTrigger]:
+    """The trigger for ``inverter_id``, or all. Across config entries, or in one."""
     if hass is None:
         return {}
     found: dict[str, ReadNowTrigger] = {}
-    for state in (getattr(hass, "data", {}).get(DOMAIN) or {}).values():
-        if not isinstance(state, dict):
+    for key, state in (getattr(hass, "data", {}).get(DOMAIN) or {}).items():
+        if not isinstance(state, dict) or (entry_id is not None and key != entry_id):
             continue
         for inv_id, trigger in (state.get("read_now") or {}).items():
             if inverter_id is None or inv_id == inverter_id:

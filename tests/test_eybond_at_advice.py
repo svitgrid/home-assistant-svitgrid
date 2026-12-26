@@ -9,72 +9,101 @@ the form said to go and fix container networking that was already correct.
 
 from __future__ import annotations
 
-from custom_components.svitgrid.eybond_at.setup import (
-    localhost_advice,
-    no_collectors_advice,
-)
+import json
+import pathlib
+
+import pytest
+
+from custom_components.svitgrid.eybond_at.setup import network_screen
 
 CONTAINER_IP = "172.17.0.2"
+_BASE = pathlib.Path(__file__).parent.parent / "custom_components/svitgrid"
+
+
+def render(step_id: str, values: dict, path="translations/en.json", section="config") -> str:
+    data = json.loads((_BASE / path).read_text(encoding="utf-8"))
+    return data[section]["step"][step_id]["description"].format(**values)
+
+
+def screen(*args, **kwargs) -> str:
+    return render(*network_screen(*args, **kwargs))
+
+
+@pytest.mark.parametrize("path", ["strings.json", "translations/en.json", "translations/uk.json"])
+@pytest.mark.parametrize("section", ["config", "options"])
+@pytest.mark.parametrize(
+    ("step", "kwargs"),
+    [
+        ("eybond_network", {}),
+        ("eybond_network_unheard", {"failed": True}),
+        ("eybond_network_silent", {"failed": True, "announced_from": "192.168.1.34"}),
+        ("eybond_network_localhost", {"refused_host": "localhost:8123"}),
+        ("eybond_network_container", {"local_ip": CONTAINER_IP}),
+    ],
+)
+def test_every_text_exists_and_has_its_values(path, section, step, kwargs):
+    kwargs = {"local_ip": "192.168.1.34", **kwargs}
+    found, values = network_screen(kwargs.pop("local_ip"), **kwargs)
+    assert found == step
+    assert "{" not in render(found, values, path, section)
 
 
 class TestNothingAnsweredAfterASuccessfulSweep:
-    def advice(self) -> str:
-        return no_collectors_advice(
-            CONTAINER_IP,
-            announced_from="192.168.1.34",
-            swept_subnet="192.168.1.0/24",
-        )
+    TEXT = screen(CONTAINER_IP, failed=True, announced_from="192.168.1.34")
 
     def test_says_what_was_announced_and_where(self):
-        text = self.advice()
-        assert "192.168.1.34" in text
-        assert "192.168.1.0/24" in text
+        assert "192.168.1.34" in self.TEXT
+        assert "192.168.1.0/24" in self.TEXT
 
     def test_points_at_the_inverter_not_the_network(self):
         # The addresses are known and working. The remaining causes are the
         # device: unpowered, off WiFi, or on another subnet.
-        text = self.advice().lower()
-        assert "powered" in text
+        assert "powered" in self.TEXT
 
     def test_does_NOT_repeat_the_docker_advice(self):
-        # The bug. local_ip is still a container address here -- it always is
-        # in a bridge container -- so the old code short-circuited to "publish
-        # a port and fill in the addresses below", advice for a problem that
-        # has already been solved.
-        text = self.advice()
-        assert "--network=host" not in text
-        assert "-p 8899:8899" not in text
-        assert "172.17.0.2" not in text
+        # local_ip is still a container address here -- it always is in a
+        # bridge container -- and that problem has already been solved.
+        assert "--network=host" not in self.TEXT
+        assert "-p 8899:8899" not in self.TEXT
+        assert CONTAINER_IP not in self.TEXT
 
     def test_does_NOT_ask_for_addresses_it_already_has(self):
-        assert "fill in the addresses below" not in self.advice()
-        assert "skip discovery" not in self.advice()
+        assert "fill in the addresses below" not in self.TEXT
+
+
+class TestAContainer:
+    """Addresses alone do not make this work: the port has to be published."""
+
+    @pytest.mark.parametrize("failed", [True, False])
+    def test_gets_the_remedy(self, failed):
+        text = screen(CONTAINER_IP, failed=failed)
+        assert CONTAINER_IP in text
+        assert "--network=host" in text
+        # On Mac and Windows host networking reaches the VM, not the LAN.
+        assert "-p 8899:8899" in text
 
 
 class TestNothingAnsweredWithNoDerivedAddress:
-    def test_is_unchanged_when_we_never_worked_out_an_address(self):
-        # Regression guard: the container path must still give container advice.
-        text = no_collectors_advice(CONTAINER_IP)
-        assert "8899" in text
-        assert "172.17.0.2" in text
+    """Detecting the cause does not generalise; react to the outcome."""
 
-    def test_a_host_networking_install_still_gets_the_outcome_checklist(self):
-        text = no_collectors_advice("192.168.1.34")
-        assert "No collector answered" in text
-        assert "192.168.1.34" in text
+    # 10.0.2.15 is VirtualBox NAT, and nothing detects it.
+    @pytest.mark.parametrize("ip", ["192.168.1.34", "10.0.2.15", "192.168.56.10"])
+    def test_names_the_usual_causes(self, ip):
+        text = screen(ip, failed=True)
+        assert ip in text and "8899" in text
+        for cause in ("powered on", "already using port", "broadcast", "bridged adapter"):
+            assert cause in text
 
 
 class TestBrowsedViaLocalhost:
     def test_names_the_actual_fix(self):
-        # The cause the old text never mentioned: which URL the user typed.
-        text = localhost_advice("localhost:8123")
-        assert "localhost" in text
-        assert "8123" in text
+        text = screen(CONTAINER_IP, refused_host="localhost:8123")
+        assert "localhost:8123" in text and "network address" in text
 
-    def test_is_empty_when_the_host_was_usable(self):
-        # Nothing to say when the header was fine.
-        assert localhost_advice(None) == ""
-        assert localhost_advice("192.168.1.34:8123") == ""
+    def test_is_not_shown_for_a_usable_host(self):
+        for host in (None, "192.168.1.34:8123"):
+            step, _ = network_screen(CONTAINER_IP, refused_host=host)
+            assert step == "eybond_network_container"
 
 
 class TestTheFormShowsTheRightDeadEnd:
@@ -104,8 +133,8 @@ class TestTheFormShowsTheRightDeadEnd:
             ctx.get.return_value = request
             result = await flow.async_step_eybond_collector()
 
-        assert result["step_id"] == "eybond_network"
-        advice = result["description_placeholders"]["advice"]
+        assert result["step_id"] == "eybond_network_silent"
+        advice = render(result["step_id"], result["description_placeholders"])
         # It announced from a real address; say that, and point at the device.
         assert "192.168.1.34" in advice
         assert "powered" in advice.lower()
@@ -132,7 +161,7 @@ class TestTheFormShowsTheRightDeadEnd:
             ctx.get.return_value = request
             result = await flow.async_step_eybond_collector()
 
-        assert result["step_id"] == "eybond_network"
-        advice = result["description_placeholders"]["advice"]
+        assert result["step_id"] == "eybond_network_localhost"
+        advice = render(result["step_id"], result["description_placeholders"])
         assert "localhost" in advice
         assert "network address" in advice

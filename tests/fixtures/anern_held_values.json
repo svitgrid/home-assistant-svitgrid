@@ -1,0 +1,2295 @@
+{
+  "comment": "Settings real and synthetic Anern EVO units hold (design section 9, plan 3 Task 6). For each writable key and unit: the held value, one step up, one step down, the minimum and the maximum, with the result worked out by hand from M (bounds, steps, options), F (CSO through register 0x1399 on slave 5, EVO-6200 on the binary framing only) and the one order rule cut-off < back to grid < back to battery (epsilon 0.001). Back to battery above bulk is never refused (D-4195). No EVO has been read yet: the first real unit joins this file after release.",
+  "units": [
+    {
+      "name": "mock_evo_6200",
+      "modelId": "anern_evo_6200",
+      "framing": "binary",
+      "qpiri": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 46.0 44.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "qflag": "EakuvxyzDbj",
+      "source": "MockAnernEvo6200 state (lib/src/test_support/mock_anern_stick.dart), synthetic, with QPIRI field 13 set to 2 (USE) so programs 26, 27 and 29 are writable"
+    },
+    {
+      "name": "m_defaults_48",
+      "modelId": "anern_evo_6200",
+      "framing": "binary",
+      "qpiri": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 46.0 40.0 56.4 54.0 2 30 060 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "qflag": "EakuvxyzDbj",
+      "source": "M defaults, 48 V class (section 5.4, printed pages 14-21): back to grid 46, back to battery 54, cut-off 40.0, bulk 56.4, float 54.0, 60 A, 30 A, SUb, SNU. Field 13 = 2 (USE). Flags: the mock set, M gives no flag defaults"
+    },
+    {
+      "name": "m_defaults_24",
+      "modelId": "anern_evo_4200",
+      "framing": "binary",
+      "qpiri": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 23.0 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 27.0 0 1 23.0 10 22.0",
+      "qflag": "EakuvxyzDbj",
+      "source": "M defaults, 24 V class: back to grid 23.0, back to battery 27.0, cut-off 20.0, bulk 28.2, float 27.0, 60 A, 30 A, SUb, SNU. Field 13 = 2 (USE). Flags: the mock set"
+    },
+    {
+      "name": "em624a_held",
+      "modelId": "anern_evo_6200",
+      "framing": "binary",
+      "qpiri": "230.0 27.0 230.0 50.0 27.0 6200 6200 48.0 46.0 44.0 53.2 54.0 2 30 060 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "qflag": "EakuvxyzDbj",
+      "source": "The EM-624A pair (D-4195, design 5.5): back to battery 54.0 held over bulk 53.2, on the mock EVO-6200 layout. Other fields are the mock's"
+    }
+  ],
+  "cases": [
+    {
+      "unit": "mock_evo_6200",
+      "key": "outputPriority",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "outputPriority",
+      "case": "stepUp",
+      "value": 2,
+      "wire": "POP02"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "outputPriority",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "POP00"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "outputPriority",
+      "case": "min",
+      "value": 0,
+      "wire": "POP00"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "outputPriority",
+      "case": "max",
+      "value": 2,
+      "wire": "POP02"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "maxChargeCurrent",
+      "case": "held",
+      "value": 60,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "maxChargeCurrent",
+      "case": "stepUp",
+      "value": 70,
+      "wire": "MCHGC070",
+      "fallbackWire": "MNCHGC0070"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "maxChargeCurrent",
+      "case": "stepDown",
+      "value": 50,
+      "wire": "MCHGC050",
+      "fallbackWire": "MNCHGC0050"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "maxChargeCurrent",
+      "case": "min",
+      "value": 10,
+      "wire": "MCHGC010",
+      "fallbackWire": "MNCHGC0010"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "maxChargeCurrent",
+      "case": "max",
+      "value": 120,
+      "wire": "MCHGC120",
+      "fallbackWire": "MNCHGC0120"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "maxAcChargeCurrent",
+      "case": "held",
+      "value": 30,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "maxAcChargeCurrent",
+      "case": "stepUp",
+      "value": 40,
+      "wire": "MUCHGC040"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "maxAcChargeCurrent",
+      "case": "stepDown",
+      "value": 20,
+      "wire": "MUCHGC020"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "maxAcChargeCurrent",
+      "case": "min",
+      "value": 2,
+      "wire": "MUCHGC002"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "maxAcChargeCurrent",
+      "case": "max",
+      "value": 100,
+      "wire": "MUCHGC100"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backToGridVoltage",
+      "case": "held",
+      "value": 46.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backToGridVoltage",
+      "case": "stepUp",
+      "value": 47.0,
+      "wire": "PBCV47.0"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backToGridVoltage",
+      "case": "stepDown",
+      "value": 45.0,
+      "wire": "PBCV45.0"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backToGridVoltage",
+      "case": "min",
+      "value": 42.0,
+      "refused": "pi30_order"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backToGridVoltage",
+      "case": "max",
+      "value": 51.0,
+      "wire": "PBCV51.0"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backToBatteryVoltage",
+      "case": "held",
+      "value": 54.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backToBatteryVoltage",
+      "case": "stepUp",
+      "value": 55.0,
+      "wire": "PBDV55.0"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backToBatteryVoltage",
+      "case": "stepDown",
+      "value": 53.0,
+      "wire": "PBDV53.0"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backToBatteryVoltage",
+      "case": "min",
+      "value": 48.0,
+      "wire": "PBDV48.0"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backToBatteryVoltage",
+      "case": "max",
+      "value": 58.0,
+      "wire": "PBDV58.0"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "chargerPriority",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "chargerPriority",
+      "case": "stepUp",
+      "value": 2,
+      "wire": "PCP02"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "chargerPriority",
+      "case": "stepDown",
+      "value": 0,
+      "modbus": "05 06 13 99 00 00 5c e5"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "chargerPriority",
+      "case": "min",
+      "value": 0,
+      "modbus": "05 06 13 99 00 00 5c e5"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "chargerPriority",
+      "case": "max",
+      "value": 2,
+      "wire": "PCP02"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overloadRestart",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overloadRestart",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overloadRestart",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDu"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overloadRestart",
+      "case": "min",
+      "value": 0,
+      "wire": "PDu"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overloadRestart",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overTemperatureRestart",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overTemperatureRestart",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overTemperatureRestart",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDv"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overTemperatureRestart",
+      "case": "min",
+      "value": 0,
+      "wire": "PDv"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overTemperatureRestart",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "buzzer",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "buzzer",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "buzzer",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDa"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "buzzer",
+      "case": "min",
+      "value": 0,
+      "wire": "PDa"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "buzzer",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "returnToDefaultScreen",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "returnToDefaultScreen",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "returnToDefaultScreen",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDk"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "returnToDefaultScreen",
+      "case": "min",
+      "value": 0,
+      "wire": "PDk"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "returnToDefaultScreen",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backlight",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backlight",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backlight",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDx"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backlight",
+      "case": "min",
+      "value": 0,
+      "wire": "PDx"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "backlight",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "sourceInterruptAlarm",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "sourceInterruptAlarm",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "sourceInterruptAlarm",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDy"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "sourceInterruptAlarm",
+      "case": "min",
+      "value": 0,
+      "wire": "PDy"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "sourceInterruptAlarm",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overloadBypass",
+      "case": "held",
+      "value": 0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overloadBypass",
+      "case": "stepUp",
+      "value": 1,
+      "wire": "PEb"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overloadBypass",
+      "case": "stepDown",
+      "value": -1,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overloadBypass",
+      "case": "min",
+      "value": 0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "overloadBypass",
+      "case": "max",
+      "value": 1,
+      "wire": "PEb"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "bulkVoltage",
+      "case": "held",
+      "value": 56.4,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "bulkVoltage",
+      "case": "stepUp",
+      "value": 56.5,
+      "wire": "PCVV56.5"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "bulkVoltage",
+      "case": "stepDown",
+      "value": 56.3,
+      "wire": "PCVV56.3"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "bulkVoltage",
+      "case": "min",
+      "value": 48.0,
+      "wire": "PCVV48.0"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "bulkVoltage",
+      "case": "max",
+      "value": 58.0,
+      "wire": "PCVV58.0"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "floatVoltage",
+      "case": "held",
+      "value": 54.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "floatVoltage",
+      "case": "stepUp",
+      "value": 54.1,
+      "wire": "PBFT54.1"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "floatVoltage",
+      "case": "stepDown",
+      "value": 53.9,
+      "wire": "PBFT53.9"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "floatVoltage",
+      "case": "min",
+      "value": 48.0,
+      "wire": "PBFT48.0"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "floatVoltage",
+      "case": "max",
+      "value": 58.0,
+      "wire": "PBFT58.0"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "cutoffVoltage",
+      "case": "held",
+      "value": 44.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "cutoffVoltage",
+      "case": "stepUp",
+      "value": 44.1,
+      "wire": "PSDV44.1"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "cutoffVoltage",
+      "case": "stepDown",
+      "value": 43.9,
+      "wire": "PSDV43.9"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "cutoffVoltage",
+      "case": "min",
+      "value": 40.0,
+      "wire": "PSDV40.0"
+    },
+    {
+      "unit": "mock_evo_6200",
+      "key": "cutoffVoltage",
+      "case": "max",
+      "value": 48.0,
+      "refused": "pi30_order"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "outputPriority",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "outputPriority",
+      "case": "stepUp",
+      "value": 2,
+      "wire": "POP02"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "outputPriority",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "POP00"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "outputPriority",
+      "case": "min",
+      "value": 0,
+      "wire": "POP00"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "outputPriority",
+      "case": "max",
+      "value": 2,
+      "wire": "POP02"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "maxChargeCurrent",
+      "case": "held",
+      "value": 60,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "maxChargeCurrent",
+      "case": "stepUp",
+      "value": 70,
+      "wire": "MCHGC070",
+      "fallbackWire": "MNCHGC0070"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "maxChargeCurrent",
+      "case": "stepDown",
+      "value": 50,
+      "wire": "MCHGC050",
+      "fallbackWire": "MNCHGC0050"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "maxChargeCurrent",
+      "case": "min",
+      "value": 10,
+      "wire": "MCHGC010",
+      "fallbackWire": "MNCHGC0010"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "maxChargeCurrent",
+      "case": "max",
+      "value": 120,
+      "wire": "MCHGC120",
+      "fallbackWire": "MNCHGC0120"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "maxAcChargeCurrent",
+      "case": "held",
+      "value": 30,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "maxAcChargeCurrent",
+      "case": "stepUp",
+      "value": 40,
+      "wire": "MUCHGC040"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "maxAcChargeCurrent",
+      "case": "stepDown",
+      "value": 20,
+      "wire": "MUCHGC020"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "maxAcChargeCurrent",
+      "case": "min",
+      "value": 2,
+      "wire": "MUCHGC002"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "maxAcChargeCurrent",
+      "case": "max",
+      "value": 100,
+      "wire": "MUCHGC100"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backToGridVoltage",
+      "case": "held",
+      "value": 46.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backToGridVoltage",
+      "case": "stepUp",
+      "value": 47.0,
+      "wire": "PBCV47.0"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backToGridVoltage",
+      "case": "stepDown",
+      "value": 45.0,
+      "wire": "PBCV45.0"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backToGridVoltage",
+      "case": "min",
+      "value": 42.0,
+      "wire": "PBCV42.0"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backToGridVoltage",
+      "case": "max",
+      "value": 51.0,
+      "wire": "PBCV51.0"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backToBatteryVoltage",
+      "case": "held",
+      "value": 54.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backToBatteryVoltage",
+      "case": "stepUp",
+      "value": 55.0,
+      "wire": "PBDV55.0"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backToBatteryVoltage",
+      "case": "stepDown",
+      "value": 53.0,
+      "wire": "PBDV53.0"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backToBatteryVoltage",
+      "case": "min",
+      "value": 48.0,
+      "wire": "PBDV48.0"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backToBatteryVoltage",
+      "case": "max",
+      "value": 58.0,
+      "wire": "PBDV58.0"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "chargerPriority",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "chargerPriority",
+      "case": "stepUp",
+      "value": 2,
+      "wire": "PCP02"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "chargerPriority",
+      "case": "stepDown",
+      "value": 0,
+      "modbus": "05 06 13 99 00 00 5c e5"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "chargerPriority",
+      "case": "min",
+      "value": 0,
+      "modbus": "05 06 13 99 00 00 5c e5"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "chargerPriority",
+      "case": "max",
+      "value": 2,
+      "wire": "PCP02"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overloadRestart",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overloadRestart",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overloadRestart",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDu"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overloadRestart",
+      "case": "min",
+      "value": 0,
+      "wire": "PDu"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overloadRestart",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overTemperatureRestart",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overTemperatureRestart",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overTemperatureRestart",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDv"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overTemperatureRestart",
+      "case": "min",
+      "value": 0,
+      "wire": "PDv"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overTemperatureRestart",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "buzzer",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "buzzer",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "buzzer",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDa"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "buzzer",
+      "case": "min",
+      "value": 0,
+      "wire": "PDa"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "buzzer",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "returnToDefaultScreen",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "returnToDefaultScreen",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "returnToDefaultScreen",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDk"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "returnToDefaultScreen",
+      "case": "min",
+      "value": 0,
+      "wire": "PDk"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "returnToDefaultScreen",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backlight",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backlight",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backlight",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDx"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backlight",
+      "case": "min",
+      "value": 0,
+      "wire": "PDx"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "backlight",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "sourceInterruptAlarm",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "sourceInterruptAlarm",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "sourceInterruptAlarm",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDy"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "sourceInterruptAlarm",
+      "case": "min",
+      "value": 0,
+      "wire": "PDy"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "sourceInterruptAlarm",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overloadBypass",
+      "case": "held",
+      "value": 0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overloadBypass",
+      "case": "stepUp",
+      "value": 1,
+      "wire": "PEb"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overloadBypass",
+      "case": "stepDown",
+      "value": -1,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overloadBypass",
+      "case": "min",
+      "value": 0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "overloadBypass",
+      "case": "max",
+      "value": 1,
+      "wire": "PEb"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "bulkVoltage",
+      "case": "held",
+      "value": 56.4,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "bulkVoltage",
+      "case": "stepUp",
+      "value": 56.5,
+      "wire": "PCVV56.5"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "bulkVoltage",
+      "case": "stepDown",
+      "value": 56.3,
+      "wire": "PCVV56.3"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "bulkVoltage",
+      "case": "min",
+      "value": 48.0,
+      "wire": "PCVV48.0"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "bulkVoltage",
+      "case": "max",
+      "value": 58.0,
+      "wire": "PCVV58.0"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "floatVoltage",
+      "case": "held",
+      "value": 54.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "floatVoltage",
+      "case": "stepUp",
+      "value": 54.1,
+      "wire": "PBFT54.1"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "floatVoltage",
+      "case": "stepDown",
+      "value": 53.9,
+      "wire": "PBFT53.9"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "floatVoltage",
+      "case": "min",
+      "value": 48.0,
+      "wire": "PBFT48.0"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "floatVoltage",
+      "case": "max",
+      "value": 58.0,
+      "wire": "PBFT58.0"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "cutoffVoltage",
+      "case": "held",
+      "value": 40.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "cutoffVoltage",
+      "case": "stepUp",
+      "value": 40.1,
+      "wire": "PSDV40.1"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "cutoffVoltage",
+      "case": "stepDown",
+      "value": 39.9,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "cutoffVoltage",
+      "case": "min",
+      "value": 40.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_48",
+      "key": "cutoffVoltage",
+      "case": "max",
+      "value": 48.0,
+      "refused": "pi30_order"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "outputPriority",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "outputPriority",
+      "case": "stepUp",
+      "value": 2,
+      "wire": "POP02"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "outputPriority",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "POP00"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "outputPriority",
+      "case": "min",
+      "value": 0,
+      "wire": "POP00"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "outputPriority",
+      "case": "max",
+      "value": 2,
+      "wire": "POP02"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "maxChargeCurrent",
+      "case": "held",
+      "value": 60,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "maxChargeCurrent",
+      "case": "stepUp",
+      "value": 70,
+      "wire": "MCHGC070",
+      "fallbackWire": "MNCHGC0070"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "maxChargeCurrent",
+      "case": "stepDown",
+      "value": 50,
+      "wire": "MCHGC050",
+      "fallbackWire": "MNCHGC0050"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "maxChargeCurrent",
+      "case": "min",
+      "value": 10,
+      "wire": "MCHGC010",
+      "fallbackWire": "MNCHGC0010"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "maxChargeCurrent",
+      "case": "max",
+      "value": 120,
+      "wire": "MCHGC120",
+      "fallbackWire": "MNCHGC0120"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "maxAcChargeCurrent",
+      "case": "held",
+      "value": 30,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "maxAcChargeCurrent",
+      "case": "stepUp",
+      "value": 40,
+      "wire": "MUCHGC040"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "maxAcChargeCurrent",
+      "case": "stepDown",
+      "value": 20,
+      "wire": "MUCHGC020"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "maxAcChargeCurrent",
+      "case": "min",
+      "value": 2,
+      "wire": "MUCHGC002"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "maxAcChargeCurrent",
+      "case": "max",
+      "value": 100,
+      "wire": "MUCHGC100"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backToGridVoltage",
+      "case": "held",
+      "value": 23.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backToGridVoltage",
+      "case": "stepUp",
+      "value": 23.5,
+      "wire": "PBCV23.5"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backToGridVoltage",
+      "case": "stepDown",
+      "value": 22.5,
+      "wire": "PBCV22.5"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backToGridVoltage",
+      "case": "min",
+      "value": 21.0,
+      "wire": "PBCV21.0"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backToGridVoltage",
+      "case": "max",
+      "value": 25.5,
+      "wire": "PBCV25.5"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backToBatteryVoltage",
+      "case": "held",
+      "value": 27.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backToBatteryVoltage",
+      "case": "stepUp",
+      "value": 27.5,
+      "wire": "PBDV27.5"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backToBatteryVoltage",
+      "case": "stepDown",
+      "value": 26.5,
+      "wire": "PBDV26.5"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backToBatteryVoltage",
+      "case": "min",
+      "value": 24.0,
+      "wire": "PBDV24.0"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backToBatteryVoltage",
+      "case": "max",
+      "value": 29.0,
+      "wire": "PBDV29.0"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "chargerPriority",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "chargerPriority",
+      "case": "stepUp",
+      "value": 2,
+      "wire": "PCP02"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "chargerPriority",
+      "case": "stepDown",
+      "value": 0,
+      "refused": "pi30_cso_unavailable"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "chargerPriority",
+      "case": "min",
+      "value": 0,
+      "refused": "pi30_cso_unavailable"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "chargerPriority",
+      "case": "max",
+      "value": 2,
+      "wire": "PCP02"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overloadRestart",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overloadRestart",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overloadRestart",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDu"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overloadRestart",
+      "case": "min",
+      "value": 0,
+      "wire": "PDu"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overloadRestart",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overTemperatureRestart",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overTemperatureRestart",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overTemperatureRestart",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDv"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overTemperatureRestart",
+      "case": "min",
+      "value": 0,
+      "wire": "PDv"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overTemperatureRestart",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "buzzer",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "buzzer",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "buzzer",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDa"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "buzzer",
+      "case": "min",
+      "value": 0,
+      "wire": "PDa"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "buzzer",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "returnToDefaultScreen",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "returnToDefaultScreen",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "returnToDefaultScreen",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDk"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "returnToDefaultScreen",
+      "case": "min",
+      "value": 0,
+      "wire": "PDk"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "returnToDefaultScreen",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backlight",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backlight",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backlight",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDx"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backlight",
+      "case": "min",
+      "value": 0,
+      "wire": "PDx"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "backlight",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "sourceInterruptAlarm",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "sourceInterruptAlarm",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "sourceInterruptAlarm",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDy"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "sourceInterruptAlarm",
+      "case": "min",
+      "value": 0,
+      "wire": "PDy"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "sourceInterruptAlarm",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overloadBypass",
+      "case": "held",
+      "value": 0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overloadBypass",
+      "case": "stepUp",
+      "value": 1,
+      "wire": "PEb"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overloadBypass",
+      "case": "stepDown",
+      "value": -1,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overloadBypass",
+      "case": "min",
+      "value": 0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "overloadBypass",
+      "case": "max",
+      "value": 1,
+      "wire": "PEb"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "bulkVoltage",
+      "case": "held",
+      "value": 28.2,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "bulkVoltage",
+      "case": "stepUp",
+      "value": 28.3,
+      "wire": "PCVV28.3"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "bulkVoltage",
+      "case": "stepDown",
+      "value": 28.1,
+      "wire": "PCVV28.1"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "bulkVoltage",
+      "case": "min",
+      "value": 25.0,
+      "wire": "PCVV25.0"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "bulkVoltage",
+      "case": "max",
+      "value": 29.0,
+      "wire": "PCVV29.0"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "floatVoltage",
+      "case": "held",
+      "value": 27.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "floatVoltage",
+      "case": "stepUp",
+      "value": 27.1,
+      "wire": "PBFT27.1"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "floatVoltage",
+      "case": "stepDown",
+      "value": 26.9,
+      "wire": "PBFT26.9"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "floatVoltage",
+      "case": "min",
+      "value": 25.0,
+      "wire": "PBFT25.0"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "floatVoltage",
+      "case": "max",
+      "value": 29.0,
+      "wire": "PBFT29.0"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "cutoffVoltage",
+      "case": "held",
+      "value": 20.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "cutoffVoltage",
+      "case": "stepUp",
+      "value": 20.1,
+      "wire": "PSDV20.1"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "cutoffVoltage",
+      "case": "stepDown",
+      "value": 19.9,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "cutoffVoltage",
+      "case": "min",
+      "value": 20.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "m_defaults_24",
+      "key": "cutoffVoltage",
+      "case": "max",
+      "value": 24.0,
+      "refused": "pi30_order"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "outputPriority",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "outputPriority",
+      "case": "stepUp",
+      "value": 2,
+      "wire": "POP02"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "outputPriority",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "POP00"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "outputPriority",
+      "case": "min",
+      "value": 0,
+      "wire": "POP00"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "outputPriority",
+      "case": "max",
+      "value": 2,
+      "wire": "POP02"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "maxChargeCurrent",
+      "case": "held",
+      "value": 60,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "maxChargeCurrent",
+      "case": "stepUp",
+      "value": 70,
+      "wire": "MCHGC070",
+      "fallbackWire": "MNCHGC0070"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "maxChargeCurrent",
+      "case": "stepDown",
+      "value": 50,
+      "wire": "MCHGC050",
+      "fallbackWire": "MNCHGC0050"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "maxChargeCurrent",
+      "case": "min",
+      "value": 10,
+      "wire": "MCHGC010",
+      "fallbackWire": "MNCHGC0010"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "maxChargeCurrent",
+      "case": "max",
+      "value": 120,
+      "wire": "MCHGC120",
+      "fallbackWire": "MNCHGC0120"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "maxAcChargeCurrent",
+      "case": "held",
+      "value": 30,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "maxAcChargeCurrent",
+      "case": "stepUp",
+      "value": 40,
+      "wire": "MUCHGC040"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "maxAcChargeCurrent",
+      "case": "stepDown",
+      "value": 20,
+      "wire": "MUCHGC020"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "maxAcChargeCurrent",
+      "case": "min",
+      "value": 2,
+      "wire": "MUCHGC002"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "maxAcChargeCurrent",
+      "case": "max",
+      "value": 100,
+      "wire": "MUCHGC100"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backToGridVoltage",
+      "case": "held",
+      "value": 46.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backToGridVoltage",
+      "case": "stepUp",
+      "value": 47.0,
+      "wire": "PBCV47.0"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backToGridVoltage",
+      "case": "stepDown",
+      "value": 45.0,
+      "wire": "PBCV45.0"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backToGridVoltage",
+      "case": "min",
+      "value": 42.0,
+      "refused": "pi30_order"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backToGridVoltage",
+      "case": "max",
+      "value": 51.0,
+      "wire": "PBCV51.0"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backToBatteryVoltage",
+      "case": "held",
+      "value": 54.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backToBatteryVoltage",
+      "case": "stepUp",
+      "value": 55.0,
+      "wire": "PBDV55.0"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backToBatteryVoltage",
+      "case": "stepDown",
+      "value": 53.0,
+      "wire": "PBDV53.0"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backToBatteryVoltage",
+      "case": "min",
+      "value": 48.0,
+      "wire": "PBDV48.0"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backToBatteryVoltage",
+      "case": "max",
+      "value": 58.0,
+      "wire": "PBDV58.0"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "chargerPriority",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "chargerPriority",
+      "case": "stepUp",
+      "value": 2,
+      "wire": "PCP02"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "chargerPriority",
+      "case": "stepDown",
+      "value": 0,
+      "modbus": "05 06 13 99 00 00 5c e5"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "chargerPriority",
+      "case": "min",
+      "value": 0,
+      "modbus": "05 06 13 99 00 00 5c e5"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "chargerPriority",
+      "case": "max",
+      "value": 2,
+      "wire": "PCP02"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overloadRestart",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overloadRestart",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overloadRestart",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDu"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overloadRestart",
+      "case": "min",
+      "value": 0,
+      "wire": "PDu"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overloadRestart",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overTemperatureRestart",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overTemperatureRestart",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overTemperatureRestart",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDv"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overTemperatureRestart",
+      "case": "min",
+      "value": 0,
+      "wire": "PDv"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overTemperatureRestart",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "buzzer",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "buzzer",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "buzzer",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDa"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "buzzer",
+      "case": "min",
+      "value": 0,
+      "wire": "PDa"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "buzzer",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "returnToDefaultScreen",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "returnToDefaultScreen",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "returnToDefaultScreen",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDk"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "returnToDefaultScreen",
+      "case": "min",
+      "value": 0,
+      "wire": "PDk"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "returnToDefaultScreen",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backlight",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backlight",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backlight",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDx"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backlight",
+      "case": "min",
+      "value": 0,
+      "wire": "PDx"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "backlight",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "sourceInterruptAlarm",
+      "case": "held",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "sourceInterruptAlarm",
+      "case": "stepUp",
+      "value": 2,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "sourceInterruptAlarm",
+      "case": "stepDown",
+      "value": 0,
+      "wire": "PDy"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "sourceInterruptAlarm",
+      "case": "min",
+      "value": 0,
+      "wire": "PDy"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "sourceInterruptAlarm",
+      "case": "max",
+      "value": 1,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overloadBypass",
+      "case": "held",
+      "value": 0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overloadBypass",
+      "case": "stepUp",
+      "value": 1,
+      "wire": "PEb"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overloadBypass",
+      "case": "stepDown",
+      "value": -1,
+      "refused": "pi30_out_of_range"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overloadBypass",
+      "case": "min",
+      "value": 0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "overloadBypass",
+      "case": "max",
+      "value": 1,
+      "wire": "PEb"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "bulkVoltage",
+      "case": "held",
+      "value": 53.2,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "bulkVoltage",
+      "case": "stepUp",
+      "value": 53.3,
+      "wire": "PCVV53.3"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "bulkVoltage",
+      "case": "stepDown",
+      "value": 53.1,
+      "wire": "PCVV53.1"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "bulkVoltage",
+      "case": "min",
+      "value": 48.0,
+      "wire": "PCVV48.0"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "bulkVoltage",
+      "case": "max",
+      "value": 58.0,
+      "wire": "PCVV58.0"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "floatVoltage",
+      "case": "held",
+      "value": 54.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "floatVoltage",
+      "case": "stepUp",
+      "value": 54.1,
+      "wire": "PBFT54.1"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "floatVoltage",
+      "case": "stepDown",
+      "value": 53.9,
+      "wire": "PBFT53.9"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "floatVoltage",
+      "case": "min",
+      "value": 48.0,
+      "wire": "PBFT48.0"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "floatVoltage",
+      "case": "max",
+      "value": 58.0,
+      "wire": "PBFT58.0"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "cutoffVoltage",
+      "case": "held",
+      "value": 44.0,
+      "skipped": "already_held"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "cutoffVoltage",
+      "case": "stepUp",
+      "value": 44.1,
+      "wire": "PSDV44.1"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "cutoffVoltage",
+      "case": "stepDown",
+      "value": 43.9,
+      "wire": "PSDV43.9"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "cutoffVoltage",
+      "case": "min",
+      "value": 40.0,
+      "wire": "PSDV40.0"
+    },
+    {
+      "unit": "em624a_held",
+      "key": "cutoffVoltage",
+      "case": "max",
+      "value": 48.0,
+      "refused": "pi30_order"
+    }
+  ]
+}

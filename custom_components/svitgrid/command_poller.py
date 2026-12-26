@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable, Coroutine
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -36,6 +38,7 @@ from .const import (
     MAX_INVERTERS,
     POLL_NOW_COMMAND,
     READINGS_DB_SUBDIR,
+    REMOVE_INVERTER_COMMAND,
     REVOKE_TRUSTED_KEY_COMMAND,
     SET_CLOUD_ENDPOINT_COMMAND,
     SET_CLOUD_INGEST_COMMAND,
@@ -57,15 +60,19 @@ from .envelope_check import (
     value_bounds_refusal,
     value_bounds_target_id,
 )
+from .executors.pi30_rule_executor import Pi30RuleExecutor
 from .eybond_at.ges_settings import is_manual_ges_write
+from .eybond_at.pi30_rules import RULE_COMMANDS
+from .eybond_at.setup import is_eybond_harvest
 from .eybond_at.smg_settings import is_manual_smg_write
 from .file_log import LOG_SUBDIR
-from .harvest.read_now import find_triggers
+from .harvest.read_now import ReadNowTrigger, find_triggers
 from .harvest.srne_settings import schedule_binding_failure as srne_schedule_binding_failure
 from .harvest_config_apply import (
     apply_add_inverter,
     apply_harvest_config_change,
     apply_read_source_change,
+    apply_remove_inverter,
     probe_modbus_reachable,
 )
 from .inverter_entry import harvest_config_from_api, inverter_entry_from_api
@@ -676,6 +683,32 @@ async def process_command(
         await apply_add_inverter(hass, entry, inverter_entry_from_api(payload))
         return
 
+    # The owner deleted one of several inverters in the app: its Wi-Fi stick must
+    # not be called any more. Another kind of inverter keeps the old behavior.
+    if cmd_type == REMOVE_INVERTER_COMMAND and entry is not None:
+        inverter_id = (command.get("payload") or {}).get("inverterId")
+        existing = {i.get("inverter_id"): i for i in entry.data.get("inverters") or []}
+        inverter = existing.get(inverter_id)
+        if inverter_id and (inverter is None or is_eybond_harvest(inverter.get("harvest_config"))):
+            # An entry without inverters has no poller that could hear of a new one.
+            last = inverter is not None and len(existing) == 1
+            # ACK before the reload, for the same race as above.
+            await _send_signed_ack(
+                api_client=api_client,
+                api_key=api_key,
+                command_id=cmd_id,
+                success=not last,
+                rejected=True if last else None,
+                reason="last_inverter" if last else None,
+                our_private_key=our_private_key,
+                our_signing_key_id=our_signing_key_id,
+                executor_version=executor_version,
+            )
+            if inverter is not None and not last:
+                _LOGGER.info("%s was deleted in the app. Its stick is let go", inverter_id)
+                await apply_remove_inverter(hass, entry, inverter_id)
+            return
+
     # === Arm 1c-ter: set_read_source (relay <-> native harvest) ===
     # Internal (RBAC-gated at the API). Payload:
     #   { inverterId, mode: 'native'|'relay', harvestConfig?: {...camelCase...} }
@@ -1071,7 +1104,19 @@ async def process_command(
     # A direct-harvest inverter reads the logger itself on a cadence that
     # defaults to 300 s, so the refresh wakes its loop for ONE immediate poll
     # (refused while a poll is already in flight: the logger takes one
-    # connection). No inverterId targets every direct-harvest inverter.
+    # connection).
+    #
+    # Every inverter that is read here is read, whichever one the command names,
+    # when that was not asked for lately: an older cloud sends one refresh per
+    # add-on in 30 s. Now it sends one per inverter, so the commands that follow
+    # wake only their own. Those on one logger or stick take turns there. The
+    # named one goes first and decides the ACK; the log has the results of the
+    # others, which come later. Without an inverterId all are read, and one read
+    # that started is a success.
+    #
+    # An inverter behind a SmartESS Wi-Fi stick answers once its read starts.
+    # When none can start (the stick is away, or a write holds it), the ACK is
+    # a failure with the reason, and the app stops waiting (svitgrid D-3743).
     #
     # An entity-relay inverter has no trigger: it republishes HA sensor states
     # on its own cadence, and reading those states sooner would not make the
@@ -1082,30 +1127,40 @@ async def process_command(
     # pendingCommandCount stuck > 0 and the poller re-skipping it every cycle.
     if cmd_type == POLL_NOW_COMMAND:
         target = (command.get("payload") or {}).get("inverterId")
-        triggers = find_triggers(hass, target if isinstance(target, str) else None)
-        if triggers:
-            refused = [inv_id for inv_id, t in triggers.items() if t.request() is None]
-            _LOGGER.info(
-                "poll_now: immediate read requested for %s (already reading: %s). cmd_id=%s",
-                sorted(triggers),
-                refused or "none",
-                cmd_id,
-            )
-        else:
+        triggers = find_triggers(hass, None, getattr(entry, "entry_id", None))
+        answer = partial(
+            _send_signed_ack,
+            api_client=api_client,
+            api_key=api_key,
+            command_id=cmd_id,
+            our_private_key=our_private_key,
+            our_signing_key_id=our_signing_key_id,
+            executor_version=executor_version,
+        )
+        if not triggers:
+            if _is_loading(hass, entry, target):
+                # The command loop starts before the triggers are stored.
+                await answer(success=False, rejected=False, reason="starting")
+                return
             _LOGGER.debug(
                 "poll_now acknowledged (no direct-harvest inverter — HA republishes on "
                 "cadence). cmd_id=%s",
                 cmd_id,
             )
-        await _send_signed_ack(
-            api_client=api_client,
-            api_key=api_key,
-            command_id=cmd_id,
-            success=True,
-            our_private_key=our_private_key,
-            our_signing_key_id=our_signing_key_id,
-            executor_version=executor_version,
+        if isinstance(target, str) and target not in triggers:
+            _LOGGER.info("poll_now: %s is not read here. cmd_id=%s", target, cmd_id)
+        requests = _request_reads(triggers, target)
+        asked = [target] if isinstance(target, str) else list(requests)
+        waited_for = {inv_id: requests[inv_id] for inv_id in asked if inv_id in requests}
+        if not waited_for:
+            await answer(success=True)
+            return
+        # On a free stick the read starts at once, before a write that comes
+        # next. On a busy one the wait must not hold up the next command.
+        refresh = _beside_the_loop(
+            _answer_refresh(triggers, waited_for, answer, cmd_id), entry, cmd_id
         )
+        await asyncio.wait({refresh}, timeout=_REFRESH_HOLDS_S)
         return
 
     # === Arm 1f: upload_logs ===
@@ -1154,16 +1209,22 @@ async def process_command(
     # on an EyBond collector, at most 12 an hour per inverter. A signed
     # command goes on to Arm 2 as before.
     if cmd_type in UNSIGNED_PROBE_COMMANDS and not command.get("signature"):
-        await _run_unsigned_probe(
-            command=command,
-            executors_by_inverter=executors_by_inverter,
-            hass=hass,
-            api_client=api_client,
-            api_key=api_key,
-            our_private_key=our_private_key,
-            our_signing_key_id=our_signing_key_id,
-            executor_version=executor_version,
+        probe = _beside_the_loop(
+            _run_unsigned_probe(
+                command=command,
+                executors_by_inverter=executors_by_inverter,
+                hass=hass,
+                api_client=api_client,
+                api_key=api_key,
+                our_private_key=our_private_key,
+                our_signing_key_id=our_signing_key_id,
+                executor_version=executor_version,
+            ),
+            entry,
+            cmd_id,
         )
+        # A long scan does not hold up the commands of other inverters.
+        await asyncio.wait({probe}, timeout=_PROBE_HOLDS_S)
         return
 
     # === Arms 2 and 3 require a verified admin signature ===
@@ -1195,7 +1256,10 @@ async def process_command(
     tuya_set_state = (
         cmd_type == "set_state" and tuya_host is not None and bool(command.get("tuyaDeviceId"))
     )
-    if cmd_type in DISPATCHABLE_COMMANDS or tuya_set_state:
+    # A rule or an event of an Anern on its Wi-Fi stick (svitgrid D-3743). Two
+    # of its commands are for no other inverter of this add-on.
+    rule_executor = _anern_rule_executor(cmd_type, command, executors_by_inverter)
+    if cmd_type in DISPATCHABLE_COMMANDS or tuya_set_state or rule_executor is not None:
         payload = command.get("payload") or {}
         inverter_id = payload.get("inverterId")
         # svitgrid D-1939: the signature covers `signedEventData` only, and
@@ -1260,6 +1324,12 @@ async def process_command(
             is_manual_smg_write(cmd_type, payload) or is_manual_ges_write(cmd_type, payload)
         ):
             action, refusal = ACTION_REFUSE, "unsupported"
+        # A rule of an Anern runs only when the signature names the command and
+        # the inverter, at every level: `command` and `payload` are unsigned.
+        if action != ACTION_REFUSE and rule_executor is not None:
+            unnamed = next((f for f in failed if f in _NAMED_BY_THE_SIGNATURE), None)
+            if unnamed is not None:
+                action, refusal = ACTION_REFUSE, f"envelope_{unnamed}"
         # An SRNE schedule command (svitgrid D-4094) runs only the identity,
         # values and expected values its signature carries, at every level.
         if action != ACTION_REFUSE:
@@ -1319,61 +1389,24 @@ async def process_command(
             )
             return
 
-        try:
-            # P2A A5: generic dispatch instead of hardcoded
-            # set_battery_charge. BaseExecutor.dispatch routes unknown
-            # command names to NotImplementedError so SmgIiExecutor (which
-            # only knows set_battery_charge) keeps working unchanged;
-            # YamlDispatcher overrides dispatch to handle all 4 commands.
-            result = await executor.dispatch(cmd_type, payload)
-        except NotImplementedError as err:
-            _LOGGER.info(
-                "Executor doesn't support %s — ACKing as unsupported",
-                cmd_type,
-            )
-            await _send_signed_ack(
-                api_client=api_client,
-                api_key=api_key,
-                command_id=cmd_id,
-                success=False,
-                rejected=True,
-                reason=f"unsupported: {err}",
-                our_private_key=our_private_key,
-                our_signing_key_id=our_signing_key_id,
-                executor_version=executor_version,
-                envelope_check=envelope_report,
-            )
-            return
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.exception("Executor failed on command %s", cmd_id)
-            # A battery charge current failure carries the board's failed-ACK
-            # result: a bare `error` code and the prev/target/verify it knew.
-            ack_result = getattr(err, "ack", None)
-            await _send_signed_ack(
-                api_client=api_client,
-                api_key=api_key,
-                command_id=cmd_id,
-                success=False,
-                rejected=False,
-                result=ack_result if isinstance(ack_result, dict) else None,
-                reason=f"executor_error: {err}",
-                our_private_key=our_private_key,
-                our_signing_key_id=our_signing_key_id,
-                executor_version=executor_version,
-                envelope_check=envelope_report,
-            )
-            return
-        await _send_signed_ack(
+        run = _run_on_executor(
+            command=command,
+            executor=executor,
+            rule_executor=rule_executor,
             api_client=api_client,
             api_key=api_key,
-            command_id=cmd_id,
-            success=True,
-            result=result,
             our_private_key=our_private_key,
             our_signing_key_id=our_signing_key_id,
             executor_version=executor_version,
-            envelope_check=envelope_report,
+            envelope_report=envelope_report,
         )
+        if rule_executor is not None and rule_executor.waits_for_stick:
+            # The commands of other inverters go on meanwhile. Those of this one
+            # keep their order: the first step takes the place in its queue.
+            _beside_the_loop(run, entry, cmd_id)
+            await asyncio.sleep(0)
+        else:
+            await run
         return
 
     # === Arm 3: Unrecognized command — reject as unsupported ===
@@ -1388,6 +1421,109 @@ async def process_command(
         our_signing_key_id=our_signing_key_id,
         executor_version=executor_version,
     )
+
+
+async def _run_on_executor(
+    *,
+    command: dict[str, Any],
+    executor: BaseExecutor,
+    rule_executor: Pi30RuleExecutor | None,
+    api_client: SvitgridApiClient,
+    api_key: str,
+    our_private_key: ec.EllipticCurvePrivateKey,
+    our_signing_key_id: str,
+    executor_version: str,
+    envelope_report: dict | None,
+) -> None:
+    """Runs a command that passed every check, and ACKs what it did."""
+    cmd_id, cmd_type = command["commandId"], command.get("command")
+    payload = command.get("payload") or {}
+    success = True
+    try:
+        if rule_executor is not None:
+            success, result = await rule_executor.dispatch_rule(cmd_id, cmd_type, payload)
+        elif getattr(executor, "manual_only", None) is True:
+            raise NotImplementedError("written only from the home network")
+        # P2A A5: generic dispatch instead of hardcoded
+        # set_battery_charge. BaseExecutor.dispatch routes unknown
+        # command names to NotImplementedError so SmgIiExecutor (which
+        # only knows set_battery_charge) keeps working unchanged;
+        # YamlDispatcher overrides dispatch to handle all 4 commands.
+        else:
+            result = await executor.dispatch(cmd_type, payload)
+    except NotImplementedError as err:
+        _LOGGER.info(
+            "Executor doesn't support %s — ACKing as unsupported",
+            cmd_type,
+        )
+        await _send_signed_ack(
+            api_client=api_client,
+            api_key=api_key,
+            command_id=cmd_id,
+            success=False,
+            rejected=True,
+            reason=f"unsupported: {err}",
+            our_private_key=our_private_key,
+            our_signing_key_id=our_signing_key_id,
+            executor_version=executor_version,
+            envelope_check=envelope_report,
+        )
+        return
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.exception("Executor failed on command %s", cmd_id)
+        # A battery charge current failure carries the board's failed-ACK
+        # result: a bare `error` code and the prev/target/verify it knew.
+        ack_result = getattr(err, "ack", None)
+        await _send_signed_ack(
+            api_client=api_client,
+            api_key=api_key,
+            command_id=cmd_id,
+            success=False,
+            rejected=False,
+            result=ack_result if isinstance(ack_result, dict) else None,
+            reason=f"executor_error: {err}",
+            our_private_key=our_private_key,
+            our_signing_key_id=our_signing_key_id,
+            executor_version=executor_version,
+            envelope_check=envelope_report,
+        )
+        return
+    await _send_signed_ack(
+        api_client=api_client,
+        api_key=api_key,
+        command_id=cmd_id,
+        success=success,
+        result=result,
+        our_private_key=our_private_key,
+        our_signing_key_id=our_signing_key_id,
+        executor_version=executor_version,
+        envelope_check=envelope_report,
+    )
+
+
+def _anern_rule_executor(
+    cmd_type: Any, command: dict[str, Any], executors_by_inverter: dict | None
+) -> Pi30RuleExecutor | None:
+    """The executor of an Anern on its Wi-Fi stick, for one of the signed rule
+    commands. An Anern on an ED board has another executor, and takes none."""
+    if cmd_type not in RULE_COMMANDS:
+        return None
+    inverter_id = (command.get("payload") or {}).get("inverterId")
+    if not isinstance(inverter_id, str):
+        return None
+    executor = (executors_by_inverter or {}).get(inverter_id)
+    return executor if isinstance(executor, Pi30RuleExecutor) else None
+
+
+# The envelope checks that say what a signature was given for.
+_NAMED_BY_THE_SIGNATURE = frozenset(
+    {
+        "authorized_commands_missing",
+        "command_not_authorized",
+        "inverter_id_missing",
+        "inverter_mismatch",
+    }
+)
 
 
 async def _run_unsigned_probe(
@@ -1546,6 +1682,110 @@ async def _process_charger_command(
     await ocpp_host.handle_command(command, report)
 
 
+# Commands that wait for a stick, or read long, while the command loop goes on, and their
+# config entries.
+_BESIDE_THE_LOOP: dict[asyncio.Task, str | None] = {}
+_ANSWER_LIMIT_S = 30.0
+
+# How long a refresh holds up the next command. One poll brings five at most.
+_REFRESH_HOLDS_S = 1.0
+
+# The same for a read of the operator probe.
+_PROBE_HOLDS_S = 1.0
+
+# An older cloud sends one refresh per add-on in 30 s. The first of two may take
+# some seconds longer to arrive than the second.
+_FULL_ROUND_S = 25.0
+
+
+def _beside_the_loop(
+    work: Coroutine[Any, Any, None], entry: ConfigEntry | None, cmd_id: str
+) -> asyncio.Task:
+    async def safely() -> None:
+        try:
+            await work
+        except Exception:  # noqa: BLE001 - a key that was revoked stops the next poll
+            _LOGGER.exception("Command %s could not be answered", cmd_id)
+
+    task = asyncio.create_task(safely())
+    _BESIDE_THE_LOOP[task] = getattr(entry, "entry_id", None)
+    task.add_done_callback(_BESIDE_THE_LOOP.pop)
+    return task
+
+
+def _request_reads(
+    triggers: dict[str, ReadNowTrigger], named: Any
+) -> dict[str, asyncio.Future | None]:
+    """Wake the read loops that a refresh is for, the named one first."""
+    now = time.monotonic()
+    if not isinstance(named, str) or any(
+        now - trigger.round_at >= _FULL_ROUND_S for trigger in triggers.values()
+    ):
+        ordered = sorted(triggers, key=lambda inv_id: inv_id != named)
+        for trigger in triggers.values():
+            trigger.round_at = now
+    else:
+        ordered = [named] if named in triggers else []
+    requests = {inv_id: triggers[inv_id].request() for inv_id in ordered}
+    for inv_id, request in requests.items():
+        if isinstance(named, str) and inv_id != named and request is not None:
+            request.add_done_callback(partial(_log_read_with, inv_id, named))
+    return requests
+
+
+async def _answer_refresh(
+    triggers: dict[str, ReadNowTrigger],
+    requests: dict[str, asyncio.Future | None],
+    answer: Callable[..., Awaitable[None]],
+    cmd_id: str,
+) -> None:
+    """ACK a refresh once one of its reads starts, or none can."""
+    reasons = await asyncio.gather(
+        *(triggers[inv_id].started(request) for inv_id, request in requests.items())
+    )
+    not_started = {
+        inv_id: reason
+        for inv_id, reason in zip(requests, reasons, strict=True)
+        if reason is not None
+    }
+    _LOGGER.info(
+        "poll_now: immediate read requested for %s (already reading: %s, "
+        "not started: %s). cmd_id=%s",
+        list(requests),
+        [inv_id for inv_id, request in requests.items() if request is None] or "none",
+        not_started or "none",
+        cmd_id,
+    )
+    ack: dict[str, Any] = {"success": True}
+    if len(not_started) == len(requests):
+        ack = {"success": False, "rejected": False, "reason": next(iter(not_started.values()))}
+    await asyncio.wait_for(answer(**ack), _ANSWER_LIMIT_S)
+
+
+def _is_loading(hass, entry, target: Any) -> bool:
+    """Whether the setup of ``entry`` still runs, and ``target`` will be read here."""
+    if hass is None or entry is None or entry.entry_id in (hass.data.get(DOMAIN) or {}):
+        return False
+    return any(
+        inv.get("harvest_config") and (inv["inverter_id"] == target or not isinstance(target, str))
+        for inv in entry.data.get("inverters") or []
+    )
+
+
+def _log_read_with(inverter_id: str, named: str, request: asyncio.Future) -> None:
+    """The result of an inverter that a refresh of another one read too."""
+    if request.cancelled():
+        return
+    outcome = request.result()
+    _LOGGER.info(
+        "poll_now: %s, read with %s: %s %s",
+        inverter_id,
+        named,
+        outcome.get("outcome"),
+        outcome.get("detail") or "",
+    )
+
+
 async def _send_signed_ack(
     *,
     api_client: SvitgridApiClient,
@@ -1696,6 +1936,10 @@ async def run_loop(
     finally:
         if _unsubscribe_trust is not None:
             _unsubscribe_trust()
+        # The station may be home-only from now on: nothing more goes to the cloud.
+        for task, entry_id in list(_BESIDE_THE_LOOP.items()):
+            if entry_id == getattr(entry, "entry_id", None):
+                task.cancel()
 
 
 async def _run_loop_body(

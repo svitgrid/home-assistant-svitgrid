@@ -104,5 +104,7 @@
   "must_pv18_6048": "must",
   "must_ph18_5248": "must",
   "must_pv19_4024": "must",
-  "must_pv19_6048": "must"
+  "must_pv19_6048": "must",
+  "anern_evo_4200": "pi30",
+  "anern_evo_6200": "pi30"
 }

@@ -37,7 +37,29 @@ export interface ReadingLike {
   generatorVoltage?: number;
   generatorFrequency?: number;
   genPortMode?: number;
+  inverterTemperature?: number;
+  batteryTemperature?: number;
 }
+
+/**
+ * Plausible temperature windows, in °C, inclusive (#1325). A value outside is
+ * a decode fault, not weather, and is stripped with a warning: a rule that
+ * reads `current/latest` must see "absent", never a wrong number.
+ *
+ * - The floor keeps real sub-zero units (an unheated garage in a Ukrainian
+ *   winter) and still removes Deye's biased sentinel: raw 0 decodes through
+ *   `×0.1 − 100` to exactly -100 °C.
+ * - The inverter ceiling matches the firmware's Deye window (120 °C,
+ *   `register_apply.c`), so a unit at 90 °C reports on every path.
+ * - Battery packs cut out well below 100 °C, so 100 is already generous.
+ *
+ * The phone's port (`apps/mobile/lib/core/island/reading_validator.dart`)
+ * holds the same numbers.
+ */
+export const TEMPERATURE_BOUNDS_C = {
+  inverterTemperature: { min: -40, max: 120 },
+  batteryTemperature: { min: -40, max: 100 },
+} as const;
 
 /**
  * Structural per-field power-scale calibration factors used by
@@ -100,7 +122,66 @@ function limitsFromRated(ratedPowerW: number): ModelLimits {
   };
 }
 
+/**
+ * Three-phase models whose grid and load totals are registers of their own
+ * (Deye 625 and 653), beside the per-phase ones. Only there can the phases
+ * vouch for the total (D-1839): other maps sum the total from the phases
+ * (`derive_totals_from_phases` in register_maps.c), and `p17-grid-sign` may
+ * recompute it from them, so a corrupt leg would vouch for itself.
+ */
+const MODELS_WITH_OWN_TOTAL_REGISTERS = new Set([
+  'deye_sg04lp3',
+  'deye_sg05lp3',
+  'deye_sg01hp3',
+  'deye_sg01hp3_30k',
+  'deye_sg01hp3_50k',
+  'deye_sg02hp3_80k',
+  'deye_gb_s20k',
+  'sunsynk_3phase',
+  'sunsynk_3phase_15k',
+]);
+
+/** How far the phases may sit from the total, as a share of the total. */
+const PHASE_PROOF_TOLERANCE = 0.5;
+
+/**
+ * Whether the per-phase powers support a total that is over the model's limit
+ * (D-1839). The two are not one read: the board and the phone send the window's
+ * mean as the total and its newest sample as the phases, so a cycling heater
+ * puts them far apart. On «Deye12» (five days, buckets of 9-15 kW) the phases
+ * summed to 0.71-1.57 of the grid total and 0.74-1.46 of the load total, 5th to
+ * 95th percentile. The proof is that the phases show a draw of that order; past
+ * twice the limit nothing is proof. Mirrored by `_phasesProvePower` in
+ * apps/mobile/lib/core/island/reading_validator.dart and in
+ * packages/inverter_protocol/lib/src/inverter_service.dart.
+ */
+function phasesProvePower(modelId: string, totalW: number, phases: unknown, limitW: number): boolean {
+  if (!MODELS_WITH_OWN_TOTAL_REGISTERS.has(modelId)) return false;
+  if (!Array.isArray(phases) || phases.length < 2) return false;
+  let sum = 0;
+  for (const v of phases as unknown[]) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return false;
+    sum += v;
+  }
+  return totalW <= limitW * 2 && Math.abs(totalW - sum) <= PHASE_PROOF_TOLERANCE * totalW;
+}
+
 const MODEL_LIMITS: Record<string, ModelLimits> = {
+  // Axioma ISGRID 15000: three-phase 48 V off-grid hybrid, Voltronic P17 over
+  // RS-232 (docs/superpowers/specs/2026-11-03-axioma-isgrid-15000-design.md
+  // §5.4). Nameplate figures, nothing measured. Mirrored by
+  // `maxGridPowerWOverride` in models_catalog.dart, `_modelLimits` in
+  // apps/mobile/lib/core/island/reading_validator.dart.
+  //   - maxPvPowerW 22 500: the nameplate's PV input, not rated x 2;
+  //   - maxGridPowerW 27 600: 3 x 40 A x 230 V, import while charging and
+  //     carrying load (derived 1.5 x would clip it at 22 500);
+  //   - maxBatteryPowerW 24 000: about 400 A at 60 V on the label.
+  axioma_isgrid_15000: {
+    ...limitsFromRated(15000),
+    maxPvPowerW: 22500,
+    maxGridPowerW: 27600,
+    maxBatteryPowerW: 24000,
+  },
   // Deye 3-Phase
   deye_sg04lp3: limitsFromRated(12000),
   deye_sg03lp1: limitsFromRated(8000),
@@ -150,6 +231,8 @@ const MODEL_LIMITS: Record<string, ModelLimits> = {
   deye_micro: limitsFromRated(2000),
   // Grid-tie string inverters (no battery)
   deye_sun_60k_g03: limitsFromRated(60000),
+  // SUN-40/45/50K-G04: one id for the band, rated at its top (50 kW).
+  deye_sun_50k_g04: limitsFromRated(50000),
   solplanet_asw100k_lt: limitsFromRated(100000),
   solplanet_asw110k_lt: limitsFromRated(110000),
   // Solis (Ginlong) 5G 3-phase string, no battery (issue #118). Catalogue
@@ -165,6 +248,13 @@ const MODEL_LIMITS: Record<string, ModelLimits> = {
   solis_rhi_48es_5g: limitsFromRated(6000),
   solis_s6_eh3p_nv_yd_l: limitsFromRated(15000),
   solis_s6_eh3p_h: limitsFromRated(20000),
+  // GoodWe ES G2 (GW3000-6000-ES-20), 48 V. The EMEA datasheet gives the
+  // GW6000-ES-20 10000 VA maximum from the grid (load and AC charger at once),
+  // above 1.5 x rated = 9000 W (docs/inverter-research/2026-11-23-goodwe-es-g2.md).
+  goodwe_es_g2: {
+    ...limitsFromRated(6000),
+    maxGridPowerW: 10000,
+  },
   // Sunsynk
   sunsynk_1phase: limitsFromRated(8000),
   sunsynk_3phase: limitsFromRated(12000),
@@ -367,6 +457,86 @@ const MODEL_LIMITS: Record<string, ModelLimits> = {
     ...limitsFromRated(6200),
     maxGridPowerW: 11500,
   },
+  // Edecoa EM-302A: the 24 V sibling of the EM-624A, a stock-variant PI30
+  // hybrid read over the ED-1.1 board's RS-232 port (added 2026-11-17).
+  // 3 kW, 24 V pack, single phase. LV, so NOT in HV_BATTERY_MODELS; it IS in
+  // LV_PACK_NOMINAL_V below, because a 24 V pack under the 48 V floor would
+  // read as a corrupt frame on every reading.
+  //
+  // ⚠️ FROM THE MANUAL AND THE LISTING. NOTHING IS MEASURED ON A UNIT YET,
+  // and the nameplate is owed. Re-check every figure on first contact
+  // (docs/inverter-research/2026-11-17-edecoa-em-302a.md, section 3).
+  //
+  // maxGridPowerW is overridden for the Anenji reason: in line mode the AC
+  // charger runs beside the load. 3000 W load + 60 A (the manual's AC charge
+  // maximum) x 29.2 V bulk = 4752 W before losses, and the MUST formula
+  // (rated + AC charge A x bulk V x 1.1) gives 4928 W, over the derived
+  // 1.5 x 3000 = 4500 W. It is the same figure as must_pv18_3024, the same
+  // 3 kW / 60 A / 24 V class. PI30 carries no grid power, so this ceiling
+  // guards only a value some later path derives.
+  //
+  // maxPvPowerW stays derived (6000 W), not the manual's 3000 W "max PV array
+  // power". That figure is an MPPT rating, and a real reading can sit a few
+  // percent over it. Over the ceiling the validator zeroes pvPower, so a
+  // ceiling at the rating would silently show 0 W of solar on the sunniest
+  // minutes. The battery ceiling stays derived too: 1.2 x 3000 = 3600 W
+  // covers 80 A x 29.2 V (2336 W), the manual's total charge maximum.
+  edecoa_em_302a: {
+    ...limitsFromRated(3000),
+    maxGridPowerW: 4928,
+  },
+  // Edecoa EM-402A: the 4 kW, 24 V sibling of the EM-302A, stock PI30 (added
+  // 2026-11-20, D-2298). LV, so NOT in HV_BATTERY_MODELS; IN LV_PACK_NOMINAL_V
+  // below, for the EM-302A's reason.
+  //
+  // From the customer's nameplate photo: 4200 VA / 4000 W, 24 VDC, AC charger
+  // 80 A max (60 A default), AC input 26.2 A. QPIRI on the unit reports
+  // 3500 W output active power; the rating is the nameplate's 4000 W.
+  //
+  // maxGridPowerW: the MUST formula, as the EM-302A: 4000 W load + 80 A x
+  // 29.2 V bulk x 1.1 = 6570 W, over the derived 1.5 x 4000 = 6000 W. The
+  // nameplate's AC input, 26.2 A x 230 V = 6026 W, sits under it.
+  // PV and battery ceilings stay derived (8000 W, 4800 W): 110 A x 29.2 V of
+  // solar charging is 3212 W.
+  edecoa_em_402a: {
+    ...limitsFromRated(4000),
+    maxGridPowerW: 6570,
+  },
+  // Daxtromn AGH-6.2KW-PRO: a Voltronic VM II class PI30 unit on the edge
+  // board's serial port (added 2026-11-04). 6.2 kW, 48 V pack, single phase.
+  // LV, so NOT in HV_BATTERY_MODELS, and absent from LV_PACK_NOMINAL_V because
+  // it is 48 V.
+  //
+  // ⚠️ FROM THE MODEL NAME AND THE VENDOR LISTING, NOT A UNIT ON THE BENCH.
+  // Re-check each figure on first contact.
+  //   - maxPvPowerW 6500: the listing's PV input, not rated x 2;
+  //   - maxGridPowerW 9200: 40 A x 230 V of AC input, the unit's pass-through
+  //     limit (derived 1.5 x would be 9300, so this is the tighter figure);
+  //   - the battery ceiling stays derived: 1.2 x 6200 = 7440 W covers
+  //     125 A x 58.4 V (7300 W), the listing's charge maximum at bulk voltage.
+  // Mirrored by `maxGridPowerWOverride` in models_catalog.dart and
+  // `_modelLimits` in apps/mobile/lib/core/island/reading_validator.dart.
+  daxtromn_agh_6_2kw_pro: {
+    ...limitsFromRated(6200),
+    maxPvPowerW: 6500,
+    maxGridPowerW: 9200,
+  },
+  // Anern EVO-4200 and EVO-6200 (D-3743): Voltronic VM II class off-grid
+  // hybrids, PI30 through their Wi-Fi stick, single phase. The 4200 is LV
+  // 24 V (in LV_PACK_NOMINAL_V); the 6200 is 48 V. Neither is HV.
+  //
+  // ⚠️ FROM THE AN-SCI-EVO-4200/6200 DATASHEET, NOT A UNIT. maxPvPowerW is the
+  // datasheet's maximum PV input, not rated x 2. Everything else is derived.
+  // PI30 reports no grid power, so maxGridPowerW bounds only a derived figure.
+  // Mirrored by `_modelLimits` in apps/mobile/lib/core/island/reading_validator.dart.
+  anern_evo_4200: {
+    ...limitsFromRated(4200),
+    maxPvPowerW: 6200,
+  },
+  anern_evo_6200: {
+    ...limitsFromRated(6200),
+    maxPvPowerW: 6500,
+  },
   // LuxPower SNA5000 WPV: single-phase off-grid hybrid on the edge board's
   // RS-485 port at 19200 baud (added 2026-09-24). 5 kW, 48 V pack. LV, so NOT
   // in HV_BATTERY_MODELS, and absent from LV_PACK_NOMINAL_V because it is 48 V.
@@ -517,6 +687,14 @@ const LV_PACK_NOMINAL_V: Record<string, number> = {
   must_pv18_3624: 24,
   must_pv18_4024: 24,
   must_pv19_4024: 24,
+  // Edecoa EM-302A: 24 V from the manual (M1 p. 30) and the product listing.
+  // The nameplate is owed; re-check it when the photo arrives.
+  edecoa_em_302a: 24,
+  // Edecoa EM-402A: 24 VDC on the nameplate, and QPIRI field 8 reads 24.0.
+  edecoa_em_402a: 24,
+  // Anern EVO-4200, a 24 V battery on the AN-SCI-EVO datasheet
+  // (D-3743). No nameplate yet.
+  anern_evo_4200: 24,
 };
 
 const HV_BATTERY_MODELS = new Set([
@@ -618,6 +796,9 @@ export function isKnownInverterModel(modelId: string | undefined): boolean {
   return !!modelId && Object.prototype.hasOwnProperty.call(MODEL_LIMITS, modelId);
 }
 
+/** Every model id in the catalogue, for a check that must cover each one. */
+export const KNOWN_INVERTER_MODEL_IDS: readonly string[] = Object.freeze(Object.keys(MODEL_LIMITS));
+
 /**
  * Resolve the nameplate AC power used as the bonus-energy baseline for one
  * inverter: `max(0, pvPower - nominalAcPowerW)` integrated over the hour.
@@ -672,6 +853,16 @@ export interface ValidationResult {
 }
 
 /**
+ * The watts that flow in the positive (`inW`) or the negative (`outW`)
+ * direction of a signed power. NaN for a power that the reading doesn't carry,
+ * such as the grid power of a PI30 inverter: 0 would mean a measured zero.
+ * Every comparison with NaN is false, so a balance with an unknown side gives
+ * no verdict and the reading is kept. The Dart and Python ports do the same.
+ */
+const inW = (w: number | undefined): number => (w === undefined ? NaN : Math.max(0, w));
+const outW = (w: number | undefined): number => (w === undefined ? NaN : Math.max(0, -w));
+
+/**
  * Power the frame's sinks demand that its declared sources cannot supply, in
  * watts. Positive means "this much arrived from somewhere not in this reading".
  *
@@ -681,10 +872,10 @@ export interface ValidationResult {
  * the unknown being solved for.
  */
 function sinkDeficitW(r: ReadingLike): number {
-  const batteryCharge = Math.max(0, r.batteryPower);
-  const batteryDischarge = Math.max(0, -r.batteryPower);
-  const gridImport = Math.max(0, r.gridPower);
-  const gridExport = Math.max(0, -r.gridPower);
+  const batteryCharge = inW(r.batteryPower);
+  const batteryDischarge = outW(r.batteryPower);
+  const gridImport = inW(r.gridPower);
+  const gridExport = outW(r.gridPower);
   const sinks = (r.loadPower ?? 0) + batteryCharge + gridExport;
   const sources = r.pvPower + batteryDischarge + gridImport;
   return sinks - sources;
@@ -746,6 +937,13 @@ export function validateReading<T extends ReadingLike>(
     /** Configured number of physical PV strings (MPPT inputs). Any per-string
      *  power beyond this count is a phantom read and is clamped to zero. */
     pvStrings?: number;
+    /** The MPPT inputs the owner's strings are wired to, read from
+     *  `solarConfig.strings[].mpptChannel` (D-2535). When non-empty, the
+     *  phantom clamp trusts exactly this list and `pvStrings` stays a count
+     *  only: one string on PV3 is `pvStrings: 1, pvMpptChannels: [3]`. The list
+     *  holds the named inputs; for a partial config on three or more strings it
+     *  also holds inputs 1 to `pvStrings` (D-4057, `readPvMpptChannels`). */
+    pvMpptChannels?: number[];
     /** Last stored battery SOC/voltage (from current/latest) — used to detect a
      *  corrupt frame where SOC and voltage collapse by the same proportion. */
     prevBatterySoc?: number;
@@ -946,8 +1144,28 @@ export function validateReading<T extends ReadingLike>(
   // BEFORE the pvPower≈Σstrings cross-check below so a phantom string can't
   // inflate the total. Only applied when pvStrings is known (>0); the noise
   // floor above still covers inverters without a configured count.
-  if (typeof inverterData.pvStrings === 'number' && inverterData.pvStrings > 0) {
-    const phantomStrings: Array<['pvPower3' | 'pvPower4' | 'pvPower5' | 'pvPower6', number]> = [
+  //
+  // Which inputs are trusted (D-2535, owner decision 2026-11-22): when any
+  // `solarConfig` string names its MPPT input, exactly the inputs in
+  // `pvMpptChannels` — PV1 and PV2 included, since a single string may sit on
+  // PV3 alone. That list is the named inputs when every string names one; for a
+  // partial config on three or more strings it also holds inputs 1..pvStrings
+  // (D-4057). With no list, inputs 1..pvStrings, and PV1/PV2 are never clamped.
+  const mpptChannels = (inverterData.pvMpptChannels ?? []).filter(
+    (c) => Number.isInteger(c) && c >= 1 && c <= 6,
+  );
+  const byChannel = mpptChannels.length > 0;
+  if (byChannel || (typeof inverterData.pvStrings === 'number' && inverterData.pvStrings > 0)) {
+    const pvStrings = inverterData.pvStrings ?? 0;
+    const trusted = (stringIndex: number): boolean =>
+      byChannel ? mpptChannels.includes(stringIndex) : stringIndex <= pvStrings;
+    const describeConfig = byChannel
+      ? `an inverter whose strings use input${mpptChannels.length > 1 ? 's' : ''} ` +
+        mpptChannels.map((c) => `PV${c}`).join('/')
+      : `a ${pvStrings}-string inverter`;
+    type StringField = 'pvPower1' | 'pvPower2' | 'pvPower3' | 'pvPower4' | 'pvPower5' | 'pvPower6';
+    const phantomStrings: Array<[StringField, number]> = [
+      ...(byChannel ? ([['pvPower1', 1], ['pvPower2', 2]] as Array<[StringField, number]>) : []),
       ['pvPower3', 3],
       ['pvPower4', 4],
       ['pvPower5', 5],
@@ -963,9 +1181,9 @@ export function validateReading<T extends ReadingLike>(
     ].reduce<number>((a, b) => a + (typeof b === 'number' && b > 0 ? b : 0), 0);
     let phantomWatts = 0;
     for (const [field, stringIndex] of phantomStrings) {
-      if (stringIndex > inverterData.pvStrings && sanitized[field] !== undefined && sanitized[field]! > 0) {
+      if (!trusted(stringIndex) && sanitized[field] !== undefined && sanitized[field]! > 0) {
         warnings.push(
-          `${field} ${sanitized[field]}W on a ${inverterData.pvStrings}-string inverter — phantom MPPT read, clamped to 0`,
+          `${field} ${sanitized[field]}W on ${describeConfig} — phantom MPPT read, clamped to 0`,
         );
         phantomWatts += sanitized[field]!;
         sanitized[field] = 0;
@@ -1005,6 +1223,12 @@ export function validateReading<T extends ReadingLike>(
         );
         sanitized.pvPower = withoutPhantom;
         corrected.push('pvPower');
+        // The clamp is a judgement about wiring, not a measurement: when the
+        // config is wrong (SG-238V4N's one string on PV3 of a "2-string"
+        // inverter, 2026-11-15) the watts taken out were real, and the energy
+        // balance would refuse the whole reading for a load with no source.
+        // A hole in the source total is not impossible physics (#477).
+        sourcesIncomplete = true;
       }
     }
   }
@@ -1048,8 +1272,13 @@ export function validateReading<T extends ReadingLike>(
     }
   }
 
-  // Grid power (signed)
-  if (Math.abs(data.gridPower) > limits.maxGridPowerW) {
+  // Grid power (signed). An import over the limit is kept when its phases
+  // prove it (D-1839): the CT can sit upstream of loads that never pass through
+  // the inverter, so the rating does not bound what it measures.
+  const gridImportProven =
+    data.gridPower > limits.maxGridPowerW &&
+    phasesProvePower(modelId, data.gridPower, data.phaseGridPowers, limits.maxGridPowerW);
+  if (Math.abs(data.gridPower) > limits.maxGridPowerW && !gridImportProven) {
     warnings.push(`gridPower ${data.gridPower}W exceeds max ±${limits.maxGridPowerW}W`);
     sanitized.gridPower = 0;
     corrected.push('gridPower');
@@ -1069,7 +1298,20 @@ export function validateReading<T extends ReadingLike>(
   // that inherits two other fields' errors. A wrong grid sign does not merely
   // make grid wrong, it doubles into load and can cross this cap, and a zero
   // there is indistinguishable from a quiet house.
-  if (data.loadPower !== undefined && data.loadPower > limits.maxLoadPowerW) {
+  //
+  // The load behind such an import is over the limit too, and is kept under the
+  // same proof (D-1839). It must also be supplied: a load no source covers
+  // would fail the energy balance below and cost the whole reading, where a
+  // stripped one costs only the field.
+  const loadSupplied = data.loadPower !== undefined && data.loadPower <= 1.2 * (
+    inW(sanitized.pvPower) + inW(sanitized.gridPower) +
+    (Math.abs(data.batteryPower) > limits.maxBatteryPowerW ? 0 : outW(data.batteryPower)) +
+    Math.max(0, data.generatorPower ?? 0)
+  );
+  const loadProven =
+    data.loadPower !== undefined && loadSupplied &&
+    phasesProvePower(modelId, data.loadPower, (data as { phaseLoads?: unknown }).phaseLoads, limits.maxLoadPowerW);
+  if (data.loadPower !== undefined && data.loadPower > limits.maxLoadPowerW && !loadProven) {
     warnings.push(`loadPower ${data.loadPower}W exceeds max ${limits.maxLoadPowerW}W — field stripped`);
     delete sanitized.loadPower;
     corrected.push('loadPower');
@@ -1204,6 +1446,19 @@ export function validateReading<T extends ReadingLike>(
     corrected.push('gridVoltage');
   }
 
+  // Temperatures (#1325): strip, never zero. 0 °C is a real reading, so a
+  // zeroed fault would look like a cold unit to a temperature rule.
+  for (const field of ['inverterTemperature', 'batteryTemperature'] as const) {
+    const value = data[field];
+    if (value === undefined || value === null) continue;
+    const { min, max } = TEMPERATURE_BOUNDS_C[field];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+      warnings.push(`${field} ${value}°C outside ${min}..${max}°C — decode fault, field stripped`);
+      delete sanitized[field];
+      corrected.push(field);
+    }
+  }
+
   // Phase voltage validation: individual phases below 50V while grid has power = garbage
   if (sanitized.phaseVoltages && Array.isArray(sanitized.phaseVoltages) && sanitized.gridPower !== 0) {
     const hasGarbage = sanitized.phaseVoltages.some((v: number) => v > 0 && v < 50);
@@ -1256,6 +1511,43 @@ export function validateReading<T extends ReadingLike>(
       warnings.push(`phaseGridCurrents [${sanitized.phaseGridCurrents.join(',')}] present without grid voltage — dropped`);
       sanitized.phaseGridCurrents = [];
       corrected.push('phaseGridCurrents');
+    }
+  }
+
+  // Total gridPower int16 wrap, recovered from the phases (D-2348).
+  //
+  // Deye's total grid register (625) is a signed 16-bit word, so a total above
+  // 32,767 W of import decodes as `raw - 65536` and reads as export (and a big
+  // export the other way round). The per-phase registers (622-624) each stay
+  // inside the word and read correctly. On 2026-11-19 an 80 kW plant importing
+  // 38,779 W reported a total of -26,757 W against phases summing to 38,778 W;
+  // Guard A then dropped the phases and the energy balance rejected every
+  // reading, so the plant went dark in the app for as long as it imported.
+  //
+  // Recover only when the phases prove it: the phase sum itself lies outside
+  // the int16 range (so the total could not have fitted), the total shifted by
+  // one word matches that sum, and the result is inside the model's grid
+  // limit. Runs before Guard A so the phases survive.
+  if (typeof sanitized.gridPower === 'number' && Number.isInteger(sanitized.gridPower) &&
+      sanitized.gridPower >= -32768 && sanitized.gridPower <= 32767 &&
+      Array.isArray(sanitized.phaseGridPowers) && sanitized.phaseGridPowers.length >= 2 &&
+      (sanitized.phaseGridPowers as unknown[]).every((v) => typeof v === 'number')) {
+    const phaseSum = (sanitized.phaseGridPowers as number[]).reduce((a, b) => a + b, 0);
+    const raw = sanitized.gridPower;
+    const unwrapped = phaseSum > 32767 && raw < 0
+      ? raw + UINT16_SPAN
+      : phaseSum < -32768 && raw > 0
+        ? raw - UINT16_SPAN
+        : undefined;
+    if (unwrapped !== undefined &&
+        Math.abs(unwrapped - phaseSum) <= Math.max(300, 0.05 * Math.abs(unwrapped)) &&
+        Math.abs(unwrapped) <= limits.maxGridPowerW) {
+      warnings.push(
+        `gridPower ${raw}W is a signed-decode wrap of ${unwrapped}W — recovered; ` +
+        `phaseGridPowers sum ${phaseSum}W corroborates it`,
+      );
+      sanitized.gridPower = unwrapped;
+      corrected.push('gridPower');
     }
   }
 
@@ -1448,9 +1740,10 @@ export function validateReading<T extends ReadingLike>(
   // - Exporting power without any generation source
   // - Load power without any source to provide it
   // - We do NOT reject readings just because they don't balance perfectly
-  const batteryDischarge = Math.max(0, -sanitized.batteryPower);
-  const gridExport = Math.max(0, -sanitized.gridPower);
-  const gridImport = Math.max(0, sanitized.gridPower);
+  // - We do NOT judge a balance with a power that the reading doesn't carry (`inW`)
+  const batteryDischarge = outW(sanitized.batteryPower);
+  const gridExport = outW(sanitized.gridPower);
+  const gridImport = inW(sanitized.gridPower);
   const generatorPower = sanitized.generatorPower || 0;
 
   // Total sources that can provide power
@@ -1475,7 +1768,7 @@ export function validateReading<T extends ReadingLike>(
     (loadForBalance - totalSources) > loadDeficitThreshold;
 
   if ((impossibleExport || impossibleLoad) && !sourcesIncomplete) {
-    const batteryCharge = Math.max(0, sanitized.batteryPower);
+    const batteryCharge = inW(sanitized.batteryPower);
 
     if (impossibleExport) {
       const inferredPv = gridExport + loadForBalance + batteryCharge - batteryDischarge - gridImport - generatorPower;
@@ -1515,7 +1808,7 @@ export function validateReading<T extends ReadingLike>(
   }
   // Check 3: Battery charging without adequate sources
   // Battery cannot charge with more power than available from PV + grid + generator
-  const batteryCharge = Math.max(0, sanitized.batteryPower);
+  const batteryCharge = inW(sanitized.batteryPower);
   const totalSourcesForCharging = sanitized.pvPower + gridImport + generatorPower;
 
   // Threshold scales with charge magnitude: a 600W charge with only 115W

@@ -241,6 +241,9 @@ SET_HARVEST_CONFIG_COMMAND = "set_harvest_config"
 # re-reads it from the cloud — so without this command a second inverter exists
 # in Firestore, renders on the dashboard, and is polled by nothing at all.
 ADD_INVERTER_COMMAND = "add_inverter"
+# The owner deleted one of several inverters in the app. Acted on for an inverter
+# on a Wi-Fi stick only: the phone can have the stick once it is not called here.
+REMOVE_INVERTER_COMMAND = "remove_inverter"
 # Switch an inverter between relay (edge-forwarded) and native (direct
 # Modbus harvest) read sources. Internal (no admin signature required) —
 # RBAC-gated at the API level (household owner/admin), same trust posture
@@ -272,6 +275,7 @@ INTERNAL_COMMANDS = frozenset(
         SET_CLOUD_INGEST_COMMAND,
         SET_HARVEST_CONFIG_COMMAND,
         ADD_INVERTER_COMMAND,
+        REMOVE_INVERTER_COMMAND,
         SET_READ_SOURCE_COMMAND,
         POLL_NOW_COMMAND,
         UPLOAD_LOGS_COMMAND,

@@ -25,8 +25,6 @@ from custom_components.svitgrid.eybond_at.setup import (
     is_eybond_harvest,
     link_config_from,
     looks_like_container_address,
-    network_advice,
-    no_collectors_advice,
     snapshot_collectors,
     start_eybond_hub,
 )
@@ -162,6 +160,7 @@ class TestDiscoverUpstream:
 class FakeHass:
     is_stopping: bool = False
     tasks: list = field(default_factory=list)
+    data: dict = field(default_factory=dict)
 
     def async_create_background_task(self, coro, name=None):
         task = asyncio.create_task(coro, name=name)
@@ -347,6 +346,22 @@ class StubSession:
 @dataclass
 class StubHub:
     sessions: list
+    identifying: bool = False
+    now: float = 0.0
+    pi30_sessions: tuple = ()
+    advertised_ip: str | None = None
+
+    def search(self, **_):
+        return contextlib.nullcontext()
+
+    def open_for_pairing(self):
+        pass
+
+    async def listen_also(self, _address):
+        pass
+
+    def refused_since(self, _at):
+        return []
 
 
 def identity(serial, mode=OutputMode.SINGLE, protocol=11):
@@ -469,72 +484,6 @@ class TestContainerDetection:
     def test_no_address_is_not_a_container(self):
         assert looks_like_container_address(None) is False
         assert looks_like_container_address("") is False
-
-    def test_advice_names_the_address_the_user_will_recognise(self):
-        advice = network_advice("172.17.0.2")
-        assert advice is not None
-        assert "172.17.0.2" in advice
-
-    def test_advice_gives_the_remedy_not_just_the_symptom(self):
-        """Addresses alone do not make this work.
-
-        The collector opens a connection TO Home Assistant on 8899, and a
-        container that does not expose that port cannot receive it whatever
-        addresses are set. A form that collected addresses and said nothing
-        about the port would send a user away believing they had finished.
-        """
-        advice = network_advice("172.17.0.2")
-        assert "--network=host" in advice
-        assert "8899" in advice
-
-    def test_advice_covers_docker_desktop_where_host_networking_does_not_help(self):
-        # On Mac and Windows host networking reaches the VM, not the LAN, so
-        # the remedy there is publishing the port.
-        advice = network_advice("172.17.0.2")
-        assert "-p 8899:8899" in advice
-
-    def test_no_advice_when_the_network_is_usable(self):
-        # A form that appears when nothing is wrong is worse than no form.
-        assert network_advice("192.168.1.34") is None
-
-
-class TestNoCollectorsAdvice:
-    """Detecting the CAUSE does not generalise; react to the outcome.
-
-    `looks_like_container_address` catches Docker and Podman and misses a
-    VirtualBox NAT adapter, a host-only adapter, a VLAN without broadcast, a
-    port already in use, and an inverter that is switched off. All of those
-    look identical from here.
-    """
-
-    def test_always_returns_something_actionable(self):
-        # "No collectors found" on its own leaves a user nowhere to go.
-        for ip in ("192.168.1.34", "10.0.2.15", "192.168.56.10", "172.17.0.2"):
-            assert no_collectors_advice(ip)
-
-    def test_a_container_still_gets_the_container_remedy(self):
-        advice = no_collectors_advice("172.17.0.2")
-        assert "--network=host" in advice
-
-    def test_a_natted_virtual_machine_is_covered_without_being_detected(self):
-        """10.0.2.15 is VirtualBox NAT and is NOT container-detected.
-
-        That is the whole point: the advice reaches it anyway.
-        """
-        assert looks_like_container_address("10.0.2.15") is False
-        advice = no_collectors_advice("10.0.2.15")
-        assert "bridged adapter" in advice
-
-    def test_names_the_address_and_port_actually_in_use(self):
-        advice = no_collectors_advice("192.168.1.34")
-        assert "192.168.1.34" in advice
-        assert "8899" in advice
-
-    def test_covers_the_causes_that_are_not_networking(self):
-        advice = no_collectors_advice("192.168.1.34")
-        assert "powered on" in advice  # inverter off
-        assert "already using port" in advice  # 8899 taken
-        assert "broadcast" in advice  # VLAN
 
 
 class TestBothFlowsShareTheSteps:
@@ -670,8 +619,8 @@ class TestFinalizeDoesNotClobberThePicker:
 
         base = EybondCollectorSteps._eybond_known_model_id
         assert SvitgridConfigFlow._eybond_known_model_id is not base
-        # The options flow has no earlier step, so it still asks.
-        assert SvitgridOptionsFlow._eybond_known_model_id is base
+        # The options flow asks for the model first, too.
+        assert SvitgridOptionsFlow._eybond_known_model_id is not base
 
 
 class TestAddressLabel:

@@ -1,5 +1,170 @@
 # Changelog
 
+## 0.40.0 — 2026-12-26
+
+### Added
+- **An Anern EVO-4200 or EVO-6200 is read through its SmartESS Wi-Fi stick.**
+  Two new presets name the models. The integration takes the stick over on the
+  local network, as it does for an Anenji, and reads the inverter every 5
+  minutes. The inverter tells no serial number, so the stick's PN stands for
+  it, and an Anern and an Anenji can share one Home Assistant (svitgrid
+  D-3743).
+- **The settings of an Anern can be read and changed from the app**, through
+  its Wi-Fi stick or through an ED board that Home Assistant has adopted. Each
+  change is sent once and then read back. When neither shows what happened, the
+  app says so, and nothing is sent again. After a change, the settings page
+  shows the new value within seconds. A change right after a restart waits up
+  to 40 seconds for the stick to connect again.
+- **Rules and calendar events can change an Anern EVO-4200 or EVO-6200** on its
+  SmartESS Wi-Fi stick, on a station that uses the Svitgrid cloud. A rule can
+  set the priorities, the two charge currents, and the voltages at which the
+  inverter goes to the grid and back to the battery (svitgrid D-3743).
+  On a station that works without the cloud, and on an Anern behind an ED
+  board that Home Assistant has adopted, rules do not change it yet.
+- **Your own values come back on time without the internet.** They are saved on
+  disk before a rule changes anything, and Home Assistant gives them back when
+  the rule ends, also after a restart. When the stick is away at that moment,
+  the values are kept and given back when it returns. A value that you choose
+  in the app or on the inverter while a rule runs stays. When the values cannot
+  be saved, for example on a full disk, the rule does not run.
+- **Svitgrid learns how a rule ended while it had no part in it.** When Home
+  Assistant gives your values back by itself, it reports that with the next
+  readings, and names a value that could not go back.
+- **Your values come back before an Anern leaves Home Assistant.** When you
+  remove the inverter or the integration, disable it, delete the station in the
+  app, or read the inverter in another way, Home Assistant first gives back
+  what a running rule changed. That takes a minute at most. If the stick is
+  away, Home Assistant calls it for 10 minutes in all, and then leaves it to
+  your phone. If the values are still not back, a repair notice names each
+  program and your value. The notice goes away by itself if the stick returns
+  before the hold ends and the values are given back.
+- **Before you go back to a version below 0.40.0**, wait until no rule or event
+  holds a setting of an Anern. An older version does not give your values back
+  and does not read the Anern. An Anenji beside it can then reconnect about once
+  a minute.
+- **An inverter with a SmartESS Wi-Fi stick can be added to a station that
+  already runs.** Svitgrid, Configure, "Add an inverter with a SmartESS Wi-Fi
+  stick". While it looks for the new stick, a connected one may reconnect up
+  to three times.
+- **"Edit an inverter" changes the Wi-Fi stick**, after a stick was replaced
+  or when the pairing was finished without it. It can also keep the current
+  one.
+- **A repair notice names an inverter whose Wi-Fi stick was never chosen**, for
+  example after a pairing over the home network, where the phone cannot wait
+  for the search. Until now such an inverter was silently never read.
+- **An inverter that you add again through the same SmartESS Wi-Fi stick
+  continues the old one.** Home Assistant now tells the Svitgrid cloud which
+  stick it reads: the PN of an Anern's stick, or the serial of an Anenji. The
+  cloud can then give the inverter its old place back, with its history,
+  instead of a second one. The number goes along with requests that are sent
+  anyway. A station that works without the cloud, or with the cloud copy off,
+  does not send it (svitgrid D-4281).
+
+### Changed
+- **The rules of 0.39.1 for Wi-Fi sticks hold for an Anern's stick too**, which
+  is known by its PN. While a form searches, the connected sticks are called
+  at most three times, and they reconnect each time. The listener also takes
+  connections on an address that you type in the form (svitgrid D-2914).
+- The search for a Wi-Fi stick shows its progress. It still takes 12 seconds,
+  and waits up to 45 seconds only while a stick is being recognized. When a
+  stick answers that does not fit the model, or does not tell its PN, the
+  screen says so instead of asking about the network.
+- When no stick answers, or none fits, the screen offers to search again, to
+  enter the addresses, and to finish now. The list of sticks offers the same.
+  The texts about the network are translated.
+- "Edit an inverter" says that it changes a Wi-Fi stick as well as sensors. Its
+  title and description are in Ukrainian too.
+- The first pairing is in Ukrainian to the end: the code, the waiting and the
+  errors.
+- "Add an inverter from Home Assistant sensors" is now called "Add an inverter
+  (sensors or Wi-Fi stick)".
+- A pairing with several inverters on Wi-Fi sticks asks for the stick of each.
+- The integration tells the Svitgrid cloud its version when it pairs and when
+  it adds an inverter. When the cloud needs a newer one, the screen names it.
+- The bundled register map of the MUST PV19-4024 and PV19-6048 reads the battery
+  temperature, as the map from the cloud does (svitgrid D-3242).
+
+### Fixed
+- **A refresh in the app now reads an inverter on a SmartESS Wi-Fi stick.** This
+  is for every brand on such a stick. Until now Home Assistant answered that the
+  refresh had worked, and the next reading still came at its usual time. When
+  the stick is away, or a change of a setting takes long, Home Assistant now
+  answers that the refresh failed. These inverters also get
+  the "Read now" button in Home Assistant and in the Svitgrid panel.
+- **A refresh in the app now reads every inverter that Home Assistant reads
+  itself.** Until now only the inverter that the refresh named was read, and the
+  others kept their old values. Inverters from Home Assistant entities are not
+  part of this: their values come from the entities at the usual times.
+  Several refreshes in a row read each inverter once more at most, and a
+  refresh that waits for a busy stick no longer holds up the next command.
+- **Home Assistant's log is no longer filled when the stored solar strings
+  cannot be read.** The file was tried again, with a traceback, at every
+  reading. It is now left alone for a minute after a failure.
+- **An address typed for a Wi-Fi stick is one more place to look, not the only
+  one.** A second stick, or the same one after the router gave it a new
+  address, was never found again. The next pairing on a station stores the wide
+  search for the sticks that are there already. If you typed the address of a
+  stick before 0.40.0, open "Edit an inverter" once and pick its stick again,
+  so that it is found when its address changes.
+- **"Enable grid start value" of a single-phase Deye stays on while "Bat
+  Supply@Grid Cut" is on.** Without the start value, the inverter has no battery
+  level at which to take the grid back. Home Assistant now refuses to turn it
+  off, as an ED board and the phone do, and it can turn "Bat Supply@Grid Cut"
+  off. It doesn't turn that setting on yet (svitgrid D-3856).
+- **A deleted station lets its Wi-Fi stick go.** After you deleted the station
+  in the app, Home Assistant stopped reading an inverter on a SmartESS Wi-Fi
+  stick (Anenji, Anern), but it kept calling the stick until it restarted, so
+  the phone could not keep it. Now it closes the connection and stops calling
+  as soon as the cloud reports the deletion. Pair Home Assistant again to read
+  the inverter here (svitgrid D-3743).
+- **Pair Home Assistant again right after you deleted the station, and the
+  Wi-Fi stick is read.** The deleted station held the network port for up to 10
+  more minutes, until the cloud told it of the deletion. The new station then
+  read no stick until Home Assistant restarted. Now it starts to read as soon
+  as the port is free (svitgrid D-3743).
+- **One deleted inverter lets its Wi-Fi stick go, too.** When you delete one of
+  several inverters in the app, Home Assistant takes an inverter on a SmartESS
+  Wi-Fi stick out of its setup and does not wait for that stick any more. With
+  the cloud copy off this takes up to about 10 minutes online. The other
+  inverters are read as before (svitgrid D-3743).
+- **An island lets its Wi-Fi stick go, too.** With the cloud copy off, Home
+  Assistant did not notice that you removed the station or the integration in
+  the app, and kept calling the stick. Now it stops within about 5 minutes when
+  it is online. The diagnostics sensor says that the device was removed. The
+  other inverters, the calendar, the history and the access of your phones on
+  the home network stay (svitgrid D-3743).
+- **"Add an inverter" offers the Wi-Fi stick.** The form read a connection it
+  never asked for. The inverter is made from its preset, so the cloud knows its
+  model and accepts its settings.
+- **A reading without a grid power is stored.** On an island, a PI30 inverter
+  (Edecoa, Daxtromn, Anern) that ran its load from the grid was refused with
+  "impossible deficit", because an unknown grid power counted as zero.
+- **A P17 inverter (Axioma) on an ED board shows the right grid direction on an
+  island.** It sends the power of phase R without a sign. The integration now
+  repairs it, as the Svitgrid cloud does (svitgrid D-4236).
+- **An impossible temperature is left out on an island**, as in the cloud: a
+  Deye battery without a sensor read -100 °C (svitgrid D-4236).
+- **A reading is stored when a PV string that is not set up gives power**, on an
+  island as in the cloud. Its power is still left out, but the reading is no
+  longer refused as an "impossible deficit" (svitgrid D-4236).
+- **The power of a string on PV3 or higher is kept on an island** when the app
+  sends which input each string is wired to. An ED board's reading was judged by
+  the number of strings only, so one string on PV3 was stored as 0 W. This
+  needs a version of the app that sends the inputs.
+- **Requests from the app on the home network are checked more strictly**
+  (svitgrid D-4234).
+- **An address typed for Home Assistant itself is stored only when it is
+  needed**, in a container or on a second network. It was kept for the whole
+  station, so after Home Assistant got a new address no stick was called back.
+  All the sticks of a station are told one address. So on a station with a
+  stick that works without a typed one, a typed address serves the search only,
+  and a stick that can reach Home Assistant only at another address is not
+  called back after it drops.
+- **The dialog can be closed after the code was used.** The station is created
+  without the stick, instead of staying in the cloud with no integration.
+- When the preset cannot be fetched during a pairing, the bundled one is used,
+  so the stick is still asked about.
+
 ## 0.39.1 — 2026-12-26
 
 ### Changed

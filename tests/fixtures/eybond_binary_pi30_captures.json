@@ -1,0 +1,81 @@
+{
+  "note": "Public evidence of the EyBond 8-byte binary header (tid u16, devcode u16, wire_len u16 = total length minus 6, devaddr u8, fcode u8, all big-endian), with PI30 forwarded on function code 4. No public capture of a whole PI30 frame inside the header was found: every PI30 entry below is a test_vector, typed in byte for byte from the fields a project's tests pass to its own frame builder. The one capture is a Modbus refusal echo, recorded from the SmartESS cloud API on an Anenji SMG 4200; it shows the header on real bytes but carries no PI30. pi30_payloads holds PI30 frames published without their header: one recorded from an Anern ECO-6200 behind a Wi-Fi Plug Pro-05, one a project test vector. The PowMr VMII-NXPW5KW live capture that ha-eybond-local replays is kept private in that project (.local/, not published), so it is not here. The Anern ECO-6200 fork of github.com/Antoxa1081/home-assistant-dess-monitor-local documents a RAW command, 'RAW 1 0x994 05 06 13 99 00 02 dd 24' (collector address 1, devcode 0x0994, a Modbus write as payload): it names header fields, not a whole frame, so it is recorded here and not as an entry. ha-eybond-local's PI30 probe targets use the same devcode, 0x0994 (2452), and 0x0102 (258). Hex is typed in; no code from either project is copied.",
+  "entries": [
+    {
+      "kind": "test_vector",
+      "source": "https://github.com/groove-max/ha-eybond-local tests/test_session_identity_negotiator.py (version 0.3.0-beta.5; commit not known)",
+      "direction": "collector_to_host",
+      "what": "heartbeat",
+      "hex": "000101020014ff01453530303030323030303030303030303031"
+    },
+    {
+      "kind": "test_vector",
+      "source": "https://github.com/groove-max/ha-eybond-local tests/test_diagnostic_pi30_wire.py (version 0.3.0-beta.5; commit not known)",
+      "direction": "collector_to_host",
+      "what": "heartbeat",
+      "hex": "280101020002ff01"
+    },
+    {
+      "kind": "test_vector",
+      "source": "https://github.com/groove-max/ha-eybond-local tests/test_diagnostic_pi30_wire.py (version 0.3.0-beta.5; commit not known)",
+      "direction": "collector_to_host",
+      "what": "heartbeat",
+      "hex": "280d01020002ff01"
+    },
+    {
+      "kind": "test_vector",
+      "source": "https://github.com/groove-max/ha-eybond-local tests/test_shadow_socket_identity.py (version 0.3.0-beta.5; commit not known)",
+      "direction": "collector_to_host",
+      "what": "query_collector_reply",
+      "hex": "00010001001601020002453530303030323030303030303030303031"
+    },
+    {
+      "kind": "test_vector",
+      "source": "https://github.com/groove-max/ha-eybond-local tests/test_shadow_learning_completion_adapters.py (version 0.3.0-beta.5; commit not known)",
+      "direction": "host_to_collector",
+      "what": "forward_request",
+      "payload": "pi30",
+      "hex": "000b09940008ff04504561d0700d"
+    },
+    {
+      "kind": "test_vector",
+      "source": "https://github.com/groove-max/ha-eybond-local tests/test_shadow_learning_completion_adapters.py (version 0.3.0-beta.5; commit not known)",
+      "direction": "collector_to_host",
+      "what": "forward_reply",
+      "payload": "pi30",
+      "hex": "000b09940009ff04284e414b73730d"
+    },
+    {
+      "kind": "test_vector",
+      "source": "https://github.com/groove-max/ha-eybond-local tests/test_shadow_learning_completion_adapters.py (version 0.3.0-beta.5; commit not known)",
+      "direction": "collector_to_host",
+      "what": "forward_reply",
+      "payload": "pi30",
+      "hex": "000b09940009ff042841434b39200d"
+    },
+    {
+      "kind": "capture",
+      "source": "https://github.com/groove-max/ha-eybond-local/issues/94#issuecomment-6807898283, as recorded in tests/fixtures/smartess_4200_recorded_wrapped_refusals.json (version 0.3.0-beta.5; commit not known)",
+      "direction": "cloud_api_echo",
+      "what": "forward_reply",
+      "payload": "modbus_rtu",
+      "hex": "000000010007ff040190018dc0"
+    }
+  ],
+  "pi30_payloads": [
+    {
+      "kind": "capture",
+      "source": "Anern ECO-6200 fork of https://github.com/Antoxa1081/home-assistant-dess-monitor-local, CHANGELOG.md v1.1.0-anern.6 (fork URL and commit not known)",
+      "direction": "inverter_to_host",
+      "what": "QMOD reply recorded on the live plant",
+      "hex": "2842e7c90d"
+    },
+    {
+      "kind": "test_vector",
+      "source": "https://github.com/groove-max/ha-eybond-local tests/test_diagnostic_pi30_wire.py (version 0.3.0-beta.5; commit not known)",
+      "direction": "inverter_to_host",
+      "what": "QPI reply; the test says it matches a saved cloud response",
+      "hex": "28504933309a0b0d"
+    }
+  ]
+}

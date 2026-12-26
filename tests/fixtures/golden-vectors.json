@@ -1,5 +1,5 @@
 {
-  "sourceCommit": "ef20f88aaba13bf1091876f65d6421a372363260",
+  "sourceCommit": "b456eb50791870b806e889f609c52f6bd5be35c1",
   "vectors": [
     {
       "modelId": "deye_sg04lp3",
@@ -21926,13 +21926,13 @@
             "independentOf": "solax_vendor_modbus_pdf"
           },
           {
-            "project": "evcc-io/evcc meter template (Hybrid X1/X3 G3/G4 + Qcells Q.HOME rebrand) \u2014 corroborates the grid and battery sign conventions and the little-word-first 32-bit order",
+            "project": "evcc-io/evcc meter template (Hybrid X1/X3 G3/G4 + Qcells Q.HOME rebrand) — corroborates the grid and battery sign conventions and the little-word-first 32-bit order",
             "url": "https://github.com/evcc-io/evcc/blob/master/templates/definition/meter/solax.yaml",
             "retrievedAt": "2026-08-23",
             "independentOf": "solax_vendor_modbus_pdf"
           },
           {
-            "project": "Live capture of SolaX X3-Hybrid G4 unit H34A15IB610126 (2026-08-23 13:35:45, site OFF-GRID) \u2014 a measurement with no document lineage",
+            "project": "Live capture of SolaX X3-Hybrid G4 unit H34A15IB610126 (2026-08-23 13:35:45, site OFF-GRID) — a measurement with no document lineage",
             "url": "https://github.com/ivanursul/svitgrid/blob/main/docs/inverter-research/captures/2026-08-23-solax-x3-hybrid-g4-h34a15ib610126.json",
             "retrievedAt": "2026-08-23"
           }
@@ -25175,6 +25175,12 @@
             "unitId": 4
           },
           {
+            "field": "batteryTemperature",
+            "address": 111,
+            "signed": true,
+            "unitId": 4
+          },
+          {
             "field": "gridPower",
             "address": 25214,
             "signed": true,
@@ -25258,6 +25264,14 @@
             "builtin": "grid_sign_normalize"
           },
           {
+            "field": "batteryTemperature",
+            "op": "builtin",
+            "inputs": [
+              "batteryTemperature"
+            ],
+            "builtin": "battery_temp_clamp"
+          },
+          {
             "field": "inverterTemperature",
             "op": "builtin",
             "inputs": [
@@ -25277,6 +25291,12 @@
         "writes": [],
         "transport": "modbus_tcp",
         "batches": [
+          {
+            "startRegister": 111,
+            "count": 1,
+            "functionCode": "FC03",
+            "unitId": 4
+          },
           {
             "startRegister": 113,
             "count": 1,
@@ -25436,6 +25456,7 @@
           "16206": 0,
           "16207": 23,
           "16208": 243,
+          "111": 20,
           "113": 87,
           "114": 98
         }
@@ -25490,6 +25511,12 @@
             "unitId": 4
           },
           {
+            "field": "batteryTemperature",
+            "address": 111,
+            "signed": true,
+            "unitId": 4
+          },
+          {
             "field": "gridPower",
             "address": 25214,
             "signed": true,
@@ -25573,6 +25600,14 @@
             "builtin": "grid_sign_normalize"
           },
           {
+            "field": "batteryTemperature",
+            "op": "builtin",
+            "inputs": [
+              "batteryTemperature"
+            ],
+            "builtin": "battery_temp_clamp"
+          },
+          {
             "field": "inverterTemperature",
             "op": "builtin",
             "inputs": [
@@ -25592,6 +25627,12 @@
         "writes": [],
         "transport": "modbus_tcp",
         "batches": [
+          {
+            "startRegister": 111,
+            "count": 1,
+            "functionCode": "FC03",
+            "unitId": 4
+          },
           {
             "startRegister": 113,
             "count": 1,
@@ -25751,6 +25792,7 @@
           "16206": 0,
           "16207": 23,
           "16208": 243,
+          "111": 20,
           "113": 87,
           "114": 98
         }

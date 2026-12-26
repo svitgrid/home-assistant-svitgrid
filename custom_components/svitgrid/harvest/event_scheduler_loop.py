@@ -236,6 +236,8 @@ async def _dispatch_all(
                 raise NotImplementedError("manual SMG setting")
             if is_manual_ges_write(cmd_name, payload):
                 raise NotImplementedError("manual GES setting")
+            if getattr(executor, "manual_only", None) is True:
+                raise NotImplementedError("no rule writes to this inverter")
             result = await executor.dispatch(cmd_name, payload, **kwargs)
             results.append((cmd_name, result))
             # An SRNE schedule writer answers a refusal or a failed word in

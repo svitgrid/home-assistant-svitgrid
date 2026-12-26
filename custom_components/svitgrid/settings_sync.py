@@ -33,6 +33,8 @@ from .settings_read_plan import (
     settings_read_plan_for,
     settings_snapshot_kind_for,
 )
+from .settings_reports import SettingsReports
+from .stick_number import stick_number
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -732,14 +734,25 @@ async def read_settings_snapshot(
     snapshot keeps its older shape and is read by ``sync_inverter_once``.
 
     An SMG II inverter is read through the EyBond collector that reports its
-    serial on ``eybond_hub``; every other kind over the harvest transport.
+    serial on ``eybond_hub``, an Anern through the executor that also writes to
+    it, and every other kind over the harvest transport.
     """
 
     def fail(reason: str) -> None:
         if errors_out is not None:
             errors_out.append(reason)
 
-    if plan.kind == "smg":
+    if plan.kind == "pi30":
+        read = getattr(_executor_of(hass, inverter_id), "read_snapshot", None)
+        if read is None:
+            fail("the EyBond hub is not running")
+            return None
+        try:
+            body = await read()
+        except Exception as exc:  # noqa: BLE001 — nothing partial is kept
+            fail(str(exc) or type(exc).__name__)
+            return None
+    elif plan.kind == "smg":
         if eybond_hub is None:
             fail("the EyBond hub is not running")
             return None
@@ -815,7 +828,29 @@ def _note_read_success(inverter_id: str, failing: set[str] | None) -> None:
         _LOGGER.info("settings_sync: settings of inverter %s read again", inverter_id)
 
 
-def _smg_still_bound(entry, api_key, inverter_id, model_id, serial) -> bool:
+def _executor_of(hass, inverter_id: str):
+    """What writes to the inverter: its reads take turns with the writes."""
+    for state in (getattr(hass, "data", {}).get(DOMAIN) or {}).values():
+        if isinstance(state, dict):
+            executor = (state.get("executors_by_inverter") or {}).get(inverter_id)
+            if executor is not None:
+                return executor
+    return None
+
+
+def note_pi30_read_back(
+    snapshots: dict[str, dict], inverter_id: str, command: str, reply: str
+) -> None:
+    """Put what a write read back into the settings that the app is served."""
+    snapshot = snapshots.get(inverter_id)
+    if snapshot is not None and snapshot.get("kind") == "pi30":
+        body = snapshot["body"] | {command.lower(): reply}
+        snapshots[inverter_id] = snapshot | {"body": body, "read_at": _utc_now_iso()}
+
+
+def _still_bound(
+    entry, api_key, inverter_id, model_id, route_id, key: str = "inverter_serial"
+) -> bool:
     """A collector sweep can span a cloud opt-out or an inverter replacement."""
     if not _cloud_ingest_enabled(entry) or entry.data.get("api_key") != api_key:
         return False
@@ -830,7 +865,7 @@ def _smg_still_bound(entry, api_key, inverter_id, model_id, serial) -> bool:
         _is_eybond(cfg)
         and cfg.get("model_id") == model_id
         and inv.get("model_id", model_id) == model_id
-        and cfg.get("inverter_serial") == serial
+        and cfg.get(key) == route_id
     )
 
 
@@ -856,8 +891,8 @@ async def sync_inverter_once(
 
     Read -> cache -> hash -> ``should_upload`` -> POST.
 
-    Deye, SRNE and native EyBond snapshots can upload with cloud ingest
-    enabled. An EyBond upload needs a live session matching the inverter
+    Deye, SRNE, Anern and native EyBond snapshots can upload with cloud ingest
+    enabled. An SMG II upload needs a live session matching the inverter
     serial and protocol. All other kinds stay local.
 
     ``snapshots`` maps ``inverter_id`` to the last successful read (for a
@@ -911,6 +946,8 @@ async def sync_inverter_once(
             _note_read_failure(inverter_id, model_id, cfg, read_errors, failing)
             return False
         _note_read_success(inverter_id, failing)
+        # For the cloud alone: it is neither stored nor served here.
+        pn_told = snapshot["body"].pop("collectorPn", None)
         if snapshots is not None:
             snapshots[inverter_id] = snapshot
         if plan.kind == "srne":
@@ -926,6 +963,25 @@ async def sync_inverter_once(
                 backoff_until,
                 cloud_ingest_enabled=cloud_ingest_enabled,
             )
+        if plan.kind == "pi30":
+            if not cloud_ingest_enabled or not api_key:
+                return False
+            pn = cfg["collector_pn"]
+            if entry is not None and not _still_bound(
+                entry, api_key, inverter_id, model_id, pn, "collector_pn"
+            ):
+                return False
+            return await _upload_body(
+                api_client.sync_pi30_settings,
+                api_key,
+                inverter_id,
+                model_id,
+                snapshot["body"] | stick_number("collectorPn", pn_told),
+                cache,
+                now,
+                heartbeat_s,
+                backoff_until,
+            )
         if (
             session is None
             or not api_key
@@ -937,7 +993,7 @@ async def sync_inverter_once(
                 entry is not None
                 and (
                     _eybond_hub_of(hass, entry) is not eybond_hub
-                    or not _smg_still_bound(entry, api_key, inverter_id, model_id, serial)
+                    or not _still_bound(entry, api_key, inverter_id, model_id, serial)
                 )
             )
             or (backoff_until is not None and now < backoff_until.get(inverter_id, 0))
@@ -955,6 +1011,7 @@ async def sync_inverter_once(
         checked["deviceType"] = device
         if "firmware" in body:
             checked["firmware"] = body["firmware"]
+        checked |= stick_number("collectorSerial", getattr(session, "serial", None))
         # The same words may describe another layout or optional block.
         digest = registers_hash(list(json.dumps([model_id, checked], sort_keys=True).encode()))
         return await _upload_if_due(
@@ -1055,11 +1112,28 @@ async def _upload_srne(
     """
     if not cloud_ingest_enabled or not api_key or not inverter_id:
         return False
+    return await _upload_body(
+        api_client.sync_srne_settings,
+        api_key,
+        inverter_id,
+        model_id,
+        body,
+        cache,
+        now,
+        heartbeat_s,
+        backoff_until,
+    )
+
+
+async def _upload_body(
+    post, api_key, inverter_id, model_id, body, cache, now, heartbeat_s, backoff_until
+) -> bool:
+    """POST a brand body when it changed or its heartbeat is due."""
     if backoff_until is not None and now < backoff_until.get(inverter_id, 0):
         return False
     digest = registers_hash(list(json.dumps([model_id, body], sort_keys=True).encode()))
     return await _upload_if_due(
-        api_client.sync_srne_settings,
+        post,
         api_key,
         inverter_id,
         model_id,
@@ -1204,6 +1278,7 @@ async def settings_sync_loop(
     snapshots: dict[str, dict] | None = None,
     store=None,
     cloud_upload: bool = True,
+    reports: SettingsReports | None = None,
 ) -> None:
     """Every ``interval_s`` (default 300s / 5 min), settings-sync every
     register-capable inverter on this config entry.
@@ -1226,6 +1301,11 @@ async def settings_sync_loop(
     read is persisted, and on the first tick an inverter with no read yet is
     seeded from the store, so the view can answer straight after a restart.
     A seeded read does not count as a read of this run.
+
+    ``reports`` names an inverter whose settings a command just changed. It
+    gets one tick of its own during the sleep, under the same rules, and the
+    sleep ends when it would have ended anyway. When that tick fails, nothing
+    repeats it before the regular one.
 
     Lifecycle: exits when ``hass.is_stopping`` is True or (when provided)
     ``lifecycle.active`` becomes False — same contract as the other
@@ -1262,25 +1342,10 @@ async def settings_sync_loop(
     retrying = False
     seeded = store is None
 
-    _LOGGER.info("Settings-sync loop started for entry %s", entry.entry_id)
-    while not hass.is_stopping and (lifecycle is None or lifecycle.active):
-        inverters = entry.data.get("inverters") or []
-        eligible = {
-            inv["inverter_id"]: model_and_cfg[0]
-            for inv in inverters
-            if inv.get("inverter_id")
-            and (model_and_cfg := _eligible_for_settings_sync(inv)) is not None
-        }
-        # A removed inverter must not keep answering on the LAN.
-        for stale_id in [i for i in snapshots if i not in eligible]:
-            del snapshots[stale_id]
-        if not seeded:
-            seeded = True
-            await _seed_snapshots(store, eligible, snapshots)
+    def active() -> bool:
+        return not hass.is_stopping and (lifecycle is None or lifecycle.active)
 
-        due = inverters
-        if retrying:
-            due = [inv for inv in inverters if inv.get("inverter_id") not in read_this_run]
+    async def tick(due: list[dict]) -> None:
         before = dict(snapshots)
         await settings_sync_tick(
             hass,
@@ -1307,6 +1372,47 @@ async def settings_sync_loop(
                 except Exception:  # noqa: BLE001 — the in-memory cache still serves
                     _LOGGER.exception("settings_sync: could not persist settings of %s", inv_id)
 
+    async def sleep_and_report(seconds: float) -> None:
+        if reports is None:
+            await sleep_fn(seconds)
+            return
+        sleeping = asyncio.ensure_future(sleep_fn(seconds))
+        asked = None
+        try:
+            while not sleeping.done():
+                asked = asyncio.ensure_future(reports.next_due())
+                await asyncio.wait({sleeping, asked}, return_when=asyncio.FIRST_COMPLETED)
+                if asked.done() and active():
+                    changed = asked.result()
+                    inverters = entry.data.get("inverters") or []
+                    await tick([inv for inv in inverters if inv.get("inverter_id") == changed])
+        finally:
+            for task in (sleeping, asked):
+                if task is not None:
+                    task.cancel()
+        await sleeping
+
+    _LOGGER.info("Settings-sync loop started for entry %s", entry.entry_id)
+    while active():
+        inverters = entry.data.get("inverters") or []
+        eligible = {
+            inv["inverter_id"]: model_and_cfg[0]
+            for inv in inverters
+            if inv.get("inverter_id")
+            and (model_and_cfg := _eligible_for_settings_sync(inv)) is not None
+        }
+        # A removed inverter must not keep answering on the LAN.
+        for stale_id in [i for i in snapshots if i not in eligible]:
+            del snapshots[stale_id]
+        if not seeded:
+            seeded = True
+            await _seed_snapshots(store, eligible, snapshots)
+
+        due = inverters
+        if retrying:
+            due = [inv for inv in inverters if inv.get("inverter_id") not in read_this_run]
+        await tick(due)
+
         unread = any(inv_id not in read_this_run for inv_id in eligible)
         retrying = unread and first_retries < len(_FIRST_READ_RETRY_S)
         if retrying:
@@ -1314,5 +1420,5 @@ async def settings_sync_loop(
             first_retries += 1
         else:
             next_sleep_s = interval_s
-        await sleep_fn(next_sleep_s)
+        await sleep_and_report(next_sleep_s)
     _LOGGER.info("Settings-sync loop stopped for entry %s", entry.entry_id)

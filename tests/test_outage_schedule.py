@@ -13,7 +13,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from custom_components.svitgrid.api_client import SvitgridApiClient, SvitgridApiError
+from custom_components.svitgrid.api_client import (
+    DeviceEvicted,
+    SvitgridApiClient,
+    SvitgridApiError,
+)
 from custom_components.svitgrid.outage_schedule import (
     FETCH_INTERVAL_S,
     OutageSchedule,
@@ -181,3 +185,58 @@ async def test_an_outage_published_half_an_hour_ahead_reaches_the_island_before_
         )
     assert seen_at and seen_at[0] < starts_at, "the outage reached the island after it began"
     assert seen_at[0] - published_at <= 5 * 60
+
+
+@pytest.mark.parametrize(("status", "error"), [(410, DeviceEvicted), (401, SvitgridApiError)])
+async def test_client_tells_a_revoked_key_from_another_refusal(status, error):
+    resp = AsyncMock()
+    resp.status = status
+    resp.text = AsyncMock(return_value="no")
+    session = MagicMock()
+    session.get.return_value.__aenter__ = AsyncMock(return_value=resp)
+    session.get.return_value.__aexit__ = AsyncMock(return_value=False)
+    client = SvitgridApiClient(session, "https://api.example.test")
+    with pytest.raises(SvitgridApiError) as raised:
+        await client.get_island_outage_schedule("k")
+    assert type(raised.value) is error
+
+
+async def test_a_revoked_key_ends_the_loop_after_its_callback():
+    client = MagicMock()
+    client.get_island_outage_schedule = AsyncMock(side_effect=DeviceEvicted("gone"))
+    revoked = AsyncMock()
+    await run_outage_schedule_loop(
+        holder=OutageSchedule(_MemStore()), api_client=client, api_key="k",
+        now=lambda: NOW, sleep=AsyncMock(), on_revoked=revoked,
+    )  # fmt: skip
+    revoked.assert_awaited_once()
+
+
+async def test_a_failed_callback_is_logged_and_tried_again(caplog):
+    client = MagicMock()
+    client.get_island_outage_schedule = AsyncMock(side_effect=DeviceEvicted("gone"))
+    revoked = AsyncMock(side_effect=[OSError("no space left on device"), None])
+    sleep = AsyncMock()
+    await run_outage_schedule_loop(
+        holder=OutageSchedule(_MemStore()), api_client=client, api_key="k",
+        now=lambda: NOW, sleep=sleep, on_revoked=revoked,
+    )  # fmt: skip
+    assert revoked.await_count == 2 and "no space left on device" in caplog.text
+    assert [c.args[0] for c in sleep.await_args_list] == [0, FETCH_INTERVAL_S]
+
+
+async def test_every_good_answer_is_handed_on_and_a_failure_there_ends_nothing(caplog):
+    good = ANSWER | {"inverterIds": ["a"]}
+    client = MagicMock()
+    client.get_island_outage_schedule = AsyncMock(
+        side_effect=[good, OSError("offline"), {"inverterIds": ["a"]}, good, DeviceEvicted("gone")]
+    )
+    on_answer = AsyncMock(side_effect=[OSError("no space left on device"), None])
+    holder = OutageSchedule(_MemStore())
+    await run_outage_schedule_loop(
+        holder=holder, api_client=client, api_key="k", now=lambda: NOW, sleep=AsyncMock(),
+        on_revoked=AsyncMock(), on_answer=on_answer,
+    )  # fmt: skip
+    assert [c.args for c in on_answer.await_args_list] == [(good, NOW), (good, NOW)]
+    assert "no space left on device" in caplog.text
+    assert "inverterIds" not in holder.current()

@@ -131,10 +131,11 @@ _PIPELINE_CASES = Path(__file__).parent / "fixtures" / "island_pipeline_cases.js
 
 def _grid_cases():
     """The cloud pipeline's own cases (`island_pipeline_cases.jsonl`) that
-    store a reading from an add-on: the edge-only ones need a box's grid event."""
+    store a reading from an add-on: the edge-only ones need a box's grid event,
+    and `keepSuspect` is an option of a phone station."""
     for line in _PIPELINE_CASES.read_text().splitlines():
         case = json.loads(line)
-        if case.get("storeData") and not case.get("edgeOnly"):
+        if case.get("storeData") and not (case.get("edgeOnly") or case.get("keepSuspect")):
             yield case
 
 

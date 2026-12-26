@@ -14,6 +14,7 @@ From the HACS review (hacs/default#13218, items 7 and 8):
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -178,10 +179,13 @@ async def test_a_pairing_search_announces_even_with_every_paired_collector_here(
     ours.identity = DeviceIdentity(11, 0x7803, OURS, "7803_fixture")
     hub._send_announce()
     assert sent == []
-    hub.open_for_pairing(60)
-    hub._send_announce()
-    assert sent
-    # Only for a short while: every call makes the paired one redial too.
+    with hub.search(pi30=False):
+        assert sent
+        # Only a few times: every call makes the paired one redial too.
+        for _ in range(20):
+            now[0] += 3
+            hub._send_announce()
+        assert len(sent) == 3
     sent.clear()
     now[0] += 20
     hub._send_announce()
@@ -250,3 +254,35 @@ async def test_a_typed_listen_host_wins_over_the_advertised_address(socket_enabl
         assert hub._server.sockets[0].getsockname()[0] == "127.0.0.1"
     finally:
         await hub.stop()
+
+
+async def test_a_form_that_announces_another_address_is_reached_there(monkeypatch):
+    """The listener is on the stored address alone (svitgrid D-2914)."""
+    opened, closed = [], []
+
+    class Server:
+        def __init__(self, host):
+            self.host = host
+            self.sockets = [MagicMock(getsockname=lambda: (host, 8899))]
+
+        def close(self):
+            closed.append(self.host)
+
+        async def wait_closed(self):
+            pass
+
+    async def start_server(_on_connection, host, port):
+        if host == "203.0.113.7":
+            raise OSError("not an address of this host")
+        opened.append((host, port))
+        return Server(host)
+
+    monkeypatch.setattr(asyncio, "start_server", start_server)
+    hub = _hub(listen_host="0.0.0.0", listen_port=8899, advertised_ip="10.0.0.2")
+    hub._server = await hub._listen()
+    hub._actual_port = 8899
+    for address in ("10.0.0.2", None, "203.0.113.7", "10.1.0.2", "10.1.0.2"):
+        await hub.listen_also(address)
+    assert opened == [("10.0.0.2", 8899), ("10.1.0.2", 8899)]
+    await hub.stop()
+    assert sorted(closed) == ["10.0.0.2", "10.1.0.2"]

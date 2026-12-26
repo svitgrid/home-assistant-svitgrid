@@ -131,6 +131,14 @@ SUMRY_GES_MODELS = frozenset({"anenji_ges_12kw"})
 # The catalogue's `InverterBrand.edecoa` models.
 EDECOA_MODELS = frozenset({"edecoa_em_624a"})
 
+# The Anern EVO (svitgrid D-3743). PI30 as the Edecoa, with settings of its own
+# (`eybond_at/pi30_settings.py`), and no rule, calendar or priority profile.
+ANERN_MODELS = frozenset({"anern_evo_4200", "anern_evo_6200"})
+
+# The models that `POST /ha/inverters` takes as `modelId` (`isStickModel` in
+# services/api smg-identity.ts). It answers 400 to any other.
+CLOUD_STICK_MODELS = ANENJI_MODELS | ANERN_MODELS
+
 # `isSolisHybridModel`: the catalogue's Solis models with a `modbusTcpPort`.
 SOLIS_HYBRID_MODELS = frozenset(
     {
@@ -162,7 +170,7 @@ def settings_snapshot_kind_for(model_id: str | None) -> SnapshotKind | None:
         return "deye"
     if model_id in ANENJI_MODELS:
         return "smg"
-    if model_id in EDECOA_MODELS:
+    if model_id in EDECOA_MODELS or model_id in ANERN_MODELS:
         return "pi30"
     if _is_must_model(model_id):
         return "must"
@@ -286,11 +294,12 @@ class SettingsReadPlan:
 
     ``blocks`` are ``(start, count)`` holding-register ranges, all of which
     must answer in full. They are empty for ``smg``, whose blocks depend on
-    the protocol number the inverter reports (``SMG_SYNC_SPANS``).
+    the protocol number the inverter reports (``SMG_SYNC_SPANS``), and for
+    ``pi30``, which has queries and no registers.
     ``extra`` carries what a kind reads besides its blocks.
     """
 
-    kind: Literal["deye", "luxpower", "must", "smg", "solis", "srne"]
+    kind: Literal["deye", "luxpower", "must", "pi30", "smg", "solis", "srne"]
     blocks: tuple[tuple[int, int], ...]
     extra: dict = field(default_factory=dict)
 
@@ -301,12 +310,16 @@ def settings_read_plan_for(
     """How to read ``model_id``'s settings over ``harvest_config``, or None.
 
     None for a model with nothing to configure, and for one this add-on
-    cannot read: PI30 (no PI30 harvest), an SMG II inverter that is not on
-    an EyBond collector, and any other kind on one (the collector speaks
-    only to SMG II units).
+    cannot read: PI30 without a Wi-Fi stick, an SMG II inverter that is not
+    on an EyBond collector, and any other kind on one.
     """
     kind = settings_snapshot_kind_for(model_id)
-    if kind is None or kind == "pi30":
+    if kind is None:
+        return None
+    if kind == "pi30":
+        on_stick = eybond and bool((harvest_config or {}).get("collector_pn"))
+        if model_id in ANERN_MODELS and on_stick:
+            return SettingsReadPlan(kind="pi30", blocks=())
         return None
     if eybond:
         if kind != "smg":

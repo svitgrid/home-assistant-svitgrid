@@ -23,18 +23,20 @@ from __future__ import annotations
 
 import logging
 import math
-import time
-from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 
-from . import island_lan
+from . import island_lan, signed_requests
 from .command_auth import verify_signed_command
 from .const import DOMAIN
-from .island_lan import _island_key_ok, _json_error, signed_write_freshness_error
+from .island_lan import (
+    _island_key_ok,
+    _json_error,
+    signed_write_freshness_error,
+)
 from .tuya.host import (
     KEY_REFUSED,
     SOCKET_NOT_FOUND,
@@ -51,12 +53,8 @@ BUCKET_MINUTES = 5
 
 # The app signs `validUntil` 2 minutes ahead. A later one is refused, with
 # room for a phone clock that runs ahead of this one: a signature is kept as
-# spent only until its `validUntil`, so that bounds the spent memory too.
+# spent only until its `validUntil`.
 VALID_UNTIL_MAX_AHEAD_MS = 15 * 60 * 1000
-# A retry of the same `commandId` within this window is answered, not run.
-COMMAND_ID_TTL_S = 300
-# Spent signatures kept until their `validUntil`, at most this many.
-SPENT_MEMORY = 1000
 
 # The HTTP status of each reason the host fails a `set_state` with.
 FAILURE_STATUS = {
@@ -246,24 +244,13 @@ class TuyaDeviceCommandView(_TuyaView):
     `command_mismatch`), its `validUntil` (403 `expired`), a retry of the
     same `commandId` (answered, not run again), the signed `nonce` and `ts`
     when the event carries them (403 `stale_request`, `replayed`), and a
-    signature spent before (403 `replayed`). A signature is spent only by a
-    switch that ran, so a failed switch may be retried as signed.
+    signature spent before (403 `replayed`). A failed switch gives its
+    signature back, so it may be retried as signed. Both outlive a restart
+    (`signed_requests.py`).
     """
 
     url = "/api/svitgrid/tuya/devices/{device_id}/command"
     name = "api:svitgrid:tuya:device:command"
-
-    def __init__(self) -> None:
-        self._seen_commands: dict[str, tuple[float, bool]] = {}
-        self._spent: OrderedDict[str, int] = OrderedDict()
-
-    def _spend(self, signature: str, valid_until_ms: int, now_ms: int) -> None:
-        for sig, until in list(self._spent.items()):
-            if until < now_ms:
-                del self._spent[sig]
-        self._spent[signature] = valid_until_ms
-        while len(self._spent) > SPENT_MEMORY:
-            self._spent.popitem(last=False)
 
     async def post(self, request, device_id: str) -> web.Response:  # noqa: D102
         hass = request.app["hass"]
@@ -290,6 +277,7 @@ class TuyaDeviceCommandView(_TuyaView):
             or not isinstance(signature, str)
             or not signature
             or (command_id is not None and not isinstance(command_id, str))
+            or not signed_requests.storable(command_id)
         ):
             return _json_error(400, "bad_request")
 
@@ -317,35 +305,39 @@ class TuyaDeviceCommandView(_TuyaView):
         if valid_until_ms > now_ms + VALID_UNTIL_MAX_AHEAD_MS:
             return _json_error(400, "bad_request", detail="validUntil is too far ahead")
 
-        mono = time.monotonic()
-        for cid, (at, _) in list(self._seen_commands.items()):
-            if mono - at > COMMAND_ID_TTL_S:
-                del self._seen_commands[cid]
-        if command_id is not None and command_id in self._seen_commands:
-            return web.json_response({"on": self._seen_commands[command_id][1]})
+        if command_id is not None:
+            kept = await signed_requests.async_answer(hass, f"tuya:{command_id}", now_ms=now_ms)
+            if kept is not None:
+                return web.json_response(kept)
 
-        stale = signed_write_freshness_error(hass, event, "POST /tuya/devices/{id}/command")
+        stale = await signed_write_freshness_error(hass, event, "POST /tuya/devices/{id}/command")
         if stale is not None:
             return stale
-        if signature in self._spent:
-            return _json_error(403, "replayed")
-
         found = _find(hass, device_id)
         if found is None:
             return _json_error(404, UNKNOWN_SOCKET)
         host = found[0]
+        spent_id = f"signature:{signature}"
+        taken = await signed_requests.async_spend(
+            hass, spent_id, until_ms=valid_until_ms, now_ms=now_ms
+        )
+        if taken != signed_requests.NEW:
+            return _json_error(403, "replayed")
         try:
             result = await host.execute_set_state(device_id, on)
         except TuyaCommandFailure as err:
             _LOGGER.warning("Tuya set_state over the LAN for %s failed: %s", device_id, err.reason)
+            await signed_requests.async_give_back(hass, spent_id)
             return _json_error(FAILURE_STATUS.get(err.reason, 502), err.reason)
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Tuya set_state over the LAN for %s failed", device_id)
+            await signed_requests.async_give_back(hass, spent_id)
             return _json_error(502, "executor_error")
 
-        self._spend(signature, valid_until_ms, now_ms)
         if command_id is not None:
-            self._seen_commands[command_id] = (mono, on)
+            await signed_requests.async_keep_answer(
+                hass, f"tuya:{command_id}", {"on": on}, now_ms=now_ms
+            )
         return web.json_response({"on": bool(result.get("on", on))})
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,11 @@ async def async_integration_version(hass: Any) -> str | None:
     return await hass.async_add_executor_job(_integration_version)
 
 
+def version_header(integration_version: str | None) -> dict[str, str]:
+    """How a call says which build it is. The cloud takes silence for an old one."""
+    return {"x-integration-version": integration_version} if integration_version else {}
+
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -46,6 +52,16 @@ class SvitgridApiError(Exception):
 
 class BootstrapFailed(SvitgridApiError):
     """Generic bootstrap failure (5xx or unexpected response)."""
+
+
+class AddInverterRefused(SvitgridApiError):
+    """The cloud answered, and will not add this inverter."""
+
+    def __init__(self, status: int, code: str | None, message: str, detail: dict) -> None:
+        super().__init__(f"add_inverter refused (HTTP {status}, {code}): {message}")
+        self.code = code
+        self.message = message
+        self.detail = detail
 
 
 class DeviceNotFound(SvitgridApiError):
@@ -152,6 +168,9 @@ class SvitgridApiClient:
         # D-2339). Set by setup and kept current by a keystore trust
         # listener; None sends no telemetry, as before.
         self.key_store_report: dict[str, Any] | None = None
+        # How the holds of an Anern ended without a command, as `lastLocalRevert`
+        # of an ED board. An older cloud drops the fields that it does not know.
+        self.hold_ends: Callable[[], dict[str, Any] | None] | None = None
 
     async def bootstrap(
         self, device_id: str, public_key_hex: str, signing_key_id: str
@@ -219,9 +238,11 @@ class SvitgridApiClient:
         # what it does not authorize while the poll's `envelopeEnforce` is
         # true, as the board and the phone do. The API stamps
         # `envelopeCapable` from this header.
-        headers = {"x-api-key": api_key, "X-Envelope-Enforced": "1"}
-        if integration_version:
-            headers["x-integration-version"] = integration_version
+        headers = {
+            "x-api-key": api_key,
+            "X-Envelope-Enforced": "1",
+            **version_header(integration_version),
+        }
         # svitgrid D-3732: an OCPP charger's URL names this address; the API
         # stores it as the host's `lanIp`, as it does for an edge board.
         if lan_ip:
@@ -313,9 +334,12 @@ class SvitgridApiClient:
         `{region, group, factual}`, `factual` holding only the household's
         group. Sends no readings. Raises on any non-2xx, including the 404 of
         an API that predates the route, so the caller keeps the last answer.
+        `DeviceEvicted` on a 410: the key was revoked.
         """
         url = f"{self._base}/api/v1/island-outage-schedule"
         async with self._session.get(url, headers={"x-api-key": api_key}) as resp:
+            if resp.status == 410:
+                raise DeviceEvicted(await _err(resp))
             if resp.status >= 400:
                 raise SvitgridApiError(
                     f"island outage schedule failed: status={resp.status} body={await _err(resp)}"
@@ -482,6 +506,8 @@ class SvitgridApiClient:
             body["haVersion"] = ha_version
         if self.key_store_report is not None:
             body["telemetry"] = dict(self.key_store_report)
+        if self.hold_ends is not None and (ends := self.hold_ends()):
+            body["telemetry"] = body.get("telemetry", {}) | {"lastLocalRevert": ends}
         async with self._session.post(url, headers={"x-api-key": api_key}, json=body) as resp:
             if resp.status >= 500:
                 _LOGGER.warning(
@@ -546,6 +572,16 @@ class SvitgridApiClient:
     ) -> bool:
         """Send an SRNE settings read (svitgrid D-2304), the body an Edge board
         posts: ``{protocol: "srne", identity?, blocks}``."""
+        return await self._post_settings(
+            api_key, {**body, "inverterId": inverter_id, "modelId": model_id}
+        )
+
+    async def sync_pi30_settings(
+        self, *, api_key: str, inverter_id: str, model_id: str, body: dict
+    ) -> bool:
+        """Send the settings of an Anern EVO behind its Wi-Fi stick (svitgrid
+        D-3743): ``{protocol: "pi30", qpiri, qflag?, qmod?, qmchgcr?, qmuchgcr?,
+        framing, collectorPn?}``, each reply as its text alone."""
         return await self._post_settings(
             api_key, {**body, "inverterId": inverter_id, "modelId": model_id}
         )
@@ -620,17 +656,36 @@ class SvitgridApiClient:
         api_key: str,
         preset_id: str | None = None,
         inverter: dict[str, Any] | None = None,
+        integration_version: str | None = None,
+        model_id: str | None = None,
+        stick: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """POST /api/v1/ha/inverters — register an additional inverter under
         this add-on's edge device. Exactly one of preset_id / inverter.
+        `model_id` is for a stick inverter whose preset names no model; one
+        that the cloud does not know is a 400. `stick` is the number of a found
+        stick (`stick_number`): the cloud continues the inverter that it knows
+        by it, so `inverterId` can be an old id of any form.
         Returns {inverterId, entityMap, brand, model, phases, hasBattery,
         pvStrings, commands, presetId}."""
         if bool(preset_id) == bool(inverter):
             raise SvitgridApiError("add_inverter requires exactly one of preset_id or inverter")
         body: dict[str, Any] = {"presetId": preset_id} if preset_id else {"inverter": inverter}
+        if model_id:
+            body["modelId"] = model_id
+        body.update(stick or {})
         url = f"{self._base}/api/v1/ha/inverters"
-        async with self._session.post(url, headers={"x-api-key": api_key}, json=body) as resp:
+        headers = {"x-api-key": api_key, **version_header(integration_version)}
+        async with self._session.post(url, headers=headers, json=body) as resp:
             if resp.status >= 400:
+                try:
+                    detail = await resp.json()
+                except Exception:  # noqa: BLE001 -- not JSON, so no reason given
+                    detail = None
+                if resp.status < 500 and isinstance(detail, dict):
+                    raise AddInverterRefused(
+                        resp.status, detail.get("code"), str(detail.get("error") or ""), detail
+                    )
                 raise SvitgridApiError(
                     f"add_inverter failed: HTTP {resp.status}: {await _err(resp)}"
                 )

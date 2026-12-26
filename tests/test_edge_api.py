@@ -16,6 +16,7 @@ import logging
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -1259,6 +1260,52 @@ def test_ingest_views_use_the_cloud_paths_and_are_registered():
     for view_cls, _method, _match in TASK3_VIEWS:
         assert view_cls.requires_auth is False
         assert view_cls in registered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("strings", "stored"),
+    [
+        ([{"id": "PV1", "mpptChannel": 3}], {"pvPower3": 1400, "pvPower": 1400}),
+        ([{"id": "PV1"}], {"pvPower3": 0, "pvPower": 0}),
+        (None, {"pvPower3": 0, "pvPower": 0}),
+        (OSError("disk"), {"pvPower3": 0, "pvPower": 0}),
+    ],
+)
+async def test_a_reading_is_judged_by_the_inputs_the_strings_name(monkeypatch, strings, stored):
+    """One string, on PV3 (D-2535). Strings that cannot be read cost no reading."""
+
+    async def solar_strings_if_readable(hass):
+        if isinstance(strings, OSError):
+            return None
+        layout = {"strings": strings, "inverterName": None} if strings else None
+        return SimpleNamespace(layout=lambda inverter_id: layout)
+
+    monkeypatch.setattr(edge_api, "solar_strings_if_readable", solar_strings_if_readable)
+    inverter = {"modelId": "deye_sg05lp1", "pvStrings": 1}
+    reading = {
+        "inverterId": "inv-1",
+        "timestamp": "2026-10-28T10:00:00.000Z",
+        "pvPower": 1400,
+        "pvPower1": 0,
+        "pvPower2": 0,
+        "pvPower3": 1400,
+        "batteryPower": 0,
+        "batteryVoltage": 52,
+        "batterySoc": 64,
+        "gridPower": 0,
+        "loadPower": 1300,
+    }
+    for view, body in (
+        (edge_api.EdgeIngestBatchView, {"readings": [reading]}),
+        (edge_api.EdgeIngestReadingView, reading),
+    ):
+        store = _FakeIngestStore()
+        hass = _hass_with_store(_keystore(_box(inverters={"inv-1": inverter})), store)
+        resp = await _call(view, "post", hass, api_key=BOX_KEY, body=body)
+        assert resp.status in (200, 201)
+        assert {k: store.appended[0][k] for k in stored} == stored
+    assert "solarConfig" not in inverter
 
 
 @pytest.mark.asyncio

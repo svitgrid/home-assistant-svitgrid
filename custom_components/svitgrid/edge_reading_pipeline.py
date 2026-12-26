@@ -12,7 +12,8 @@ stored value or refuses a reading, following the phone island's port
 1. `normalizeInboundReading`: alias keys onto canonical names.
 2. `InverterReadingSchema.safeParse`: refuse a malformed payload, coerce
    the fields the schema coerces, and drop unknown keys.
-3. Raw-stage derive hooks: the HA-Solarman battery-sign flip.
+3. Raw-stage derive hooks: the HA-Solarman battery-sign flip and the grid
+   sign of a P17 inverter.
 4. `applyBatterySignOverride`: the per-inverter `batterySignInverted`.
 5. `applyPowerScaleOverrides`: `powerScaleOverrides` merged over
    `MODEL_POWER_SCALE_DEFAULTS`.
@@ -71,6 +72,33 @@ def _finite(v: Any) -> bool:
     return _is_num(v) and math.isfinite(v)
 
 
+def valid_mppt_channel(raw: Any) -> int | None:
+    """A whole number from 1 to 6, or None: the cloud reads any other value as
+    one the owner never gave."""
+    if isinstance(raw, bool) or not isinstance(raw, int | float) or raw not in range(1, 7):
+        return None
+    return int(raw)
+
+
+def read_pv_mppt_channels(solar_config: Any, pv_strings: float | None) -> tuple[int, ...] | None:
+    """The PV inputs the owner's strings are wired to, or None when no string
+    names one. Port of reading-core `readPvMpptChannels` (svitgrid D-2535)."""
+    strings = solar_config.get("strings") if isinstance(solar_config, dict) else None
+    if not isinstance(strings, list):
+        return None
+    named = [
+        valid_mppt_channel(s.get("mpptChannel")) if isinstance(s, dict) else None for s in strings
+    ]
+    if all(c is None for c in named):
+        return None
+    one_to_one = len(strings) <= 2
+    channels = {c or (i + 1 if one_to_one else 1) for i, c in enumerate(named)}
+    # An unset string is an unanswered question: it hides no input (D-4057).
+    if not one_to_one and None in named and pv_strings is not None and pv_strings % 1 == 0:
+        channels.update(range(1, min(int(pv_strings), 6) + 1))
+    return tuple(sorted(channels))
+
+
 @dataclass(frozen=True)
 class InverterContext:
     """What the pipeline reads from the inverter's adopt details (the
@@ -89,6 +117,7 @@ class InverterContext:
     derive_hooks: tuple[str, ...] | None = None
     gen_port_mode: float | None = None
     pv_strings: float | None = None
+    pv_mppt_channels: tuple[int, ...] | None = None
     phases: float | None = None
     battery_capacity_wh: float | None = None
     battery_chemistry: str | None = None
@@ -140,6 +169,7 @@ class InverterContext:
             derive_hooks=hooks,
             gen_port_mode=n("genPortMode"),
             pv_strings=n("pvStrings"),
+            pv_mppt_channels=read_pv_mppt_channels(j.get("solarConfig"), n("pvStrings")),
             phases=n("phases"),
             battery_capacity_wh=n("batteryCapacityWh"),
             battery_chemistry=s("batteryChemistry"),
@@ -166,6 +196,20 @@ def js_round(x: float) -> int:
     return math.floor(x + 0.5)
 
 
+def js_sum(values) -> float:
+    """Added one by one: Python's `sum` corrects the float error on the way."""
+    total = 0
+    for v in values:
+        total += v
+    return total
+
+
+def _js_max(*values: float) -> float:
+    """`Math.max`: NaN when any value is. Python's `max(0.0, nan)` is 0.0, which
+    turns a power nobody measured into a measured zero."""
+    return math.nan if any(math.isnan(v) for v in values) else max(values)
+
+
 def js_num(v: Any) -> str:
     """A number printed as a JavaScript template literal prints it."""
     if v is None:
@@ -184,7 +228,10 @@ def js_num(v: Any) -> str:
 
 
 def _f(m: dict, k: str) -> float:
-    """A field read as JavaScript reads `obj.field` in arithmetic."""
+    """A field read as JavaScript reads `obj.field` in arithmetic: absent is NaN,
+    null is 0."""
+    if k in m and m[k] is None:
+        return 0.0
     v = m.get(k)
     return float(v) if _is_num(v) else math.nan
 
@@ -229,6 +276,7 @@ class ModelLimits:
 def limits_from_rated(
     rated: float,
     *,
+    max_pv_power_w: float | None = None,
     max_grid_power_w: float | None = None,
     max_battery_power_w: float | None = None,
     pv_total_is_dc_input_register: bool = False,
@@ -237,7 +285,7 @@ def limits_from_rated(
     return ModelLimits(
         rated_power_w=rated,
         nominal_ac_power_w=rated,
-        max_pv_power_w=rated * 2,
+        max_pv_power_w=max_pv_power_w if max_pv_power_w is not None else rated * 2,
         max_grid_power_w=(
             max_grid_power_w if max_grid_power_w is not None else js_round(rated * 1.5)
         ),
@@ -263,6 +311,9 @@ def _huawei(w):
 # `tests/test_edge_reading_pipeline.py::test_model_tables_match_reading_core`
 # holds it to the vendored reading-validator.ts.
 MODEL_LIMITS: dict[str, ModelLimits] = {
+    "axioma_isgrid_15000": _r(
+        15000, max_pv_power_w=22500, max_grid_power_w=27600, max_battery_power_w=24000
+    ),
     "deye_sg04lp3": _r(12000),
     "deye_sg03lp1": _r(8000),
     "deye_sg01hp3": _r(25000),
@@ -287,6 +338,8 @@ MODEL_LIMITS: dict[str, ModelLimits] = {
     "deye_string": _r(15000),
     "deye_micro": _r(2000),
     "deye_sun_60k_g03": _r(60000),
+    "deye_sun_50k_g04": _r(50000),
+    "goodwe_es_g2": _r(6000, max_grid_power_w=10000),
     "solplanet_asw100k_lt": _r(100000),
     "solplanet_asw110k_lt": _r(110000),
     "solis_30k_5g": _r(30000),
@@ -355,6 +408,11 @@ MODEL_LIMITS: dict[str, ModelLimits] = {
     "luxpower_lxp_lb_eu_7k": _r(7000),
     "solax_x3_hybrid_g4_15k": _r(15000),
     "edecoa_em_624a": _r(6200, max_grid_power_w=11500),
+    "edecoa_em_302a": _r(3000, max_grid_power_w=4928),
+    "edecoa_em_402a": _r(4000, max_grid_power_w=6570),
+    "daxtromn_agh_6_2kw_pro": _r(6200, max_pv_power_w=6500, max_grid_power_w=9200),
+    "anern_evo_4200": _r(4200, max_pv_power_w=6200),
+    "anern_evo_6200": _r(6200, max_pv_power_w=6500),
     "luxpower_sna_5000_wpv": _r(5000, max_grid_power_w=9200, max_battery_power_w=6700),
     "must_pv18_1012": _r(1000, max_grid_power_w=1500),
     "must_pv18_1512": _r(1500, max_grid_power_w=2250),
@@ -419,7 +477,13 @@ LV_PACK_NOMINAL_V: dict[str, float] = {
     "must_pv18_3624": 24,
     "must_pv18_4024": 24,
     "must_pv19_4024": 24,
+    "edecoa_em_302a": 24,
+    "edecoa_em_402a": 24,
+    "anern_evo_4200": 24,
 }
+
+# Inclusive. A Deye battery with no sensor reports raw 0, which decodes to -100.
+TEMPERATURE_BOUNDS_C = {"inverterTemperature": (-40, 120), "batteryTemperature": (-40, 100)}
 
 _PV_STRING_NOISE_FLOOR_W = 50
 _GENERATOR_ENERGIZED_MIN_V = 80
@@ -623,6 +687,8 @@ _OPTIONAL_RULES = {
     "pi30AcCharging": _keep_if(_is_bool),
     "pi30FloatCharging": _keep_if(_is_bool),
     "pvChargePower": _keep_if(lambda v: _finite(v) and 0 <= v <= 100000),
+    "p17Mode": _keep_if(lambda v: _finite(v) and v == math.trunc(v) and 0 <= v <= 99),
+    "p17LineDirection": _keep_if(lambda v: _finite(v) and v in (0, 1, 2)),
     "sampleCount": lambda v: _int(v, 1, 60),
     "periodSec": lambda v: _int(v, 60, 600),
     "faultBits": _fault_bits,
@@ -677,6 +743,8 @@ def _hooks_for(ctx: InverterContext, stage: str) -> list[str]:
     wanted = set(ctx.derive_hooks or ())
     if protocol_id == _HA_SOLARMAN_PROTOCOL:
         wanted.add("ha-solarman-battery-sign")
+    if protocol_id == "p17":
+        wanted.add("p17-grid-sign")
     out = []
     if (
         stage == "raw"
@@ -684,6 +752,8 @@ def _hooks_for(ctx: InverterContext, stage: str) -> list[str]:
         and protocol_id == _HA_SOLARMAN_PROTOCOL
     ):
         out.append("ha-solarman-battery-sign")
+    if stage == "raw" and "p17-grid-sign" in wanted and protocol_id == "p17":
+        out.append("p17-grid-sign")
     if stage == "derived" and "pi30-grid-power" in wanted and protocol_id == "pi30":
         out.append("pi30-grid-power")
     return out
@@ -695,6 +765,50 @@ def _apply_hooks(r: dict, ctx: InverterContext, stage: str) -> None:
             _negate_battery(r)
         if hook == "pi30-grid-power":
             _pi30_grid_power(r)
+        if hook == "p17-grid-sign":
+            _p17_grid_sign(r)
+
+
+# How far the reported total may sit from a sum of the phases.
+_P17_TOTAL_TOLERANCE_W = 3
+
+
+def _p17_grid_sign(r: dict) -> None:
+    """`p17GridSign` in derive-hooks/p17-grid-sign.ts. A P17 inverter sends
+    phase R unsigned: its sign comes from the total, else from the line
+    direction, and then the total is the sum of the phases."""
+    phases = r.get("phaseGridPowers")
+    if not isinstance(phases, list) or len(phases) != 3 or not all(map(_finite, phases)):
+        return
+    raw_r, s, t = phases
+    mag = abs(raw_r)
+    total = r.get("gridPower")
+    signed = raw_r
+    recompute = False
+    if _finite(total) and abs(total - (-mag + s + t)) <= _P17_TOTAL_TOLERANCE_W:
+        signed = -mag
+    elif _finite(total) and abs(total - (mag + s + t)) <= _P17_TOTAL_TOLERANCE_W:
+        signed = mag
+    else:
+        recompute = True
+        if r.get("p17LineDirection") == 2:
+            signed = -mag
+        elif r.get("p17LineDirection") == 1:
+            signed = mag
+    fixed = [0 if signed == 0 else signed, s, t]
+    r["phaseGridPowers"] = fixed
+    if recompute:
+        r["gridPower"] = fixed[0] + s + t
+
+    # The inverter's own current fields are always 0.
+    volts = r.get("phaseVoltages")
+    volts = volts if isinstance(volts, list) else []
+    r["phaseGridCurrents"] = [
+        js_round(abs(p) / volts[i] * 100) / 100
+        if i < len(volts) and _finite(volts[i]) and volts[i] > 0
+        else 0
+        for i, p in enumerate(fixed)
+    ]
 
 
 def _pi30_grid_power(r: dict) -> None:
@@ -868,8 +982,8 @@ def _sink_deficit_w(r: dict) -> float:
     bp = _f(r, "batteryPower")
     gp = _f(r, "gridPower")
     load = float(r["loadPower"]) if _is_num(r.get("loadPower")) else 0.0
-    sinks = load + max(0.0, bp) + max(0.0, -gp)
-    sources = _f(r, "pvPower") + max(0.0, -bp) + max(0.0, gp)
+    sinks = load + _js_max(0.0, bp) + _js_max(0.0, -gp)
+    sources = _f(r, "pvPower") + _js_max(0.0, -bp) + _js_max(0.0, gp)
     return sinks - sources
 
 
@@ -928,7 +1042,7 @@ def _phases_prove_power(model_id: str, total_w: float, phases: Any, limit_w: flo
         return False
     if not all(_finite(v) for v in phases):
         return False
-    return total_w <= limit_w * 2 and abs(total_w - sum(phases)) <= (
+    return total_w <= limit_w * 2 and abs(total_w - js_sum(phases)) <= (
         _PHASE_PROOF_TOLERANCE * total_w
     )
 
@@ -1025,22 +1139,31 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
             s[k] = 0
             corrected.append(k)
 
+    # The inputs the strings name, PV1 and PV2 included. With none named,
+    # inputs 1 to `pvStrings`, and PV1 and PV2 are never judged (D-2535).
     pv_strings = ctx.pv_strings
-    if pv_strings is not None and pv_strings > 0:
+    wired = ctx.pv_mppt_channels
+    if wired or (pv_strings is not None and pv_strings > 0):
+        if wired:
+            trusted = set(wired)
+            setup = (
+                f"an inverter whose strings use input{'s' if len(wired) > 1 else ''} "
+                + "/".join(f"PV{c}" for c in wired)
+            )
+        else:
+            trusted = {i for i in range(1, 7) if i <= max(2, pv_strings)}
+            setup = f"a {js_num(pv_strings)}-string inverter"
         string_sum_before_clamp = 0
         for i in range(1, 7):
             v = s.get(f"pvPower{i}")
             if _is_num(v) and v > 0:
                 string_sum_before_clamp += v
         phantom_watts = 0
-        for i in range(3, 7):
+        for i in range(1, 7):
             k = f"pvPower{i}"
             v = s.get(k)
-            if i > pv_strings and _is_num(v) and v > 0:
-                warnings.append(
-                    f"{k} {js_num(v)}W on a {js_num(pv_strings)}-string inverter — "
-                    "phantom MPPT read, clamped to 0"
-                )
+            if i not in trusted and _is_num(v) and v > 0:
+                warnings.append(f"{k} {js_num(v)}W on {setup} — phantom MPPT read, clamped to 0")
                 phantom_watts += v
                 s[k] = 0
                 corrected.append(k)
@@ -1056,6 +1179,9 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
                 )
                 s["pvPower"] = without_phantom
                 corrected.append("pvPower")
+                # The string count can be wrong and the watts real, so the
+                # energy balance must not refuse the reading for them.
+                sources_incomplete = True
 
     strings = [
         s[f"pvPower{i}"]
@@ -1063,7 +1189,7 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
         if _is_num(s.get(f"pvPower{i}")) and s[f"pvPower{i}"] > 0
     ]
     if len(strings) >= 2:
-        string_sum = sum(strings)
+        string_sum = js_sum(strings)
         deficit = string_sum - sv("pvPower")
         if deficit > 500 and deficit > string_sum * 0.15:
             warnings.append(
@@ -1091,10 +1217,14 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
     # when the sources supply it: a load nothing covers would fail the energy
     # balance below and cost the whole reading, a stripped one only the field.
     load_supplied = _is_num(data.get("loadPower")) and d("loadPower") <= 1.2 * (
-        max(0, sv("pvPower"))
-        + max(0, sv("gridPower"))
-        + (0 if abs(d("batteryPower")) > limits.max_battery_power_w else max(0, -d("batteryPower")))
-        + (max(0, d("generatorPower")) if _is_num(data.get("generatorPower")) else 0)
+        _js_max(0, sv("pvPower"))
+        + _js_max(0, sv("gridPower"))
+        + (
+            0
+            if abs(d("batteryPower")) > limits.max_battery_power_w
+            else _js_max(0, -d("batteryPower"))
+        )
+        + (_js_max(0, d("generatorPower")) if _is_num(data.get("generatorPower")) else 0)
     )
     load_proven = load_supplied and _phases_prove_power(
         model_id, d("loadPower"), data.get("phaseLoads"), limits.max_load_power_w
@@ -1190,6 +1320,19 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
         s["gridVoltage"] = 0
         corrected.append("gridVoltage")
 
+    # Temperatures: stripped, never zeroed. 0 °C is a real reading, so a zeroed
+    # fault would look like a cold unit to a temperature rule.
+    for k, (lo, hi) in TEMPERATURE_BOUNDS_C.items():
+        value = data.get(k)
+        if value is None:
+            continue
+        if not _finite(value) or value < lo or value > hi:
+            warnings.append(
+                f"{k} {js_num(value)}°C outside {lo}..{hi}°C — decode fault, field stripped"
+            )
+            s.pop(k, None)
+            corrected.append(k)
+
     # `sanitized.gridPower !== 0` is true for an absent gridPower.
     if isinstance(s.get("phaseVoltages"), list) and s.get("gridPower", _ABSENT) != 0:
         pvs = s["phaseVoltages"]
@@ -1240,7 +1383,7 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
 
     pgp = s.get("phaseGridPowers")
     if isinstance(pgp, list) and len(pgp) >= 2 and all(_is_num(v) for v in pgp):
-        total = sum(pgp)
+        total = js_sum(pgp)
         # `sanitized.gridPower ?? 0`.
         grid_total = s["gridPower"] if _is_num(s.get("gridPower")) else 0
         tol = max(200, abs(grid_total))
@@ -1342,9 +1485,9 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
             warnings.append(f"timestamp {data.get('timestamp')} is more than 24h old")
 
     # Energy balance.
-    battery_discharge = max(0.0, -sv("batteryPower"))
-    grid_export = max(0.0, -sv("gridPower"))
-    grid_import = max(0.0, sv("gridPower"))
+    battery_discharge = _js_max(0.0, -sv("batteryPower"))
+    grid_export = _js_max(0.0, -sv("gridPower"))
+    grid_import = _js_max(0.0, sv("gridPower"))
     # `sanitized.generatorPower || 0`.
     generator_power = sv("generatorPower") if _is_num(s.get("generatorPower")) else 0.0
     total_sources = sv("pvPower") + battery_discharge + grid_import + generator_power
@@ -1368,7 +1511,7 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
 
     if (impossible_export or impossible_load) and not sources_incomplete:
         if impossible_export:
-            battery_charge = max(0.0, sv("batteryPower"))
+            battery_charge = _js_max(0.0, sv("batteryPower"))
             inferred_pv = (
                 grid_export
                 + load_for_balance
@@ -1381,7 +1524,7 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
                 f"energyBalance: pvPower={js_num(s.get('pvPower'))}W but exporting "
                 f"{js_num(grid_export)}W with only {js_num(battery_discharge)}W battery "
                 f"discharge + {js_num(generator_power)}W generator — impossible physics "
-                f"(inferred pvPower ≈ {js_num(js_round(max(0, inferred_pv)))}W)"
+                f"(inferred pvPower ≈ {js_num(js_round(_js_max(0, inferred_pv)))}W)"
             )
         else:
             deficit = load_for_balance - total_sources
@@ -1394,9 +1537,9 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
             )
         zero_powers()
 
-    battery_charge = max(0.0, sv("batteryPower"))
+    battery_charge = _js_max(0.0, sv("batteryPower"))
     total_sources_for_charging = sv("pvPower") + grid_import + generator_power
-    charge_deficit_threshold = max(300.0, 0.6 * battery_charge)
+    charge_deficit_threshold = _js_max(300.0, 0.6 * battery_charge)
     impossible_charge = (
         battery_charge > 200
         and (battery_charge - total_sources_for_charging) > charge_deficit_threshold
