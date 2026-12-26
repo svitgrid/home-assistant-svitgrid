@@ -36,6 +36,12 @@
       "unitId": 4
     },
     {
+      "field": "batteryTemperature",
+      "address": 111,
+      "signed": true,
+      "unitId": 4
+    },
+    {
       "field": "gridPower",
       "address": 25214,
       "signed": true,
@@ -119,6 +125,14 @@
       "builtin": "grid_sign_normalize"
     },
     {
+      "field": "batteryTemperature",
+      "op": "builtin",
+      "inputs": [
+        "batteryTemperature"
+      ],
+      "builtin": "battery_temp_clamp"
+    },
+    {
       "field": "inverterTemperature",
       "op": "builtin",
       "inputs": [
@@ -138,6 +152,12 @@
   "writes": [],
   "transport": "modbus_tcp",
   "batches": [
+    {
+      "startRegister": 111,
+      "count": 1,
+      "functionCode": "FC03",
+      "unitId": 4
+    },
     {
       "startRegister": 113,
       "count": 1,

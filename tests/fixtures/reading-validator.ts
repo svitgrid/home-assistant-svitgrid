@@ -796,6 +796,9 @@ export function isKnownInverterModel(modelId: string | undefined): boolean {
   return !!modelId && Object.prototype.hasOwnProperty.call(MODEL_LIMITS, modelId);
 }
 
+/** Every model id in the catalogue, for a check that must cover each one. */
+export const KNOWN_INVERTER_MODEL_IDS: readonly string[] = Object.freeze(Object.keys(MODEL_LIMITS));
+
 /**
  * Resolve the nameplate AC power used as the bonus-energy baseline for one
  * inverter: `max(0, pvPower - nominalAcPowerW)` integrated over the hour.

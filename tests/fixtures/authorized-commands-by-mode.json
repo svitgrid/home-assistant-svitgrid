@@ -56,10 +56,12 @@
     "smart_device": ["set_state"],
     "smart_device_except": ["set_state"],
     "peak_shaving": ["set_peak_shaving", "restore_peak_shaving"],
+    "bat_supply_grid_cut": ["set_bat_supply_grid_cut", "restore_bat_supply_grid_cut"],
     "priority_profile": ["apply_priority_profile", "restore_priority_profile"],
     "pi30_thresholds": ["set_pi30_thresholds", "restore_pi30_thresholds"],
     "must_thresholds": ["set_must_thresholds", "restore_must_thresholds"],
     "smg_soc_thresholds": ["set_smg_soc_thresholds", "restore_smg_soc_thresholds"],
+    "srne_schedule": ["set_srne_schedule", "restore_srne_schedule"],
     "p17_thresholds": ["set_p17_hold", "restore_p17_hold"],
     "ev_charger": []
   },
