@@ -88,6 +88,7 @@ from .keystore import (
 )
 from .lifecycle import DEPROVISIONED, LifecycleState
 from .local_pairing import PAIRING_PHONE_KEY
+from .matter.setup import async_start_matter_host
 from .mqtt_control import MqttControlState
 from .mqtt_wake import run_loop as run_mqtt_wake_loop
 from .ocpp.setup import async_start_ocpp_host, lan_ip_source
@@ -1195,6 +1196,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     mqtt_wake_task = None
     ocpp_host = None
     tuya_host = None
+    matter_host = None
     scheduler_task = None
     settings_sync_task = None
     charge_cap_task = None
@@ -1378,6 +1380,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except Exception:  # noqa: BLE001 - Tuya never blocks setup
             _LOGGER.exception("Tuya host did not start")
             tuya_host = None
+        # The Matter Wi-Fi sockets paired through this Home Assistant's own
+        # Matter integration, under the same rules.
+        try:
+            matter_host = await async_start_matter_host(
+                hass, entry.entry_id, api_client, api_key, cloud=not true_island
+            )
+        except Exception:  # noqa: BLE001 - Matter never blocks setup
+            _LOGGER.exception("Matter host did not start")
+            matter_host = None
 
     if loops_active and not true_island:
         # The cloud loops. A true island starts none of them: a local-only
@@ -1459,6 +1470,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 control=control,
                 ocpp_host=ocpp_host,
                 tuya_host=tuya_host,
+                matter_host=matter_host,
                 lan_ip=lan_ip_source(hass) if ocpp_host is not None else None,
             ),
             name="svitgrid_command_poller",
@@ -1793,6 +1805,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "mqtt_wake_task": mqtt_wake_task,
         "ocpp_host": ocpp_host,
         "tuya_host": tuya_host,
+        "matter_host": matter_host,
         "scheduler_task": scheduler_task,
         "settings_sync_task": settings_sync_task,
         "charge_cap_task": charge_cap_task,
@@ -1880,6 +1893,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if tuya_host is not None:
         with contextlib.suppress(Exception):
             await tuya_host.stop()
+    matter_host = state.get("matter_host")
+    if matter_host is not None:
+        with contextlib.suppress(Exception):
+            await matter_host.stop()
     schedules = hass.data.get(DOMAIN, {}).get("outage_schedules")
     if isinstance(schedules, dict):
         schedules.pop(household_key(entry), None)

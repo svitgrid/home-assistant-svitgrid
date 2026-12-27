@@ -923,3 +923,29 @@ async def test_post_tuya_readings_posts_the_batch_and_returns_the_status():
     url = session.post.call_args.args[0]
     assert url == "https://api.example/api/v3/executors/smart-devices/readings"
     assert session.post.call_args.kwargs["json"] == {"readings": readings}
+
+
+async def test_get_matter_setup_code_reads_the_pairing_with_the_device_key(caplog):
+    session, _ = _mock_session_with_response(200, {"setupCode": "34970112332"})
+    client = SvitgridApiClient(session, api_base="https://api.example")
+    assert await client.get_matter_setup_code("dev-key", "p1") == (200, "34970112332")
+    url = session.get.call_args.args[0]
+    assert url == "https://api.example/api/v3/executors/matter/pairing/p1"
+    assert session.get.call_args.kwargs["headers"] == {"x-api-key": "dev-key"}
+    assert "34970112332" not in caplog.text
+
+
+async def test_get_matter_setup_code_answers_a_refusal_without_a_code():
+    session, _ = _mock_session_with_response(404, {"code": "not_found"})
+    client = SvitgridApiClient(session, api_base="https://api.example")
+    assert await client.get_matter_setup_code("dev-key", "p1") == (404, None)
+
+
+async def test_post_matter_pairing_result_returns_the_status():
+    session, _ = _mock_session_with_response(503, {})
+    client = SvitgridApiClient(session, api_base="https://api.example")
+    result = {"ok": False, "reason": "timeout"}
+    assert await client.post_matter_pairing_result("dev-key", "p1", result) == 503
+    url = session.post.call_args.args[0]
+    assert url == "https://api.example/api/v3/executors/matter/pairing/p1/result"
+    assert session.post.call_args.kwargs["json"] == result

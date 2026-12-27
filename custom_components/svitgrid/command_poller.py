@@ -196,6 +196,7 @@ async def process_command(
     ocpp_host: Any | None = None,
     device_id: str | None = None,
     tuya_host: Any | None = None,
+    matter_host: Any | None = None,
 ) -> None:
     """Process one polled command. Three dispatch arms:
       1. Internal trust commands (add_trusted_key, revoke_trusted_key) —
@@ -1259,7 +1260,16 @@ async def process_command(
     # A rule or an event of an Anern on its Wi-Fi stick (svitgrid D-3743). Two
     # of its commands are for no other inverter of this add-on.
     rule_executor = _anern_rule_executor(cmd_type, command, executors_by_inverter)
-    if cmd_type in DISPATCHABLE_COMMANDS or tuya_set_state or rule_executor is not None:
+    # A Matter Wi-Fi socket's names its Matter node, and takes the same checks.
+    matter_set_state = (
+        cmd_type == "set_state" and matter_host is not None and bool(command.get("matterNodeId"))
+    )
+    if (
+        cmd_type in DISPATCHABLE_COMMANDS
+        or tuya_set_state
+        or matter_set_state
+        or rule_executor is not None
+    ):
         payload = command.get("payload") or {}
         inverter_id = payload.get("inverterId")
         # svitgrid D-1939: the signature covers `signedEventData` only, and
@@ -1357,6 +1367,18 @@ async def process_command(
             await _run_tuya_set_state(
                 command=command,
                 tuya_host=tuya_host,
+                api_client=api_client,
+                api_key=api_key,
+                our_private_key=our_private_key,
+                our_signing_key_id=our_signing_key_id,
+                executor_version=executor_version,
+                envelope_report=envelope_report,
+            )
+            return
+        if matter_set_state:
+            await _run_matter_set_state(
+                command=command,
+                matter_host=matter_host,
                 api_client=api_client,
                 api_key=api_key,
                 our_private_key=our_private_key,
@@ -1638,6 +1660,75 @@ async def _run_tuya_set_state(
     await _send_signed_ack(success=True, result=result, **ack)
 
 
+def _signed_socket_state(command: dict[str, Any]) -> bool | None:
+    """The state a socket's `set_state` may set, or None to refuse it.
+
+    A tap signs `on` and its `smartDeviceId` at the top level of the event, and
+    an island event signs `on` under `payload`. What is signed runs, whatever
+    the unsigned copies say. A rule's event signs neither, only that it may
+    send `set_state`, so the command's own `payload.on` runs, as for a Tuya
+    socket."""
+    signed = command["signedEventData"]
+    if signed.get("smartDeviceId", command.get("smartDeviceId")) != command.get("smartDeviceId"):
+        return None
+    stated = [
+        part["on"]
+        for part in (signed, signed.get("payload"))
+        if isinstance(part, dict) and "on" in part
+    ]
+    if not stated:
+        payload = command.get("payload")
+        stated = [payload.get("on") if isinstance(payload, dict) else None]
+    on = stated[0]
+    return on if isinstance(on, bool) and all(value is on for value in stated) else None
+
+
+async def _run_matter_set_state(
+    *,
+    command: dict[str, Any],
+    matter_host: Any,
+    api_client: SvitgridApiClient,
+    api_key: str,
+    our_private_key: ec.EllipticCurvePrivateKey,
+    our_signing_key_id: str,
+    executor_version: str,
+    envelope_report: dict | None,
+) -> None:
+    """Switches a Matter Wi-Fi socket and acks the result: `unknown_socket`,
+    `socket_not_found` or `socket_timeout` when it fails, `command_mismatch`
+    when the signed event is for another socket or states no single value."""
+    from .matter.adapter import MatterFailure
+
+    cmd_id = command["commandId"]
+    ack = {
+        "api_client": api_client,
+        "api_key": api_key,
+        "command_id": cmd_id,
+        "our_private_key": our_private_key,
+        "our_signing_key_id": our_signing_key_id,
+        "executor_version": executor_version,
+        "envelope_check": envelope_report,
+    }
+    on = _signed_socket_state(command)
+    if on is None:
+        _LOGGER.warning("Refusing Matter set_state %s: command_mismatch", cmd_id)
+        await _send_signed_ack(success=False, rejected=True, reason="command_mismatch", **ack)
+        return
+    try:
+        result = await matter_host.execute_set_state(str(command.get("smartDeviceId") or ""), on)
+    except MatterFailure as err:
+        _LOGGER.warning("Matter set_state %s failed: %s", cmd_id, err.reason)
+        await _send_signed_ack(success=False, rejected=False, reason=err.reason, **ack)
+        return
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.exception("Matter set_state %s failed", cmd_id)
+        await _send_signed_ack(
+            success=False, rejected=False, reason=f"executor_error: {err}", **ack
+        )
+        return
+    await _send_signed_ack(success=True, result=result, **ack)
+
+
 async def _process_charger_command(
     *,
     command: dict[str, Any],
@@ -1860,6 +1951,7 @@ async def run_loop(
     control: Any = None,  # MqttControlState; None acceptable
     ocpp_host: Any = None,  # ocpp.host.OcppHost; None on a host without OCPP
     tuya_host: Any = None,  # tuya.host.TuyaHost; None on a host without it
+    matter_host: Any = None,  # matter.host.MatterHost; None on a host without it
     lan_ip: Any = None,  # async () -> str | None, sent as X-Lan-Ip
 ) -> None:
     """Polling coroutine. Exits when hass.is_stopping becomes True.
@@ -1931,6 +2023,7 @@ async def run_loop(
             control=control,
             ocpp_host=ocpp_host,
             tuya_host=tuya_host,
+            matter_host=matter_host,
             lan_ip=lan_ip,
         )
     finally:
@@ -1961,6 +2054,7 @@ async def _run_loop_body(
     control: Any = None,
     ocpp_host: Any = None,
     tuya_host: Any = None,
+    matter_host: Any = None,
     lan_ip: Any = None,
 ) -> None:
     """`run_loop` after the trusted keys are seeded: resync, then poll."""
@@ -2132,6 +2226,11 @@ async def _run_loop_body(
             # svitgrid D-4127: and the Tuya Wi-Fi sockets this host controls.
             if tuya_host is not None and isinstance(config, dict):
                 await tuya_host.apply_config(config.get("tuyaSockets"))
+            # And the Matter ones it paired, with a pairing that waits for it.
+            if matter_host is not None and isinstance(config, dict):
+                await matter_host.apply_config(
+                    config.get("matterSockets"), config.get("matterPairing")
+                )
             # The poll carries the server's cadence too: the fallback when a
             # config push was lost, and the only cadence channel an
             # MQTT-primary install hears from between HTTP acks.
@@ -2179,6 +2278,7 @@ async def _run_loop_body(
                     envelope_enforce=resp.get("envelopeEnforce") is True,
                     ocpp_host=ocpp_host,
                     tuya_host=tuya_host,
+                    matter_host=matter_host,
                     device_id=(entry_data or {}).get("edge_device_id"),
                 )
         except DeviceEvicted:

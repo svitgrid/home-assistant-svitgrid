@@ -41,6 +41,10 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/edge-devices/{device_id}/register-snapshot",
+      "method": "POST"
+    },
+    {
       "path": "/api/v1/edge-devices/{device_id}/sensor-readings",
       "method": "POST"
     },
@@ -81,6 +85,10 @@
       "method": "POST"
     },
     {
+      "path": "/api/v3/executors/ocpp-relay",
+      "method": "POST"
+    },
+    {
       "path": "/api/v3/executors/chargers/commands/{command_id}/ack",
       "method": "POST"
     },
@@ -91,6 +99,18 @@
     {
       "path": "/api/v3/executors/smart-devices/{smart_device_id}/tuya-key",
       "method": "GET"
+    },
+    {
+      "path": "/api/v3/executors/matter/pairing/{pairing_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v3/executors/matter/pairing/{pairing_id}/grant",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v3/executors/matter/pairing/{pairing_id}/result",
+      "method": "POST"
     }
   ]
 }
