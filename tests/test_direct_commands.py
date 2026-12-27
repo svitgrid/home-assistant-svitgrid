@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from custom_components.svitgrid import command_poller
 from custom_components.svitgrid import direct_commands as module
 from custom_components.svitgrid.api_client import CommandAckFailed
 from custom_components.svitgrid.command_ledger import CommandLedger, LedgerFile
@@ -613,3 +614,79 @@ async def test_a_charger_command_cut_by_a_restart(tmp_path):
     body = rig.api.ack_charger_command.await_args.args[2]
     assert body["status"] == "failed" and body["error"] == "restarted_before_answer"
     await rig.stop()
+
+
+# ── a command that ends beside the loop ──────────────────────────────
+
+
+class Stick:
+    """An executor that waits for its Wi-Fi stick, then writes."""
+
+    waits_for_stick = True
+
+    def __init__(self):
+        self.back = asyncio.Event()
+        self.writes = 0
+
+    async def dispatch_rule(self, _id, _name, _payload):
+        await self.back.wait()
+        self.writes += 1
+        return True, {"done": 1}
+
+
+@pytest.fixture
+def stick(monkeypatch, rig):
+    stick = Stick()
+    monkeypatch.setattr(
+        command_poller,
+        "_anern_rule_executor",
+        lambda name, *_: stick if name == "set_battery_charge" else None,
+    )
+    return stick
+
+
+@pytest.mark.parametrize("way", ["send", "poll"])
+async def test_a_write_that_waits_for_its_stick_is_answered_once_it_ends(rig, stick, way):
+    """An answer before the write ends would say "failed". The server could
+    then send the command again, and the inverter would be written twice."""
+    await getattr(rig, way)(write())
+    assert rig.ledger.find("write").running
+    assert rig.done("write") == [] and rig.acked() == []
+    await rig.send(write())
+    await rig.poll(write())
+    stick.back.set()
+    await rig.settle()
+    assert stick.writes == 1
+    (answer,) = rig.done("write") or rig.acked()
+    assert answer["success"] is True and answer["result"] == {"done": 1}
+
+
+async def test_a_waiting_write_does_not_hold_up_a_tap(rig, stick):
+    await rig.send(write())
+    await rig.send(tap())
+    assert rig.writes == [("sock-1", True)] and stick.writes == 0
+
+
+async def test_a_waiting_write_that_a_reload_cut_is_answered_and_not_repeated(rig, stick):
+    await rig.send(write())
+    await rig.stop()
+    await rig.start(same_process=True)
+    stick.back.set()
+    await rig.poll(write())
+    assert stick.writes == 0
+    assert {a["result"]["error"] for a in rig.acked()} == {"restarted_before_answer"}
+
+
+async def test_work_beside_the_loop_that_ends_without_an_answer_is_answered(
+    rig, stick, monkeypatch
+):
+    async def silent(**_):
+        await stick.back.wait()
+
+    monkeypatch.setattr(command_poller, "_run_on_executor", silent)
+    await rig.send(write())
+    assert rig.done("write") == []
+    stick.back.set()
+    await rig.settle()
+    (done,) = rig.done("write")
+    assert done["success"] is False and done["reason"] == "executor_error: no answer"

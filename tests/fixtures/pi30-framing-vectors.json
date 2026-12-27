@@ -1,0 +1,161 @@
+{
+  "_comment": [
+    "PI30 framing conformance vectors. Generated from tools/voltronic-probe/pi30.py,",
+    "which is the reference implementation and the tool that produced the research.",
+    "Every host that frames PI30 asserts against THIS FILE, so three",
+    "implementations cannot agree only by having been typed the same week.",
+    "crcCheck is the published CRC-16/XMODEM check value, not a self-derived one.",
+    "Entries with synthetic:true are NOT real PI30 traffic. They exist because a fixture set of only real commands can leave a branch unexercised: three CRC-collision probes, one each for 0x28, 0x0D and 0x0A, and one response whose payload is padded so that the trim is pinned rather than assumed. Before that padded vector existed, every response carried a bare payload, so a host that did not trim at all passed the whole set \u2014 the same shape as the capture where every frame held exactly one colon and partition/rpartition were indistinguishable."
+  ],
+  "crcCheck": {
+    "input": "123456789",
+    "crc": 12739
+  },
+  "requests": [
+    {
+      "command": "QPI",
+      "crc": 48812,
+      "frameHex": "515049beac0d",
+      "stuffed": false,
+      "synthetic": false
+    },
+    {
+      "command": "QID",
+      "crc": 55018,
+      "frameHex": "514944d6ea0d",
+      "stuffed": false,
+      "synthetic": false
+    },
+    {
+      "command": "QGMN",
+      "crc": 18728,
+      "frameHex": "51474d4e49290d",
+      "stuffed": true,
+      "synthetic": false
+    },
+    {
+      "command": "QMN",
+      "crc": 47972,
+      "frameHex": "514d4ebb640d",
+      "stuffed": false,
+      "synthetic": false
+    },
+    {
+      "command": "QPIGS",
+      "crc": 47017,
+      "frameHex": "5150494753b7a90d",
+      "stuffed": false,
+      "synthetic": false
+    },
+    {
+      "command": "QPIGS2",
+      "crc": 26669,
+      "frameHex": "515049475332682d0d",
+      "stuffed": false,
+      "synthetic": false
+    },
+    {
+      "command": "QMOD",
+      "crc": 18881,
+      "frameHex": "514d4f4449c10d",
+      "stuffed": false,
+      "synthetic": false
+    },
+    {
+      "command": "QPIRI",
+      "crc": 63572,
+      "frameHex": "5150495249f8540d",
+      "stuffed": false,
+      "synthetic": false
+    },
+    {
+      "command": "QPIWS",
+      "crc": 46298,
+      "frameHex": "5150495753b4da0d",
+      "stuffed": false,
+      "synthetic": false
+    },
+    {
+      "command": "QVFW",
+      "crc": 25241,
+      "frameHex": "5156465762990d",
+      "stuffed": false,
+      "synthetic": false
+    },
+    {
+      "command": "QFLAG",
+      "crc": 39028,
+      "frameHex": "51464c414798740d",
+      "stuffed": false,
+      "synthetic": false
+    },
+    {
+      "command": "QDI",
+      "crc": 28955,
+      "frameHex": "514449711b0d",
+      "stuffed": false,
+      "synthetic": false
+    },
+    {
+      "command": "QBEQI",
+      "crc": 11945,
+      "frameHex": "51424551492ea90d",
+      "stuffed": false,
+      "synthetic": false
+    },
+    {
+      "command": "BB",
+      "crc": 808,
+      "frameHex": "424203290d",
+      "stuffed": true,
+      "synthetic": true
+    },
+    {
+      "command": "GM",
+      "crc": 3378,
+      "frameHex": "474d0e320d",
+      "stuffed": true,
+      "synthetic": true
+    },
+    {
+      "command": "DF",
+      "crc": 59658,
+      "frameHex": "4446e90b0d",
+      "stuffed": true,
+      "synthetic": true
+    }
+  ],
+  "responses": [
+    {
+      "note": "protocol id",
+      "frameHex": "28504933309a0b0d",
+      "payload": "PI30",
+      "isError": false
+    },
+    {
+      "note": "a QPIGS-shaped prefix",
+      "frameHex": "283233302e302035302e30203233302e302035302e30e9740d",
+      "payload": "230.0 50.0 230.0 50.0",
+      "isError": false
+    },
+    {
+      "note": "refusal",
+      "frameHex": "284e414b73730d",
+      "payload": "NAK",
+      "isError": true
+    },
+    {
+      "note": "acknowledgement",
+      "frameHex": "2841434b39200d",
+      "payload": "ACK",
+      "isError": false
+    },
+    {
+      "note": "padded payload (synthetic)",
+      "frameHex": "2820203233302e302035302e3009202d430d",
+      "payload": "230.0 50.0",
+      "isError": false,
+      "synthetic": true
+    }
+  ]
+}

@@ -30,7 +30,7 @@ from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 
-from . import local_pairing
+from . import island_lan, local_pairing, signed_requests
 from .api_client import async_integration_version
 from .bms_lan import BMS_LAN_VIEWS
 from .board_lan import BOARD_LAN_VIEWS
@@ -46,6 +46,7 @@ from .const import (
 from .edge_api import EDGE_VIEWS
 from .entry_reload import update_entry_skipping_listener_reload
 from .eybond_at.smg_settings import WINDOW_BASE
+from .harvest.event_evaluator import is_event_in_window, is_quick_override
 from .harvest.event_scheduler_loop import (
     REMOVAL_DELETE,
     REMOVAL_DISABLE,
@@ -160,6 +161,38 @@ class _BaseView(HomeAssistantView):
         return island_request_authorized(request, island_keys)
 
 
+def _quick_journey_event(event: dict, now: datetime, tz: str) -> dict | None:
+    """Expose only the dashboard fields of a current island override."""
+    if not is_quick_override(event) or not event.get("enabled", True):
+        return None
+    state = event.get("executionState") or {}
+    if state.get(REMOVAL_KEY) or not is_event_in_window(event["schedule"], now, tz):
+        return None
+    status = state.get("status", "idle")
+    # A save confirms delivery to Home Assistant. The scheduler records
+    # active only after the inverter's dispatcher succeeds.
+    card = {
+        "id": event["id"],
+        "inverterId": event["inverterId"],
+        "source": event["source"],
+        "mode": event["mode"],
+        "status": status,
+    }
+    if status == "active":
+        card.update(stage="running", progress="confirmed")
+    elif state.get("dispatchFailures"):
+        error = state.get("lastCommandError") or {}
+        card.update(stage="failed", progress="failed", result={"error": error.get("reason")})
+    elif status == "idle":
+        card.update(stage="starting", progress="delivered")
+    else:
+        return None
+    target = (event.get("config") or {}).get("targetSoc")
+    if event["mode"] == "battery_charge" and type(target) in (int, float) and 0 < target <= 100:
+        card["driving"] = {"metric": "soc", "direction": "up", "target": target}
+    return card
+
+
 class SvitgridLiveView(_BaseView):
     url = "/api/svitgrid/live"
     name = "api:svitgrid:live"
@@ -167,7 +200,32 @@ class SvitgridLiveView(_BaseView):
     async def get(self, request):
         if not await self._authorize(request):
             return web.Response(status=401)
-        return self.json({"inverters": await self._store.live_snapshot()})
+        response = {"inverters": await self._store.live_snapshot()}
+        event_store = request.app["hass"].data.get(DOMAIN, {}).get("event_store")
+        if event_store is None or getattr(self._store, "cloud_ingest_enabled", True):
+            return self.json(response)
+        try:
+            events = await event_store.async_list_events()
+        except Exception:  # noqa: BLE001
+            _LOGGER.warning("Cannot read island event progress", exc_info=True)
+            return self.json(response)
+
+        now, tz = datetime.now(UTC), _hass_tz(request) or "UTC"
+        cards = []
+        for event in events:
+            try:
+                card = _quick_journey_event(event, now, tz)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                # One malformed schedule must not hide the other live data.
+                continue
+            if card is not None:
+                cards.append(card)
+        if cards:
+            journey = {"events": cards}
+            if any(card["stage"] == "starting" for card in cards):
+                journey["pollHint"] = {"pollEverySec": 15, "reason": "starting"}
+            response["journey"] = journey
+        return self.json(response)
 
 
 class SvitgridTodayView(_BaseView):
@@ -739,8 +797,10 @@ class SvitgridCommandsView(HomeAssistantView):
 
     Auth: island key ONLY (no HA session bypass).
     Body: {command, payload, signingKeyId, signedEventData, signature, commandId?}.
-    Replay protection: in-memory TTL dict keyed on commandId (5-min window),
-    then the signed `nonce` and `ts` (`signed_write_freshness_error`).
+    Replay protection: the answers kept by commandId (5-min window, also over a
+    restart: `signed_requests.py`), then the signed `nonce` and `ts`
+    (`signed_write_freshness_error`). An executor that `repeats_answer` has its
+    first answer given again.
     Dispatch: executors aggregated from all config entries in hass.data[DOMAIN].
     """
 
@@ -749,8 +809,12 @@ class SvitgridCommandsView(HomeAssistantView):
     requires_auth = False
 
     def __init__(self) -> None:
-        # commandId → monotonic timestamp of first dispatch
-        self._seen_commands: dict[str, float] = {}
+        # commandId → when it began, what was signed, and its answer once there
+        # is one. Only for an executor that `repeats_answer`.
+        self._answers: dict[str, tuple[float, tuple[str, dict], asyncio.Task]] = {}
+        # From the look for an earlier answer until this command's own is on
+        # its way: two copies that arrive together must not both pass.
+        self._taking = asyncio.Lock()
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -771,16 +835,51 @@ class SvitgridCommandsView(HomeAssistantView):
                 merged.update(value["executors_by_inverter"])
         return merged
 
-    def _prune_seen(self, now: float) -> None:
-        """Lazily remove expired dedupe entries."""
-        expired = [k for k, ts in self._seen_commands.items() if now - ts > _DEDUPE_TTL_S]
-        for k in expired:
-            del self._seen_commands[k]
+    def _prune_answers(self, now: float) -> None:
+        """Lazily remove expired answers."""
+        for k in [k for k, (ts, _, _) in self._answers.items() if now - ts > _DEDUPE_TTL_S]:
+            del self._answers[k]
 
     @staticmethod
     def _json_error(status: int, error: str, **extra) -> web.Response:
         body = json.dumps({"error": error, **extra})
         return web.Response(status=status, text=body, content_type="application/json")
+
+    @staticmethod
+    async def _answer_of(executor, command: str, payload: dict, journal) -> tuple[int, dict]:
+        """Run a command and return the answer to give, as a status and a body."""
+        try:
+            result = await executor.dispatch(command, payload)
+        except NotImplementedError:
+            await journal("rejected", {"error": "unsupported"})
+            return 422, {"error": "unsupported"}
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.exception("The command %s failed", command)
+            await journal("failed", {"error": "executor_error", "detail": str(exc)})
+            return 502, {"error": "executor_error", "detail": str(exc)}
+        await journal("executed" if result.get("ok") else "failed", result)
+        return 200, {"ok": True, "result": result}
+
+    async def _answer_and_keep(
+        self, hass, executor, signed: tuple[str, dict], journal, command_id
+    ) -> tuple[int, dict]:
+        status, body = await self._answer_of(executor, *signed, journal)
+        await self._keep_answer(hass, command_id, signed, status, body)
+        return status, body
+
+    @staticmethod
+    async def _keep_answer(hass, command_id, signed, status: int, body: dict) -> None:
+        if command_id is not None:
+            await signed_requests.async_keep_answer(
+                hass,
+                f"command:{command_id}",
+                {"signed": signed, "status": status, "body": body},
+                now_ms=island_lan._now_ms(),
+            )
+
+    @staticmethod
+    def _answered(status: int, body: dict) -> web.Response:
+        return web.Response(status=status, text=json.dumps(body), content_type="application/json")
 
     def _bind_relayed_event(self, hass, event: dict, payload) -> dict | web.Response:
         """Bind the top-level payload to a board event the app signed.
@@ -926,6 +1025,7 @@ class SvitgridCommandsView(HomeAssistantView):
             or not signing_key_id
             or signed_event_data is None
             or not signature
+            or not signed_requests.storable(command_id)
         ):
             return self._json_error(400, "bad_request")
 
@@ -964,40 +1064,8 @@ class SvitgridCommandsView(HomeAssistantView):
         # --- Replay protection ---
         # A retry of the same commandId within five minutes is answered, not
         # run again. Anything else must carry a fresh signed nonce and ts.
-        now = time.monotonic()
-        if command_id is not None:
-            self._prune_seen(now)
-            if command_id in self._seen_commands:
-                return self.json({"ok": True, "deduped": True})
-        stale = signed_write_freshness_error(hass, signed_event_data, "POST /commands")
-        if stale is not None:
-            return stale
-
-        # --- Integration-level commands (no inverter, no executor) ---
-        # Branch BEFORE the executor lookup: these act on the ConfigEntry, and
-        # would otherwise 404 on the inverterId they legitimately don't carry.
-        # Auth above is unchanged and already enforced — island key + admin
-        # signature + signed/top-level binding — so the LAN alone is never
-        # sufficient to reach this.
-        if signed_command in INTEGRATION_COMMANDS:
-            response = await self._apply_integration_command(hass, signed_command, signed_payload)
-            if response.status == 200 and command_id is not None:
-                self._seen_commands[command_id] = now
-            return response
-
-        # --- Dispatch using the signed values (authoritative source) ---
+        signed = (signed_command, signed_payload)
         inverter_id = signed_payload.get("inverterId")
-        executors = self._get_executors(hass)
-        executor = executors.get(inverter_id)
-
-        if executor is None:
-            return self._json_error(404, "unknown_inverter")
-
-        # Only an executor that relays the command to a device which checks
-        # the phone's signature itself gets it; every other executor is
-        # called exactly as before. `type(...) is bool`, because a mock's
-        # attribute is truthy.
-        relays = getattr(executor, "relays_signature", None)
         journal = hass.data.get(DOMAIN, {}).get("operations_journal")
 
         async def _journal(status: str, result) -> None:
@@ -1013,6 +1081,69 @@ class SvitgridCommandsView(HomeAssistantView):
                 executed_at=now_iso(),
             )
 
+        task = None
+        async with self._taking:
+            if command_id is not None:
+                self._prune_answers(time.monotonic())
+                if command_id in self._answers:
+                    _, first, task = self._answers[command_id]
+                else:
+                    kept = await signed_requests.async_answer(
+                        hass, f"command:{command_id}", now_ms=island_lan._now_ms()
+                    )
+                    if kept is not None:
+                        # The id itself is not signed.
+                        if kept["signed"] not in (None, list(signed)):
+                            return self._json_error(409, "command_id_reused")
+                        return self._answered(kept["status"], kept["body"] | {"deduped": True})
+            deduped = task is not None
+            if deduped and first != signed:
+                return self._json_error(409, "command_id_reused")
+            if not deduped:
+                stale = await signed_write_freshness_error(
+                    hass, signed_event_data, "POST /commands"
+                )
+                if stale is not None:
+                    return stale
+                executor = self._get_executors(hass).get(inverter_id)
+                if (
+                    signed_command not in INTEGRATION_COMMANDS
+                    and getattr(executor, "repeats_answer", None) is True
+                ):
+                    # In a task of its own, and stored before it ends: the app
+                    # can hang up on a slow write and ask again, and the setter
+                    # must not leave twice.
+                    task = hass.async_create_background_task(
+                        self._answer_and_keep(hass, executor, signed, _journal, command_id),
+                        name="svitgrid_command",
+                    )
+                    if command_id is not None:
+                        self._answers[command_id] = (time.monotonic(), signed, task)
+        if task is not None:
+            status, answer = await asyncio.shield(task)
+            return self._answered(status, answer | {"deduped": True} if deduped else answer)
+
+        # --- Integration-level commands (no inverter, no executor) ---
+        # Branch BEFORE the executor lookup: these act on the ConfigEntry, and
+        # would otherwise 404 on the inverterId they legitimately don't carry.
+        # Auth above is unchanged and already enforced — island key + admin
+        # signature + signed/top-level binding — so the LAN alone is never
+        # sufficient to reach this.
+        if signed_command in INTEGRATION_COMMANDS:
+            response = await self._apply_integration_command(hass, signed_command, signed_payload)
+            if response.status == 200:
+                await self._keep_answer(hass, command_id, None, 200, {"ok": True})
+            return response
+
+        # --- Dispatch using the signed values (authoritative source) ---
+        if executor is None:
+            return self._json_error(404, "unknown_inverter")
+
+        # Only an executor that relays the command to a device which checks
+        # the phone's signature itself gets it; every other executor is
+        # called exactly as before. `type(...) is bool`, because a mock's
+        # attribute is truthy.
+        relays = getattr(executor, "relays_signature", None)
         try:
             if type(relays) is bool and relays:
                 result = await executor.dispatch(
@@ -1033,9 +1164,8 @@ class SvitgridCommandsView(HomeAssistantView):
             await _journal("failed", {"error": "executor_error", "detail": str(exc)})
             return self._json_error(502, "executor_error", detail=str(exc))
 
-        # Record commandId on success
-        if command_id is not None:
-            self._seen_commands[command_id] = now
+        # Only a success is kept: a failed command may be sent again.
+        await self._keep_answer(hass, command_id, None, 200, {"ok": True})
 
         await _journal("executed", result)
         return self.json({"ok": True, "result": result})
@@ -1309,7 +1439,7 @@ class SvitgridEventsView(_IslandEventViewMixin, HomeAssistantView):
         if event_store is None:
             return self._json_error(503, "event_store_unavailable")
 
-        stale = signed_write_freshness_error(hass, signed_event_data, "POST /events")
+        stale = await signed_write_freshness_error(hass, signed_event_data, "POST /events")
         if stale is not None:
             return stale
 
@@ -1414,7 +1544,7 @@ class SvitgridEventDetailView(_IslandEventViewMixin, HomeAssistantView):
         if event_store is None:
             return self._json_error(503, "event_store_unavailable")
 
-        stale = signed_write_freshness_error(hass, signed_event_data, "PUT /events/{id}")
+        stale = await signed_write_freshness_error(hass, signed_event_data, "PUT /events/{id}")
         if stale is not None:
             return stale
 
@@ -1472,7 +1602,7 @@ class SvitgridEventDetailView(_IslandEventViewMixin, HomeAssistantView):
         if event_store is None:
             return self._json_error(503, "event_store_unavailable")
 
-        stale = signed_write_freshness_error(hass, signed_event_data, "DELETE /events/{id}")
+        stale = await signed_write_freshness_error(hass, signed_event_data, "DELETE /events/{id}")
         if stale is not None:
             return stale
 

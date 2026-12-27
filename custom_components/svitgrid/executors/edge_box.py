@@ -37,7 +37,7 @@ from ..eybond_at.smg_settings import (
 from ..harvest.brand_commands import brand_kind, is_smg_priority_inverter
 from ..harvest.srne_settings import CATALOGUE as SRNE_CATALOGUE
 from ..harvest.srne_settings import SRNE_MODELS
-from ..settings_read_plan import ANENJI_MODELS
+from ..settings_read_plan import ANENJI_MODELS, ANERN_MODELS
 from ..settings_sync import SMG_IDENTITY_CONFLICT
 from .base import BaseExecutor
 
@@ -133,6 +133,9 @@ class EdgeBoxExecutor(BaseExecutor):
         settings_for: Callable[[str], Awaitable[dict | None]] | None = None,
     ) -> None:
         self._inverter = inverter
+        # An Anern has settings of its own under the names of SMG II ones, and
+        # no rule or calendar event writes to it (svitgrid D-3743).
+        self.manual_only = (inverter or {}).get("modelId") in ANERN_MODELS
         self._settings_for = settings_for
         self._store = store
         self._queue = queue
@@ -195,12 +198,17 @@ class EdgeBoxExecutor(BaseExecutor):
                 raise NotImplementedError("unsupported_srne_firmware")
         protection = False
         require_readback = False
-        if command_name == "set_inverter_setting" and payload.get("setting") in (
-            "backlight",
-            "autoReturn",
-            "buzzerModeA11",
-            "powerSavingA11",
-            *MANUAL_SMG_BY_KEY,
+        if (
+            command_name == "set_inverter_setting"
+            and not self.manual_only
+            and payload.get("setting")
+            in (
+                "backlight",
+                "autoReturn",
+                "buzzerModeA11",
+                "powerSavingA11",
+                *MANUAL_SMG_BY_KEY,
+            )
         ):
             state = (
                 await self._store.get_edge_box_state(self._device_id)

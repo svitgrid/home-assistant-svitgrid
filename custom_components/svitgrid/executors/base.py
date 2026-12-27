@@ -21,6 +21,16 @@ class BaseExecutor(ABC):
     # `signing=` to `dispatch`.
     relays_signature: bool = False
 
+    # True when `dispatch` is only for the owner, by a signed command on the home
+    # network. A rule, a calendar event and a cloud command are then refused.
+    # An Anern on its Wi-Fi stick takes the cloud's rules through another method
+    # (`Pi30RuleExecutor.dispatch_rule`).
+    manual_only: bool = False
+
+    # True when a repeated command id must get the first answer, and nothing may
+    # be sent again. SvitgridCommandsView keeps the answers.
+    repeats_answer: bool = False
+
     @abstractmethod
     async def set_battery_charge(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Legacy method. Apply a set_battery_charge command's payload to

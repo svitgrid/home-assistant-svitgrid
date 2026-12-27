@@ -4,6 +4,7 @@ run_readings_loop. Inverters without harvest_config keep the entity loop."""
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -31,6 +32,11 @@ def _stub_store_side_effects():
         patch.object(ReadingStore, "prune_inverters_not_in", AsyncMock(return_value=0)),
     ):
         yield
+
+
+async def _journalled(hass, object_id):
+    journal = hass.data[DOMAIN]["operations_journal"]
+    return (await journal.async_list(object_id=object_id))["operations"]
 
 
 def _make_entry(harvest_config):
@@ -287,3 +293,118 @@ async def test_config_entry_command_poller_receives_keystore(hass, enable_custom
     # island X-Island-Key validation path — not None.
     assert ks is not None
     assert ks is hass.data[DOMAIN]["keystore"]
+
+
+@pytest.mark.asyncio
+async def test_only_an_smg_inverter_gets_the_smg_settings(
+    hass, enable_custom_integrations, tmp_path
+):
+    """An Anern shares the hub with an Anenji and has none of its registers.
+    Each harvest loop gets its own routing key (svitgrid D-3743)."""
+    from custom_components.svitgrid import async_setup_entry
+    from custom_components.svitgrid.eybond_at.hub import EybondAtHub
+
+    entry = _make_entry(None)
+    base = {**entry.data["inverters"][0], "entity_map": {}}
+    anenji = {"protocol": "eybond_at", "inverter_serial": "99432604107106"}
+    anern = {
+        "protocol": "eybond_at",
+        "collector_pn": "E50000200000000001",
+        "model_id": "anern_evo_6200",
+    }
+    inverters = [
+        {**base, "inverter_id": "ha-anenji", "harvest_config": anenji},
+        {**base, "inverter_id": "ha-anern", "harvest_config": anern},
+        {**base, "inverter_id": "ha-late", "preset_id": "anern-evo-6200-smartess-v1"},
+    ]
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "inverters": inverters})
+    hass.config.config_dir = str(tmp_path)
+    # A rule's deadline passed while Home Assistant was off.
+    from custom_components.svitgrid.eybond_at.pi30_rules import Hold, Row
+    from custom_components.svitgrid.pi30_holds import pi30_hold_store
+
+    holds = pi30_hold_store(hass)
+    before = Hold("cmd-1", 1_750_000_000_000, {"maxChargeCurrent": Row(60, (80,))})
+    await holds.save("ha-anern", "max_charge_current", before, ())
+
+    loop = "custom_components.svitgrid.eybond_at.setup.run_eybond_harvest_loop"
+    with (
+        patch.object(EybondAtHub, "start", AsyncMock()),
+        patch.object(EybondAtHub, "stop", AsyncMock()),
+        patch(loop, new_callable=AsyncMock) as harvest,
+        patch(
+            "custom_components.svitgrid.run_settings_sync_loop", new_callable=AsyncMock
+        ) as settings_loop,
+        patch("custom_components.svitgrid.run_command_loop", new_callable=AsyncMock),
+        patch("custom_components.svitgrid.run_mqtt_wake_loop", new_callable=AsyncMock),
+        patch("custom_components.svitgrid.run_sender_loop", new_callable=AsyncMock),
+        patch("custom_components.svitgrid.register_views"),
+        patch("custom_components.svitgrid.register_panel", new_callable=AsyncMock),
+        patch("custom_components.svitgrid.remove_panel"),
+        patch.object(
+            hass.config_entries, "async_forward_entry_setups", AsyncMock(return_value=True)
+        ),
+        patch("custom_components.svitgrid.SvitgridApiClient") as mock_cls,
+    ):
+        mock_cls.return_value.get_preset = AsyncMock(return_value=None)
+        assert await async_setup_entry(hass, entry) is True
+        await hass.async_block_till_done()
+
+    state = hass.data[DOMAIN][entry.entry_id]
+    executors = state["executors_by_inverter"]
+    assert {k: type(e).__name__ for k, e in executors.items()} == {
+        "ha-anenji": "EybondSmgSettingsExecutor",
+        "ha-anern": "Pi30RuleExecutor",
+    }
+    # It is looked at from the start, and no command has to wait for that.
+    for _ in range(100):
+        hold, _ended = await holds.state("ha-anern", "max_charge_current")
+        if hold.reached and await _journalled(hass, "ha-anern"):
+            break
+        await asyncio.sleep(0.02)
+    assert hold.reached and hold.rows == before.rows
+    row = (await _journalled(hass, "ha-anern"))[0]
+    assert (row["command"], row["status"]) == ("restore_battery_charge_current", "failed")
+    assert row["result"]["error"] == "pi30_stick_offline"
+    deadlines = state["pi30_deadline_task"]
+    assert not deadlines.done()
+    # What a write read back is what the app is served next.
+    state["settings_snapshots"]["ha-anern"] = {
+        "inverter_id": "ha-anern",
+        "model_id": "anern_evo_6200",
+        "kind": "pi30",
+        "body": {"protocol": "pi30", "qpiri": "old", "qflag": "EaDb"},
+        "read_at": "2026-12-23T00:00:00Z",
+    }
+    executors["ha-anern"]._on_read_back("QFLAG", "EDab")
+    snapshot = state["settings_snapshots"]["ha-anern"]
+    assert snapshot["body"] == {"protocol": "pi30", "qpiri": "old", "qflag": "EDab"}
+    assert snapshot["read_at"] > "2026-12-23T00:00:00Z"
+    # What a command changed is reported by the loop that reports the rest.
+    executors["ha-anern"]._on_changed()
+    assert list(settings_loop.call_args.kwargs["reports"]._due) == ["ha-anern"]
+    keys = [(c.kwargs["inverter_serial"], c.kwargs["collector_pn"]) for c in harvest.call_args_list]
+    assert keys == [("99432604107106", None), (None, "E50000200000000001")]
+    # A refresh reaches both loops, and waits for the writes of its inverter.
+    triggers = state["read_now"]
+    assert set(triggers) == {"ha-anenji", "ha-anern"}
+    for call in harvest.call_args_list:
+        inverter_id = call.kwargs["inverter_id"]
+        assert call.kwargs["read_now"] is triggers[inverter_id]
+        assert triggers[inverter_id].writes is executors[inverter_id].writes
+        assert triggers[inverter_id].is_here() is False
+    # The one that was finished without its stick is asked about.
+    from homeassistant.helpers import issue_registry as ir
+
+    assert [i for d, i in ir.async_get(hass).issues if d == DOMAIN] == [
+        f"stick_not_chosen_{entry.entry_id}_ha-late"
+    ]
+
+    from custom_components.svitgrid import async_unload_entry
+
+    with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock()):
+        await async_unload_entry(hass, entry)
+    await asyncio.gather(deadlines, return_exceptions=True)
+    assert deadlines.cancelled()
+    assert pi30_hold_store(hass) is holds, "a reload keeps what the file has not taken"

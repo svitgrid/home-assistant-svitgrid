@@ -11,6 +11,16 @@ pytest_plugins = ["pytest_homeassistant_custom_component"]
 
 
 @pytest.fixture(autouse=True)
+def _own_signed_requests(tmp_path):
+    """The tests share one configuration folder, and many sign the same nonce."""
+    with patch(
+        "custom_components.svitgrid.signed_requests.db_path",
+        return_value=str(tmp_path / "signed_requests.db"),
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _no_ocpp_listener():
     """A cloud entry's setup starts the OCPP host, which opens port 8887.
 

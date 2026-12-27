@@ -61,18 +61,20 @@
       },
       "eybond_network": {
         "title": "Network settings",
-        "description": "{advice}",
+        "description": "Enter Home Assistant's address on your home network, and the address of the Wi-Fi stick. Your router shows both. Svitgrid still looks everywhere else too, so a stick that gets a new address later is found.",
         "data": {
           "advertised_ip": "Home Assistant's address on your home network",
-          "collector_ip": "Collector's address"
+          "collector_ip": "Address of the Wi-Fi stick"
         }
       },
       "eybond_collector": {
         "title": "Choose the inverter",
-        "description": "These SmartESS collectors are on your network. Each reports its own serial number and how it is wired, so pick the inverter you are adding. Ones you have already configured are not listed.",
+        "description": "These Wi-Fi sticks are on your network and fit {inverter}. An Anern is listed by the PN of its stick and its battery voltage, any other inverter by its serial number and how it is wired. Ones you have already configured are not listed.",
         "data": {
           "inverter_serial": "Inverter",
-          "model_id": "Model id"
+          "collector_pn": "Wi-Fi stick",
+          "model_id": "Model id",
+          "other": "If yours is not on the list"
         }
       },
       "pair_cloud_approval": {
@@ -99,12 +101,90 @@
           "pair_approve_view": "Approve view only",
           "pair_reject": "Reject"
         }
+      },
+      "eybond_wrong_battery": {
+        "title": "This Wi-Fi stick is on another model",
+        "description": "Wi-Fi stick **{stick}** answered, so your network works. Its inverter is made for a {battery} V battery, and {inverter} is not.\n\nIf this is the inverter you have, finish now. Then open Configure, add the model with a {battery} V battery, and remove {inverter}.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_network": "Enter the addresses",
+          "eybond_later": "Finish now and add the Wi-Fi stick later"
+        }
+      },
+      "eybond_wrong_stick": {
+        "title": "This Wi-Fi stick is on another inverter",
+        "description": "Wi-Fi stick **{stick}** answered, so your network works. It is plugged into another kind of inverter, not {inverter}.\n\nCheck that you chose the right model, and that the Wi-Fi stick of {inverter} is on this network.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_network": "Enter the addresses",
+          "eybond_later": "Finish now and add the Wi-Fi stick later"
+        }
+      },
+      "eybond_no_pn": {
+        "title": "The Wi-Fi stick did not tell its PN",
+        "description": "The Wi-Fi stick at **{stick}** answered, so your network works, but it did not tell its PN. Svitgrid needs the PN to know this inverter from another one, so it cannot be added.\n\nUnplug the stick, plug it in again, wait a minute, and search again.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_network": "Enter the addresses",
+          "eybond_later": "Finish now and add the Wi-Fi stick later"
+        }
+      },
+      "eybond_unknown": {
+        "title": "The Wi-Fi stick was not recognized",
+        "description": "The Wi-Fi stick at **{stick}** connected, so your network works, but it did not answer as {inverter} does.\n\nCheck that you chose the right model and that the inverter is on, then search again.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_network": "Enter the addresses",
+          "eybond_later": "Finish now and add the Wi-Fi stick later"
+        }
+      },
+      "eybond_nothing": {
+        "title": "No new Wi-Fi stick found",
+        "description": "No new Wi-Fi stick answered.\n\nCheck that the Wi-Fi stick of {inverter} is plugged in and connected to the same network as Home Assistant, then search again.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_network": "Enter the addresses",
+          "eybond_later": "Finish now and add the Wi-Fi stick later"
+        }
+      },
+      "eybond_network_container": {
+        "title": "Network settings",
+        "description": "Home Assistant sees its own address as {local_ip}, which is a container network. An inverter's Wi-Fi stick cannot reach that address, and it needs to open a connection TO Home Assistant on TCP port {port}.\n\nThe reliable fix is to run the container with host networking (--network=host), which is what Home Assistant's own Docker instructions use. Then this page will not appear again.\n\nOn Docker Desktop for Mac or Windows, host networking does not reach the local network. There, publish the port instead (-p {port}:{port}) and fill in the addresses below.",
+        "data": {
+          "advertised_ip": "Home Assistant's address on your home network",
+          "collector_ip": "Address of the Wi-Fi stick"
+        }
+      },
+      "eybond_network_localhost": {
+        "title": "Network settings",
+        "description": "You opened Home Assistant at {host}, so it cannot tell what address this machine has on your network. That address is exactly what the inverter's Wi-Fi stick needs in order to connect back.\n\nOpen Home Assistant at its network address instead (for example http://192.168.1.34:8123, using this machine's own address) and this page will fill itself in.\n\nOr enter the addresses below to continue here.",
+        "data": {
+          "advertised_ip": "Home Assistant's address on your home network",
+          "collector_ip": "Address of the Wi-Fi stick"
+        }
+      },
+      "eybond_network_silent": {
+        "title": "No Wi-Fi stick answered",
+        "description": "Home Assistant announced itself as {announced} across {subnet} and listened on TCP port {port}. The addresses are already known and working, so there is nothing to correct below.\n\nThat leaves the inverter:\n• It is powered on, and its Wi-Fi stick has joined the network.\n• The Wi-Fi stick answers a ping from another machine on the same network.\n• It is on the same subnet as {subnet}. A Wi-Fi stick on a different subnet or a guest Wi-Fi network cannot be reached.\n\nIf the address of the Wi-Fi stick is known and it is outside that range, enter it below.",
+        "data": {
+          "advertised_ip": "Home Assistant's address on your home network",
+          "collector_ip": "Address of the Wi-Fi stick"
+        }
+      },
+      "eybond_network_unheard": {
+        "title": "No Wi-Fi stick answered",
+        "description": "Home Assistant is announcing from {local_ip} and listening on TCP port {port}.\n\nWorth checking:\n• The inverter is powered on and its Wi-Fi stick is on the same network as Home Assistant.\n• Home Assistant can be reached at {local_ip} from that network. A virtual machine using NAT, or a host-only adapter, is not reachable; use a bridged adapter.\n• The network carries broadcast between the two. If it does not, enter the address of the Wi-Fi stick below to reach it directly.\n• Nothing else is already using port {port} on this machine.",
+        "data": {
+          "advertised_ip": "Home Assistant's address on your home network",
+          "collector_ip": "Address of the Wi-Fi stick"
+        }
       }
     },
     "progress": {
       "waiting_for_mobile": "Open Svitgrid on your phone and enter this code:\n\n# {code}\n\nThis code expires in 5 minutes.",
       "waiting_for_mobile_after_refusal": "Open Svitgrid on your phone and enter this NEW code:\n\n# {code}\n\nThe previous code was refused: the Svitgrid app claimed this Home Assistant without an inverter profile, so the cloud would not create the station. Nothing was created, and that code can no longer be used. Update the Svitgrid app on your phone, then enter the code above. It expires in 5 minutes.",
-      "waiting_for_phone": "Open Svitgrid on the phone you want to add, and choose this Home Assistant. If the app asks for a code, enter:\n\n# {code}\n\nThe phone connects over your home network, without the Svitgrid cloud, and you approve it here. This code expires in 5 minutes."
+      "waiting_for_phone": "Open Svitgrid on the phone you want to add, and choose this Home Assistant. If the app asks for a code, enter:\n\n# {code}\n\nThe phone connects over your home network, without the Svitgrid cloud, and you approve it here. This code expires in 5 minutes.",
+      "eybond_search": "Looking for the Wi-Fi stick of {inverter} on your network.\n\nThis takes about 12 seconds, and up to 45 seconds while a Wi-Fi stick is still being recognized."
     },
     "abort": {
       "not_implemented_yet": "Not yet implemented.",
@@ -115,7 +195,8 @@
       "pairing_refused": "The Svitgrid cloud refused the pairing: {reason}. Start the pairing again for a new code.",
       "pairing_cancelled": "Pairing over your home network stopped after five wrong codes. Start the pairing again for a new code.",
       "already_in_progress": "This pairing has already been completed.",
-      "phone_added": "{device} is connected to this station."
+      "phone_added": "{device} is connected to this station.",
+      "addon_too_old": "The Svitgrid add-on is too old for this inverter: it needs version {minimum} or later, and version {installed} is installed. Update the Svitgrid integration, restart Home Assistant, and start again. Nothing was created, and the code you entered can no longer be used: a new code will be shown."
     },
     "error": {
       "cannot_connect": "Cannot reach the Svitgrid cloud. Check your internet.",
@@ -142,8 +223,8 @@
   "options": {
     "step": {
       "init": {
-        "title": "Edit sensor mappings",
-        "description": "Change which Home Assistant sensor feeds each Svitgrid field. Clear a field to stop sending it. At least one must be set. Saving reloads the integration so changes take effect immediately.",
+        "title": "Manage inverters",
+        "description": "Add an inverter, change the Wi-Fi stick or the sensors of one, or remove one.",
         "data": {
           "batterySoc": "Battery state of charge (%)",
           "batteryPower": "Battery power (W — positive = charging)",
@@ -174,11 +255,17 @@
           "dailyGridExportEnergy": "Daily grid export (kWh)",
           "dailyLoadEnergy": "Daily load energy (kWh)",
           "inverterTemperature": "Inverter temperature (°C)"
+        },
+        "menu_options": {
+          "add_inverter": "Add an inverter (sensors or Wi-Fi stick)",
+          "add_collector_inverter": "Add an inverter with a SmartESS Wi-Fi stick",
+          "edit_inverter": "Edit an inverter",
+          "remove_inverter": "Remove an inverter"
         }
       },
       "add_inverter": {
         "title": "Add inverter",
-        "description": "How is this inverter connected?",
+        "description": "How is this inverter connected? For a Wi-Fi stick, choose only the connection: the next step asks for the model.",
         "data": {
           "connection": "Connection",
           "brand": "Brand",
@@ -190,18 +277,111 @@
       },
       "eybond_network": {
         "title": "Network settings",
-        "description": "{advice}",
+        "description": "Enter Home Assistant's address on your home network, and the address of the Wi-Fi stick. Your router shows both. Svitgrid still looks everywhere else too, so a stick that gets a new address later is found.\n\nEvery Wi-Fi stick of a station calls Home Assistant at the same address. If one already works without a typed address, the address of Home Assistant that you type here is used only for this search.",
         "data": {
           "advertised_ip": "Home Assistant's address on your home network",
-          "collector_ip": "Collector's address"
+          "collector_ip": "Address of the Wi-Fi stick"
         }
       },
       "eybond_collector": {
         "title": "Choose the inverter",
-        "description": "These SmartESS collectors are on your network. Each reports its own serial number and how it is wired, so pick the inverter you are adding. Ones you have already configured are not listed.",
+        "description": "These Wi-Fi sticks are on your network and fit {inverter}. An Anern is listed by the PN of its stick and its battery voltage, any other inverter by its serial number and how it is wired. Ones you have already configured are not listed.",
         "data": {
           "inverter_serial": "Inverter",
-          "model_id": "Model id"
+          "collector_pn": "Wi-Fi stick",
+          "model_id": "Model id",
+          "other": "If yours is not on the list"
+        }
+      },
+      "eybond_wrong_battery": {
+        "title": "This Wi-Fi stick is on another model",
+        "description": "Wi-Fi stick **{stick}** answered, so your network works. Its inverter is made for a {battery} V battery, and {inverter} is not.\n\nIf this is the inverter you have, close this dialog. Then open Configure again, add the model with a {battery} V battery, and remove {inverter} if you have added it.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_network": "Enter the addresses",
+          "eybond_keep": "Keep the current Wi-Fi stick"
+        }
+      },
+      "eybond_wrong_stick": {
+        "title": "This Wi-Fi stick is on another inverter",
+        "description": "Wi-Fi stick **{stick}** answered, so your network works. It is plugged into another kind of inverter, not {inverter}.\n\nCheck that you chose the right model, and that the Wi-Fi stick of {inverter} is on this network.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_network": "Enter the addresses",
+          "eybond_keep": "Keep the current Wi-Fi stick"
+        }
+      },
+      "eybond_no_pn": {
+        "title": "The Wi-Fi stick did not tell its PN",
+        "description": "The Wi-Fi stick at **{stick}** answered, so your network works, but it did not tell its PN. Svitgrid needs the PN to know this inverter from another one, so it cannot be added.\n\nUnplug the stick, plug it in again, wait a minute, and search again.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_network": "Enter the addresses",
+          "eybond_keep": "Keep the current Wi-Fi stick"
+        }
+      },
+      "eybond_unknown": {
+        "title": "The Wi-Fi stick was not recognized",
+        "description": "The Wi-Fi stick at **{stick}** connected, so your network works, but it did not answer as {inverter} does.\n\nCheck that you chose the right model and that the inverter is on, then search again.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_network": "Enter the addresses",
+          "eybond_keep": "Keep the current Wi-Fi stick"
+        }
+      },
+      "eybond_nothing": {
+        "title": "No new Wi-Fi stick found",
+        "description": "No new Wi-Fi stick answered.\n\nCheck that the Wi-Fi stick of {inverter} is plugged in and connected to the same network as Home Assistant, then search again.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_network": "Enter the addresses",
+          "eybond_keep": "Keep the current Wi-Fi stick"
+        }
+      },
+      "add_collector_inverter": {
+        "title": "Add an inverter with a Wi-Fi stick",
+        "description": "Choose the model. Svitgrid then looks for its Wi-Fi stick on your network.",
+        "data": {
+          "preset_id": "Model"
+        }
+      },
+      "eybond_network_container": {
+        "title": "Network settings",
+        "description": "Home Assistant sees its own address as {local_ip}, which is a container network. An inverter's Wi-Fi stick cannot reach that address, and it needs to open a connection TO Home Assistant on TCP port {port}.\n\nThe reliable fix is to run the container with host networking (--network=host), which is what Home Assistant's own Docker instructions use. Then this page will not appear again.\n\nOn Docker Desktop for Mac or Windows, host networking does not reach the local network. There, publish the port instead (-p {port}:{port}) and fill in the addresses below.",
+        "data": {
+          "advertised_ip": "Home Assistant's address on your home network",
+          "collector_ip": "Address of the Wi-Fi stick"
+        }
+      },
+      "eybond_network_localhost": {
+        "title": "Network settings",
+        "description": "You opened Home Assistant at {host}, so it cannot tell what address this machine has on your network. That address is exactly what the inverter's Wi-Fi stick needs in order to connect back.\n\nOpen Home Assistant at its network address instead (for example http://192.168.1.34:8123, using this machine's own address) and this page will fill itself in.\n\nOr enter the addresses below to continue here.",
+        "data": {
+          "advertised_ip": "Home Assistant's address on your home network",
+          "collector_ip": "Address of the Wi-Fi stick"
+        }
+      },
+      "eybond_network_silent": {
+        "title": "No Wi-Fi stick answered",
+        "description": "Home Assistant announced itself as {announced} across {subnet} and listened on TCP port {port}. The addresses are already known and working, so there is nothing to correct below.\n\nThat leaves the inverter:\n• It is powered on, and its Wi-Fi stick has joined the network.\n• The Wi-Fi stick answers a ping from another machine on the same network.\n• It is on the same subnet as {subnet}. A Wi-Fi stick on a different subnet or a guest Wi-Fi network cannot be reached.\n\nIf the address of the Wi-Fi stick is known and it is outside that range, enter it below.\n\nEvery Wi-Fi stick of a station calls Home Assistant at the same address. If one already works without a typed address, the address of Home Assistant that you type here is used only for this search.",
+        "data": {
+          "advertised_ip": "Home Assistant's address on your home network",
+          "collector_ip": "Address of the Wi-Fi stick"
+        }
+      },
+      "eybond_network_unheard": {
+        "title": "No Wi-Fi stick answered",
+        "description": "Home Assistant is announcing from {local_ip} and listening on TCP port {port}.\n\nWorth checking:\n• The inverter is powered on and its Wi-Fi stick is on the same network as Home Assistant.\n• Home Assistant can be reached at {local_ip} from that network. A virtual machine using NAT, or a host-only adapter, is not reachable; use a bridged adapter.\n• The network carries broadcast between the two. If it does not, enter the address of the Wi-Fi stick below to reach it directly.\n• Nothing else is already using port {port} on this machine.\n\nEvery Wi-Fi stick of a station calls Home Assistant at the same address. If one already works without a typed address, the address of Home Assistant that you type here is used only for this search.",
+        "data": {
+          "advertised_ip": "Home Assistant's address on your home network",
+          "collector_ip": "Address of the Wi-Fi stick"
+        }
+      },
+      "edit_inverter": {
+        "title": "Edit an inverter",
+        "description": "Choose the inverter. If Svitgrid reads it through a Wi-Fi stick, it then looks for sticks on your network, and you choose the right one. For any other inverter you choose its Home Assistant sensors. Clear a sensor field to stop sending it, but keep at least one.",
+        "data": {
+          "inverter_id": "Inverter"
         }
       }
     },
@@ -209,6 +389,54 @@
       "no_entities_selected": "Pick at least one sensor — otherwise the dashboard has nothing to show.",
       "no_collector_selected": "Choose which inverter this is.",
       "required": "This is required."
+    },
+    "progress": {
+      "eybond_search": "Looking for the Wi-Fi stick of {inverter} on your network.\n\nThis takes about 12 seconds, and up to 45 seconds while a Wi-Fi stick is still being recognized."
+    },
+    "abort": {
+      "addon_too_old": "The Svitgrid add-on is too old for this inverter: it needs version {minimum} or later, and version {installed} is installed. Update the Svitgrid integration, restart Home Assistant, and start again.",
+      "stick_of_another": "This Wi-Fi stick belongs to {inverter} in Svitgrid, and that inverter is read through another stick now. Nothing was changed. To read it through this stick, choose \"Edit an inverter\". If this is a different inverter, wait until {inverter} has sent new data, then try again.",
+      "add_refused": "The Svitgrid cloud did not add this inverter: {reason}",
+      "inverter_not_found": "The inverter was not found.",
+      "cannot_connect": "Could not reach the Svitgrid cloud. Check your internet."
+    }
+  },
+  "selector": {
+    "eybond_other": {
+      "options": {
+        "search_again": "Search again",
+        "network": "Enter the addresses",
+        "later": "Finish now and add the Wi-Fi stick later",
+        "keep": "Keep the current Wi-Fi stick"
+      }
+    },
+    "connection": {
+      "options": {
+        "ha_entities": "Through sensors that Home Assistant already has",
+        "eybond_at": "Through its SmartESS Wi-Fi stick"
+      }
+    }
+  },
+  "issues": {
+    "stick_not_chosen": {
+      "title": "Choose the Wi-Fi stick of {inverter}",
+      "description": "Svitgrid does not read {inverter} yet: its Wi-Fi stick was not chosen while this Home Assistant was connected.\n\nOpen the Svitgrid integration, select Configure, then **Edit an inverter**, and choose {inverter}. Svitgrid then looks for its Wi-Fi stick on your network."
+    },
+    "value_left": {
+      "title": "Set program {program} on {inverter} yourself",
+      "description": "A Svitgrid rule or calendar event changed program {program} on {inverter} to {events}. Your value was {owners}, and Home Assistant could not give it back.\n\nOpen the settings on the inverter's screen and check program {program}. If it still shows {events}, set it to {owners}. Then ignore this notice. If Home Assistant gives your value back later, the notice goes away by itself."
+    },
+    "value_left_earlier": {
+      "title": "Set program {program} on the earlier {inverter} yourself",
+      "description": "A Svitgrid rule or calendar event changed program {program} on {inverter} to {events}. This is the inverter that was here before: another one now answers in its place. Your value was {owners}, and Home Assistant could not give it back.\n\nOpen the settings on the screen of the earlier inverter and check program {program}. If it still shows {events}, set it to {owners}. Then ignore this notice."
+    }
+  },
+  "exceptions": {
+    "read_now_stick_offline": {
+      "message": "The inverter was not read: its Wi-Fi stick is not connected."
+    },
+    "read_now_bus_busy": {
+      "message": "The inverter was not read: it is busy with another task. Try again in a minute."
     }
   }
 }

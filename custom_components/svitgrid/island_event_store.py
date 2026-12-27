@@ -88,6 +88,9 @@ class IslandEventStore:
     def __init__(self, db_path: str, hass: HomeAssistant | None = None) -> None:
         self._db_path = db_path
         self._hass = hass
+        # Only the island's single scheduler consumes this signal. A save
+        # during a tick stays visible until the next pass starts.
+        self.quick_override_saved = asyncio.Event()
 
     # ── sync core ─────────────────────────────────────────────────────────────
 
@@ -207,6 +210,8 @@ class IslandEventStore:
             await asyncio.get_running_loop().run_in_executor(
                 None, self._upsert_event_sync, event, signing
             )
+        if event.get("source") == "quick_override" and event.get("enabled", True):
+            self.quick_override_saved.set()
 
     async def async_delete_event(self, event_id: str) -> bool:
         if self._hass is not None:

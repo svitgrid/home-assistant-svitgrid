@@ -13,7 +13,9 @@ direct_message.py and command_ledger.py. Who does what:
   back the way its command came: over MQTT, or over HTTP when MQTT does not
   take it or the server does not confirm it.
 
-One command runs at a time, from both ways, as the poller always did it.
+One command runs at a time, from both ways, as the poller always did it. A
+command that the poller lets run beside its loop does not hold up the next one,
+and it stays "running" in the list until its own work ends.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from .command_ledger import Begin, CommandLedger, Record
@@ -55,10 +58,11 @@ Publish = Callable[[str, str], bool]
 @dataclass(frozen=True)
 class Runner:
     """What the poller lends. `run` gives True when it left the command alone,
-    neither run nor acked, so that it can come again. `refusal` builds the ack
-    of a command that did not run, from `result` and `reason`."""
+    neither run nor acked, so that it can come again, and a task when the
+    command still runs beside the poller's loop. `refusal` builds the ack of a
+    command that did not run, from `result` and `reason`."""
 
-    run: Callable[[dict[str, Any]], Awaitable[bool]]
+    run: Callable[[dict[str, Any]], Awaitable[bool | asyncio.Task]]
     refusal: Callable[..., dict[str, Any]]
 
 
@@ -268,20 +272,35 @@ class DirectCommands:
                 self._refuse(ref, result={"heldMs": held_ms}, reason="expired_on_device")
                 return
             error: str | None = None
-            left_alone = False
+            outcome: bool | asyncio.Task = False
             try:
-                left_alone = await runner.run(command)
+                outcome = await runner.run(command)
             except Exception as err:  # noqa: BLE001
                 _LOGGER.exception("Command %s failed", ref.id)
                 error = str(err) or type(err).__name__
-            if left_alone:
+            if outcome is True:
                 await self._ledger.not_run(ref.id)
                 return
-            record = self._ledger.find(ref.id)
-            # A charger answers later, and the OCPP host acks it then.
-            if record is None or not record.running or (ref.charger and error is None):
+            if isinstance(outcome, asyncio.Task):
+                # It may still write. An answer now would say "failed", and the
+                # server could send the command again.
+                outcome.add_done_callback(partial(self._ended_beside, ref))
                 return
-            # It may have written before it failed, so it must not run again.
+            # A charger answers later, and the OCPP host acks it then.
+            if ref.charger and error is None:
+                return
+            self._answer_unanswered(ref, error)
+
+    def _ended_beside(self, ref: CommandRef, work: asyncio.Task) -> None:
+        # Cut off with the poller: the next setup answers it as interrupted.
+        if not work.cancelled():
+            self._answer_unanswered(ref, None)
+
+    def _answer_unanswered(self, ref: CommandRef, error: str | None) -> None:
+        """A run that ended with no ack. It may have written before it failed,
+        so it must not run again."""
+        record = self._ledger.find(ref.id)
+        if record is not None and record.running:
             self._refuse(ref, reason=f"executor_error: {error or 'no answer'}")
 
     def _refuse(self, ref: CommandRef, **fields: Any) -> None:

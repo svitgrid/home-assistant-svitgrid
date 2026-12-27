@@ -38,6 +38,7 @@ from ..eybond_at.identity import (
     DeviceIdentity,
 )
 from ..eybond_at.modbus_rtu import words_to_ascii
+from ..eybond_at.read_now import WritesUnderWay
 from ..eybond_at.register_map import MAX_BLOCK_GAP, MAX_BLOCK_REGISTERS
 from ..eybond_at.session import TransactionFailed, WriteRefused
 from ..eybond_at.smg_settings import (
@@ -980,6 +981,8 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         timeout_s: float = 5.0,
     ) -> None:
         self._group_lock = asyncio.Lock()
+        # A reading on request waits for these.
+        self.writes = WritesUnderWay()
         self._hub = hub
         self._inverter_id = inverter_id
         self._inverter_serial = inverter_serial
@@ -1470,6 +1473,12 @@ class EybondSmgSettingsExecutor(BaseExecutor):
         *,
         signing: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if command_name == "read_inverter_settings":
+            return await self._dispatch(command_name, payload)
+        with self.writes.running():
+            return await self._dispatch(command_name, payload)
+
+    async def _dispatch(self, command_name: str, payload: dict[str, Any]) -> dict[str, Any]:
         session = self._hub.session_for(self._inverter_serial)
         if session is None:
             raise NoCollectorConnected(

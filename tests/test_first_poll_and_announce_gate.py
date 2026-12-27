@@ -48,7 +48,8 @@ def _hub(**kw) -> tuple[EybondAtHub, _UDP]:
 
 class _Session:
     def __init__(self, serial, address="192.168.1.116"):
-        self.serial = serial
+        self.serial = self.route_id = serial
+        self.identifying = not serial
         self.address = address
         self.identity = object() if serial else None
         self.connected = True

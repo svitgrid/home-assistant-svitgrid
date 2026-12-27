@@ -7,6 +7,8 @@ from typing import Any
 
 import aiohttp
 
+from .api_client import version_header
+
 
 class PairingError(Exception):
     """Base class for pairing client errors."""
@@ -35,11 +37,15 @@ class PairingRefused(PairingError):
     re-raising a bare error that Home Assistant renders as "Unknown error".
     """
 
-    def __init__(self, status: int, code: str, message: str) -> None:
+    def __init__(
+        self, status: int, code: str, message: str, detail: dict[str, Any] | None = None
+    ) -> None:
         super().__init__(f"finalize refused (HTTP {status}, {code}): {message}")
         self.status = status
         self.code = code
         self.message = message
+        # The rest of the body, such as `minAddonVersion`.
+        self.detail = detail or {}
 
 
 @dataclass
@@ -62,8 +68,15 @@ class PairingClaimed:
 class PairingClient:
     """Wraps the 4 cloud pairing endpoints. One instance per integration setup."""
 
-    def __init__(self, session: aiohttp.ClientSession, *, api_base: str) -> None:
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        api_base: str,
+        integration_version: str | None = None,
+    ) -> None:
         self._session = session
+        self._headers = version_header(integration_version)
         self._base = api_base.rstrip("/")
 
     async def start(self, *, public_key_hex: str, signing_key_id: str) -> dict[str, Any]:
@@ -72,6 +85,7 @@ class PairingClient:
         async with self._session.post(
             url,
             json={"publicKeyHex": public_key_hex, "signingKeyId": signing_key_id},
+            headers=self._headers,
         ) as resp:
             if resp.status != 200:
                 raise PairingError(f"start failed: HTTP {resp.status}")
@@ -130,7 +144,7 @@ class PairingClient:
         }
         if inverter is not None:
             body["inverter"] = inverter
-        async with self._session.post(url, json=body) as resp:
+        async with self._session.post(url, json=body, headers=self._headers) as resp:
             if resp.status == 404:
                 raise PairingNotFound("pairing not found")
             if resp.status == 410:
@@ -145,8 +159,8 @@ class PairingClient:
             return await resp.json()
 
 
-async def _refusal_body(resp: aiohttp.ClientResponse) -> tuple[str, str] | None:
-    """`(code, message)` when a non-200 body is JSON carrying a `code`, else None.
+async def _refusal_body(resp: aiohttp.ClientResponse) -> tuple[str, str, dict] | None:
+    """`(code, message, body)` when a non-200 body is JSON carrying a `code`, else None.
 
     A body that is not JSON, or carries no `code`, is a plain failure with
     nothing for the flow to name.
@@ -161,4 +175,4 @@ async def _refusal_body(resp: aiohttp.ClientResponse) -> tuple[str, str] | None:
     if not isinstance(code, str) or not code:
         return None
     message = body.get("error")
-    return code, message if isinstance(message, str) else ""
+    return code, message if isinstance(message, str) else "", body

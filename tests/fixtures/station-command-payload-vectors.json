@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared vectors for the payload hash a signed station change carries (svitgrid D-2204): payloadSha256 is the lowercase hex SHA-256 of the payload's canonical JSON (keys sorted at every level, no whitespace, numbers as JavaScript prints them, an absent payload as {}). The API builds the payload and hands it to the phone, the phone signs that hash, and the board recomputes it from the payload it receives. Read by services/api/src/__tests__/signing/canonical-json.test.ts, apps/mobile/test/core/signing/station_command_event_builder_test.dart and devices/edge-connector-v2/test/test_canonical_json.c; the add-on keeps a copy in tests/fixtures. Regenerate canonical and sha256 only from the TypeScript encoder, and never edit them by hand.",
+  "_comment": "Shared vectors for the payload hash a signed station change carries (svitgrid D-2204): payloadSha256 is the lowercase hex SHA-256 of the payload's canonical JSON (keys sorted at every level, no whitespace, numbers as JavaScript prints them, an absent payload as {}). The API builds the payload and hands it to the phone, the phone signs that hash, and the board recomputes it from the payload it receives. The evse_http cases are a charger request the board relays (svitgrid 1111): their payload is {chargerId, relay}, which the board rebuilds from the charger command it receives (evse_relay_signed_payload). Read by services/api/src/__tests__/signing/canonical-json.test.ts, apps/mobile/test/core/signing/station_command_event_builder_test.dart and devices/edge-connector-v2/test/test_canonical_json.c; the add-on keeps a copy in tests/fixtures. Regenerate canonical and sha256 only from the TypeScript encoder, and never edit them by hand.",
   "cases": [
     {
       "name": "no payload hashes as an empty object",
@@ -135,6 +135,80 @@
       },
       "canonical": "{\"a\":{\"x\":1e-7,\"y\":0},\"z\":[3,1,{\"a\":1e+21,\"b\":0.30000000000000004}]}",
       "sha256": "e766263b1581f148e49450fd7b581d6c9f87c8aafd1f3ea0a6de1001da959761"
+    },
+    {
+      "name": "evse_http: an Eveus pause the board relays",
+      "command": "evse_http",
+      "payload": {
+        "chargerId": "sd-eveus-1",
+        "relay": {
+          "method": "POST",
+          "host": "192.168.1.168",
+          "path": "/pageEvent",
+          "body": "evseEnabled=1"
+        }
+      },
+      "canonical": "{\"chargerId\":\"sd-eveus-1\",\"relay\":{\"body\":\"evseEnabled=1\",\"host\":\"192.168.1.168\",\"method\":\"POST\",\"path\":\"/pageEvent\"}}",
+      "sha256": "7fa4e33e5efd2c4fc75a7cf49668737953184651c52600bf1aeb3911ac4ecd6c"
+    },
+    {
+      "name": "evse_http: a start at a current, two fields joined by an ampersand",
+      "command": "evse_http",
+      "payload": {
+        "chargerId": "sd-eveus-1",
+        "relay": {
+          "method": "POST",
+          "host": "192.168.1.168",
+          "path": "/pageEvent",
+          "body": "currentSet=16&evseEnabled=0"
+        }
+      },
+      "canonical": "{\"chargerId\":\"sd-eveus-1\",\"relay\":{\"body\":\"currentSet=16&evseEnabled=0\",\"host\":\"192.168.1.168\",\"method\":\"POST\",\"path\":\"/pageEvent\"}}",
+      "sha256": "015cd494c6a83d446ccf391ba0aa8364e101475baec50991b9c236389f102802"
+    },
+    {
+      "name": "evse_http: the hand-over to the Eveus cloud settings, at a host name",
+      "command": "evse_http",
+      "payload": {
+        "chargerId": "Qm7Lx2Pv9Rk",
+        "relay": {
+          "method": "POST",
+          "host": "eveus-garage.local",
+          "path": "/ocppEvent",
+          "body": "ocppEnabled=0"
+        }
+      },
+      "canonical": "{\"chargerId\":\"Qm7Lx2Pv9Rk\",\"relay\":{\"body\":\"ocppEnabled=0\",\"host\":\"eveus-garage.local\",\"method\":\"POST\",\"path\":\"/ocppEvent\"}}",
+      "sha256": "abc39c2ff0513d018ea8e737ad00778c82dde40da7280527cf6590e672498069"
+    },
+    {
+      "name": "numbers: integer-valued doubles, fractions, exponents and minus zero",
+      "command": "set_inverter_setting",
+      "payload": {"b": 55.0, "a": 0.1, "c": -0.0, "d": 7.000000000000001, "e": 1e21, "f": 123456789012, "g": -2.5, "h": 1e-7, "i": 3000, "j": 20.5},
+      "canonical": "{\"a\":0.1,\"b\":55,\"c\":0,\"d\":7.000000000000001,\"e\":1e+21,\"f\":123456789012,\"g\":-2.5,\"h\":1e-7,\"i\":3000,\"j\":20.5}",
+      "sha256": "98dfad2446061bdfca31cb40f11b1bc4874c4d17bfa7fd82d736c62d81d7d05c"
+    },
+    {
+      "name": "strings: escapes and a control character",
+      "command": "set_inverter_setting",
+      "payload": {
+        "note": "line\nbreak \"q\" \\ tab\t",
+        "ctl": "\u0001",
+        "slash": "a/b"
+      },
+      "canonical": "{\"ctl\":\"\\u0001\",\"note\":\"line\\nbreak \\\"q\\\" \\\\ tab\\t\",\"slash\":\"a/b\"}",
+      "sha256": "c7a7c9ee8c2b7d1a1906e0a2cedbb8665955e6db79863fd4a5697416433ac30e"
+    },
+    {
+      "name": "strings: Ukrainian text, a symbol and an escaped Cyrillic letter",
+      "command": "set_inverter_setting",
+      "payload": {
+        "name": "Дім 4 — «ї»",
+        "sun": "☀",
+        "esc": "\u0434"
+      },
+      "canonical": "{\"esc\":\"д\",\"name\":\"Дім 4 — «ї»\",\"sun\":\"☀\"}",
+      "sha256": "90fc12ad2ed434f0597dba9a717c3e0bcf5a049c1973b16a1d4fd1c21ca6e088"
     }
   ]
 }

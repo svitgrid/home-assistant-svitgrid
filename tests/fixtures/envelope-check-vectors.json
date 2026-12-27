@@ -16,13 +16,14 @@
     "smart_device_mismatch",
     "valid_until_missing",
     "envelope_no_clock",
-    "envelope_expired"
+    "envelope_expired",
+    "device_mismatch"
   ],
   "_offComment": "D-1714: the checks an executor that holds trusted keys refuses on even while the server's envelopeEnforce is false. Only planner_delegation: the planner's delegation was removed, and a compromised cloud must not be able to replay one of the delegations still inside their validUntil.",
   "enforcedOff": [
     "planner_delegation"
   ],
-  "_deviceScopedComment": "D-2283: board-level commands bind the board, not an inverter. For a command in deviceScopedCommands the inverter half of the check (inverter_id_missing, inverter_mismatch) does not apply: the envelope still has to authorize the command, and its validUntil still counts. The phone signs the island pair as {command, payload, validUntil} with no inverter and no deviceId, so without this an always-enforcing hub (D-1899) refused every move to Home Assistant and back. The board also reports a signed deviceId that names another board as device_mismatch (report only, not in these vectors, since the executors here do not know the board's id).",
+  "_deviceScopedComment": "D-2283: board-level commands bind the board, not an inverter. For a command in deviceScopedCommands the inverter half of the check (inverter_id_missing, inverter_mismatch) does not apply: the envelope still has to authorize the command, and its validUntil still counts. The phone signs the island pair as {command, payload, validUntil} with no inverter and no deviceId, so without this an always-enforcing hub (D-1899) refused every move to Home Assistant and back. The board also checks a signed deviceId against its own id: one that names another board fails device_mismatch, which a switch build reports and an always build refuses (D-2457, in enforcedAlways, last in the fixed order). No case here exercises it, since the executors that read these vectors do not know the board's id; the board's test and envelope-replay.ts (given the hub's id) do.",
   "deviceScopedCommands": [
     "permit_join",
     "factory_reset",

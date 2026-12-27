@@ -240,6 +240,27 @@ async def test_a_restart_inside_the_interval_does_not_call_early(tmp_path):
     assert sleeps[0] == pytest.approx(3000)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [False, True])
+async def test_a_failed_revocation_callback_is_logged_and_tried_again(tmp_path, caplog, stop):
+    """Also when the refusal says stop or names a longer wait."""
+    store = _store(tmp_path, [_reading("inv-own", NOW - 60, pvPower=100)])
+    client = _client(410, {"error": "revoked", "nextReportAfterSec": 86400, "stop": stop})
+    revoked = AsyncMock(side_effect=[OSError("no space left on device"), None])
+    sleep = AsyncMock()
+    await run_island_report_loop(
+        store=_SyncStore(store),
+        api_client=client,
+        api_key="k",
+        inverters=lambda: [("inv-own", "ha")],
+        now=lambda: NOW,
+        sleep=sleep,
+        on_revoked=revoked,
+    )
+    assert revoked.await_count == 2 and "no space left on device" in caplog.text
+    assert [c.args[0] for c in sleep.await_args_list] == [0, DEFAULT_INTERVAL_S]
+
+
 # ── the wire ────────────────────────────────────────────────────────────────
 
 

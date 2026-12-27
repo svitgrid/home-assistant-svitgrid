@@ -45,6 +45,7 @@ from .charge_cap_guard import (
     bcc_revert_at_ms,
 )
 from .reading_metrics import reading_metrics, valid_metric_condition
+from .socket_actions import OUTAGE_ESSENTIALS_TEMPLATE_ID
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -483,6 +484,28 @@ def _finite_or_none(v) -> float | None:
     return float(v) if math.isfinite(v) else None
 
 
+def is_quick_override(event: dict) -> bool:
+    """A one-time Charge now or Use battery now event from the app."""
+    schedule = event.get("schedule")
+    return (
+        event.get("source") == "quick_override"
+        and event.get("mode") in ("battery_charge", "use_battery")
+        and isinstance(schedule, dict)
+        and schedule.get("recurrence") == "none"
+    )
+
+
+def quick_reading_ready(event: dict, snapshot: dict, now_utc: datetime) -> bool:
+    """A new override needs a recent sample, and a charge needs a battery level."""
+    reading = snapshot["payload"]
+    if not fresh_inverter_reading(
+        {"timestamp": reading.get("timestamp", snapshot.get("ts"))}, now_utc
+    ):
+        return False
+    soc = _finite_or_none(reading.get("batterySoc"))
+    return event.get("mode") != "battery_charge" or (soc is not None and 0 <= soc <= 100)
+
+
 def fresh_inverter_reading(reading: dict, now_utc: datetime) -> bool:
     """Use the cloud reading window, allowing five minutes of clock skew."""
     try:
@@ -629,10 +652,39 @@ def _one_holds(condition: dict, signals: dict, held: bool) -> bool:
     return False
 
 
-def _evaluate_conditions(conditions: list, signals: dict, held: bool) -> bool:
-    if not conditions:
-        return True
-    return all(_one_holds(c, signals, held) for c in conditions)
+def _evaluate_conditions(
+    conditions: list, signals: dict, held: bool, active_event: dict | None = None
+) -> bool:
+    """An active run can have a different end point from its start condition."""
+    event = active_event or {}
+    outage = event.get("templateId") == OUTAGE_ESSENTIALS_TEMPLATE_ID
+    actions = (event.get("config") or {}).get("customActions") or []
+    target = next(
+        (
+            a.get("socTarget")
+            for a in actions
+            if a.get("type") == "tou_slots" and a.get("gridChargeEnabled") is True
+        ),
+        None,
+    )
+
+    def holds(condition: dict) -> bool:
+        kind = condition.get("type")
+        if outage and kind == "grid" and condition.get("state") == "down":
+            # The outage starts the run. Battery recovery hands the sockets back.
+            return True
+        if active_event and kind == "battery_soc" and condition.get("op") == "lte":
+            soc = signals.get("batterySoc")
+            release = condition.get("releaseThreshold")
+            threshold = condition["threshold"]
+            if outage:
+                stop = release if release is not None else min(100, threshold + 10)
+                return soc is None or not math.isfinite(float(soc)) or float(soc) < stop
+            if release is None and isinstance(target, (int, float)) and threshold < target <= 100:
+                return soc is not None and float(soc) < target
+        return _one_holds(condition, signals, held)
+
+    return all(holds(c) for c in conditions)
 
 
 def _decide_custom_event(
@@ -641,6 +693,7 @@ def _decide_custom_event(
     signals: dict,
     sustain_minutes: float,
     state: dict,
+    event: dict | None = None,
 ) -> dict:
     """Port of decideCustomEvent (custom-event-decision.ts).
 
@@ -652,7 +705,9 @@ def _decide_custom_event(
     sustain_ms = max(0.0, sustain_minutes) * 60_000.0
     status = state.get("status", "idle")
     held = status in ("active", "pending_condition")
-    conditions_hold = _evaluate_conditions(conditions, signals, held)
+    conditions_hold = _evaluate_conditions(
+        conditions, signals, held, event if status == "active" else None
+    )
 
     if status == "idle":
         if conditions_hold:
@@ -1099,6 +1154,21 @@ def has_landed_writes(exec_state: dict) -> bool:
     )
 
 
+def _started_at(state: dict) -> float:
+    """When an event's run started, for ordering the events that hold one
+    setting. A start that was not recorded counts as the latest (the cloud's
+    rule in smg-grid-chain.ts)."""
+    at = _iso_to_ms(state.get(LAST_ACTIVATED_KEY))
+    return math.inf if at is None else at
+
+
+def _holds(state: dict, keys) -> bool:
+    """Whether an event's run still holds the setting its prior *keys* name."""
+    if state.get(RELEASED_KEY) or state.get(_REMOVAL_KEY):
+        return False
+    return all(state.get(k) is not None for k in keys)
+
+
 def _holder(key: str | None, others) -> _Write | None:
     """Another event's write of the register *key* names, while it holds it.
 
@@ -1107,17 +1177,30 @@ def _holder(key: str | None, others) -> _Write | None:
     skips the restore when another sell_to_grid event is active
     (deactivateSellToGrid); writing the other event's value also covers two
     modes that write different values to one register.
+
+    With several holders, the one that started last wins: its value is the
+    one on the inverter, and an earlier one's would undo it for the rest of
+    its window. The owner's value is safe either way: each holder took it from
+    the event that held the register when it started
+    (``event_scheduler_loop.capture_priors``), and the last one to end writes
+    it back.
     """
     if key is None:
         return None
+    best: _Write | None = None
+    best_at = -math.inf
     for other in others or ():
         state = other.get("executionState") or {}
-        if state.get(key) is None or state.get(RELEASED_KEY) or state.get(_REMOVAL_KEY):
+        if not _holds(state, (key,)):
+            continue
+        at = _started_at(state)
+        if best is not None and at <= best_at:
             continue
         for write in _event_writes(other, state):
             if write.key == key:
-                return write
-    return None
+                best, best_at = write, at
+                break
+    return best
 
 
 def _guard_sunset(work_mode, reading: dict | None):
@@ -1277,16 +1360,29 @@ def restore_decision(
     value. An event whose activation failed partway restores the writes that
     landed. *reading* feeds the sunset guard; *others* are the inverter's
     other events, whose held registers are handed back to them.
+
+    An Anenji catalogue rule and an SRNE schedule take the same restore as at
+    their window end (svitgrid D-4324): a cancel sent nothing for them before.
     """
     landed_only = exec_state.get("status") != "active"
     if _priority_controlled(exec_state):
         commands, missing = _priority_restore_plan(exec_state, landed_only)
+    elif srne_schedule_held(exec_state) is not None:
+        commands, missing = _srne_restore(event, exec_state).commands, []
     elif CUSTOM_SNAPSHOT_KEY in exec_state and needs_settings(event):
         commands, missing = _threshold_restore_plan(event, exec_state)
+    elif _smg_run(event, exec_state):
+        commands, missing = _smg_restore_plan(event, exec_state, others, landed_only)
     else:
         commands, missing = _restore_plan(event, exec_state, reading, others, landed_only)
     new_state = copy.deepcopy(exec_state)
-    for key in (*_PRIORITY_RUN_KEYS, CUSTOM_SNAPSHOT_KEY):
+    for key in (
+        *_PRIORITY_RUN_KEYS,
+        CUSTOM_SNAPSHOT_KEY,
+        *SMG_PRIOR_KEYS,
+        SRNE_SCHEDULE_KEY,
+        SRNE_DEADLINE_KEY,
+    ):
         new_state.pop(key, None)
     new_state["status"] = "idle"
     _drop_run_state(new_state)
@@ -1502,7 +1598,7 @@ def evaluate_event(
         and _cloud_skip_reason(event) is None
         and _runs_on_smg_rules(event, model_id)
     ):
-        decision = _evaluate_smg_rules(event, reading, exec_state, now_utc, tz)
+        decision = _evaluate_smg_rules(event, reading, exec_state, now_utc, tz, others)
     if decision is None:
         decision = _evaluate_event(
             event, reading, exec_state, now_utc, tz, others, model_id, socket_control, maintenance
@@ -2598,7 +2694,7 @@ def _eval_custom(
         "conditionLostSince": exec_state.get("conditionLostSince"),
     }
 
-    decision = _decide_custom_event(now_ms, conditions, signals, sustain_minutes, state_view)
+    decision = _decide_custom_event(now_ms, conditions, signals, sustain_minutes, state_view, event)
     d_action = decision["action"]
 
     # A planned charge beats a battery charge current cap, whatever the
@@ -2654,14 +2750,11 @@ def _eval_custom(
         _report_missing(event, new_state, missing, now_utc)
         return EvaluatorDecision(action="deactivate", commands=commands, new_state=new_state)
 
-    # none — active + conditions still met, or idle + not met
-    # Track release-side hysteresis onset when active + conditions just dropped
-    if (
-        exec_state.get("status") == "active"
-        and not _evaluate_conditions(conditions, signals, held=True)
-        and not exec_state.get("conditionLostSince")
-    ):
+    # Only an uninterrupted loss of the active conditions counts toward release.
+    if decision["reason"] == "release_sustaining" and not exec_state.get("conditionLostSince"):
         new_state["conditionLostSince"] = now_utc.isoformat()
+    elif decision["reason"] == "conditions_still_met" and exec_state.get("conditionLostSince"):
+        new_state["conditionLostSince"] = None
     if exec_state.get("status") == "active" and cap:
         renewal = _charge_cap_renewal(event, reading, exec_state, model_id, now_ms, new_state)
         if renewal is not None:
@@ -2758,7 +2851,7 @@ def _evaluate_priority(
     restores its own apply first, and the event applies after it.
     """
     if _is_custom_rule(event):
-        pauser = _priority_pauser(event, others, now_utc, tz)
+        pauser = _priority_pauser(event, others, reading, now_utc, tz, protocol)
         if pauser is not None:
             return _pause_priority_rule(event, exec_state, pauser, now_utc)
         if PAUSED_BY_KEY in exec_state:
@@ -2768,7 +2861,8 @@ def _evaluate_priority(
         new_state.pop("skipReason", None)
     schedule = event.get("schedule") or {}
     if not _is_rule(event) and is_event_in_window(schedule, now_utc, tz):
-        blocked = _priority_blocked_by_rule(event, exec_state, new_state, others)
+        ready = _priority_window_ready(event, exec_state, reading, now_utc, protocol)
+        blocked = _priority_blocked_by_rule(event, exec_state, new_state, others, ready)
         if blocked is not None:
             return blocked
     if not is_event_in_window(schedule, now_utc, tz):
@@ -2793,7 +2887,45 @@ def _evaluate_priority(
     return _eval_priority_mode(event, reading, exec_state, new_state, now_utc, tz, protocol)
 
 
-def _priority_pauser(rule: dict, others, now_utc: datetime, tz: str) -> dict | None:
+def _profile_only(event: dict) -> bool:
+    """On the profile path a second action keeps the original window priority."""
+    actions = (event.get("config") or {}).get("customActions") or []
+    return event.get("mode") == "custom" and len(actions) == 1
+
+
+def _priority_window_ready(
+    event: dict, state: dict, reading: dict, now_utc: datetime, protocol: str | None
+) -> bool:
+    """A conditional profile takes control only after its wait (D-4090).
+
+    Both sides check the same reading. The window counts its wait while the
+    rule runs. Once ready, it waits for the rule's restore to succeed.
+    """
+    if state.get("status") == "active" or has_landed_writes(state):
+        return True
+    config = event.get("config") or {}
+    conditions = config.get("customConditions")
+    if not conditions or not _profile_only(event):
+        return True
+    profile = _priority_actions(event)[0].get("profile")
+    if profile not in pp.PROFILES_BY_PROTOCOL.get(protocol or "", ()):
+        return False
+    if _measurement_deferred(conditions, reading, now_utc):
+        return False
+    decision = _decide_custom_event(
+        _now_ms(now_utc),
+        conditions,
+        _custom_signals(reading),
+        float(config.get("sustainMinutes") or 0),
+        state,
+        event,
+    )
+    return decision["action"] == "activate"
+
+
+def _priority_pauser(
+    rule: dict, others, reading: dict, now_utc: datetime, tz: str, protocol: str | None
+) -> dict | None:
     """The windowed event that holds a priority_profile *rule* off, or None.
 
     ``_pauser`` for the profile: every event that runs on the profile holds
@@ -2805,8 +2937,12 @@ def _priority_pauser(rule: dict, others, now_utc: datetime, tz: str) -> dict | N
         if not _runs_on_priority_profile(other) or _outranks(rule, other):
             continue
         other_state = other.get("executionState") or {}
-        if other_state.get("status") == "active" or is_event_in_window(
-            other.get("schedule") or {}, now_utc, tz
+        if other_state.get("status") == "active" or (
+            is_event_in_window(other.get("schedule") or {}, now_utc, tz)
+            and (
+                not _profile_only(rule)
+                or _priority_window_ready(other, other_state, reading, now_utc, protocol)
+            )
         ):
             return other
     return None
@@ -2834,7 +2970,7 @@ def _pause_priority_rule(
 
 
 def _priority_blocked_by_rule(
-    event: dict, exec_state: dict, new_state: dict, others
+    event: dict, exec_state: dict, new_state: dict, others, ready: bool
 ) -> EvaluatorDecision | None:
     """``_blocked_by_rule`` for the profile: a windowed *event* stands down
     for a priority_profile rule placed above it, and waits while a rule it
@@ -2845,7 +2981,7 @@ def _priority_blocked_by_rule(
     for other in others or ():
         if not _is_custom_rule(other) or not _live(other):
             continue
-        if not _runs_on_priority_profile(other):
+        if not _runs_on_priority_profile(other) or (not ready and _profile_only(other)):
             continue
         other_state = other.get("executionState") or {}
         holds = other_state.get("status") in ("active", "pending_condition")
@@ -2986,7 +3122,7 @@ def _eval_priority_rule(
     if _measurement_deferred(conditions, reading, now_utc, renewal=True):
         return decision
     still_met = exec_state.get("status") == "active" and _evaluate_conditions(
-        conditions, _custom_signals(reading), held=True
+        conditions, _custom_signals(reading), held=True, active_event=event
     )
     if decision.action == "hold" and still_met:
         next_revert_at = pp.custom_priority_revert_at(schedule, now_utc, tz)
@@ -3268,22 +3404,101 @@ def _runs_on_smg_rules(event: dict, model_id: str | None) -> bool:
     )
 
 
-def _smg_restore(event: dict, exec_state: dict, new_state: dict, now_utc: datetime):
-    """Write back the owner's values the activation read. The restore names
-    the rule's own values, so the executor skips it when the owner changed
-    the setting meanwhile. A value never read is reported, not made up."""
+def _numbers(values) -> bool:
+    return all(isinstance(v, int | float) and not isinstance(v, bool) for v in values)
+
+
+def _smg_holder(action_type: str, others) -> list | None:
+    """The values another live Anenji rule wrote to the setting of
+    *action_type*, or None when no other rule holds it.
+
+    With several holders, the one that started last wins, as in ``_holder``.
+    """
+    rule = _SMG_RULES[action_type]
+    best, best_at = None, -math.inf
+    for other in others or ():
+        state = other.get("executionState") or {}
+        if not _holds(state, rule.priors):
+            continue
+        at = _started_at(state)
+        if best is not None and at <= best_at:
+            continue
+        for action in _priority_actions(other):
+            if not isinstance(action, dict) or action.get("type") != action_type:
+                continue
+            values = [action.get(f) for f in rule.fields]
+            if _numbers(values):
+                best, best_at = values, at
+                break
+    return best
+
+
+def _smg_restore_plan(
+    event: dict, exec_state: dict, others=(), landed_only: bool = False
+) -> tuple[list, list]:
+    """Return ``(restore commands, restores that cannot run)`` for an Anenji
+    catalogue rule: the owner's values the activation read, or the values of
+    another live rule that holds the setting (see ``_smg_restore``).
+
+    *landed_only* is the restore of an activation that failed partway: only
+    the settings whose owner's values are held are put back.
+    """
     commands, missing = [], []
     for action in _priority_actions(event):
         rule = _SMG_RULES[action["type"]]
         prior = [exec_state.get(k) for k in rule.priors]
+        if landed_only and any(p is None for p in prior):
+            continue
+        wrote = [action.get(f) for f in rule.fields]
+        held = _smg_holder(action["type"], others)
+        if held is not None:
+            payload = dict(zip(rule.values, held, strict=True))
+            if _numbers(wrote):
+                payload.update(zip(rule.expected, wrote, strict=True))
+            commands.append((rule.restore, payload))
+            continue
         if any(p is None for p in prior):
             missing.append(rule.restore)
             continue
         payload = dict(zip(rule.values, prior, strict=True))
-        wrote = [action.get(f) for f in rule.fields]
-        if all(isinstance(w, int | float) and not isinstance(w, bool) for w in wrote):
+        if _numbers(wrote):
             payload.update(zip(rule.expected, wrote, strict=True))
         commands.append((rule.restore, payload))
+    return commands, missing
+
+
+def _smg_run(event: dict, exec_state: dict) -> bool:
+    """Whether a cancelled event ran as an Anenji catalogue rule.
+
+    The cancel does not know the inverter's model, so the run tells: every
+    inverter action is a catalogue action, and the run holds an owner's value
+    only an Anenji reports, or an action only an Anenji runs. A lone
+    ``battery_charge_current`` with no such value is left to the Deye cap's
+    restore.
+    """
+    if event.get("mode") != "custom":
+        return False
+    actions = _priority_actions(event)
+    if not actions or not all(isinstance(a, dict) and a.get("type") in _SMG_RULES for a in actions):
+        return False
+    return any(exec_state.get(k) is not None for k in SMG_PRIOR_KEYS) or any(
+        a["type"] != _CHARGE_CAP_ACTION for a in actions
+    )
+
+
+def _smg_restore(event: dict, exec_state: dict, new_state: dict, now_utc: datetime, others=()):
+    """Write back the owner's values the activation read. The restore names
+    the rule's own values, so the executor skips it when the owner changed
+    the setting meanwhile. A value never read is reported, not made up.
+
+    A setting another rule in *others* still holds is handed to that rule's
+    values instead, named against this rule's own: the owner's value would
+    undo the live rule for the rest of its window. The owner's value is not
+    lost: the live rule holds it too (``event_scheduler_loop.capture_priors``)
+    and writes it back when it ends. When this rule started first, the unit
+    already holds the later rule's values, and the executor skips the write.
+    """
+    commands, missing = _smg_restore_plan(event, exec_state, others)
     for key in SMG_PRIOR_KEYS:
         new_state.pop(key, None)
     new_state["status"] = "idle"
@@ -3293,7 +3508,7 @@ def _smg_restore(event: dict, exec_state: dict, new_state: dict, now_utc: dateti
 
 
 def _evaluate_smg_rules(
-    event: dict, reading: dict, exec_state: dict, now_utc: datetime, tz: str
+    event: dict, reading: dict, exec_state: dict, now_utc: datetime, tz: str, others=()
 ) -> EvaluatorDecision:
     """An Anenji catalogue rule (the cloud's activateCustom for D-3873).
 
@@ -3304,7 +3519,7 @@ def _evaluate_smg_rules(
     new_state = copy.deepcopy(exec_state)
     if not is_event_in_window(event.get("schedule") or {}, now_utc, tz):
         if exec_state.get("status") == "active":
-            return _smg_restore(event, exec_state, new_state, now_utc)
+            return _smg_restore(event, exec_state, new_state, now_utc, others)
         if new_state.get("status") == "pending_condition":
             new_state["status"] = "idle"
             new_state.pop("conditionMetSince", None)
@@ -3312,7 +3527,7 @@ def _evaluate_smg_rules(
 
     decision = _eval_custom(event, reading, exec_state, new_state, now_utc, smg_rules=True)
     if decision.action == "deactivate":
-        return _smg_restore(event, exec_state, copy.deepcopy(exec_state), now_utc)
+        return _smg_restore(event, exec_state, copy.deepcopy(exec_state), now_utc, others)
     if decision.action != "activate":
         return decision
     commands = []

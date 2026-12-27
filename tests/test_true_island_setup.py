@@ -168,6 +168,14 @@ async def _setup(hass, entry):
             patch("custom_components.svitgrid.tuya.setup.TuyaHost", return_value=tuya_host)
         )
         mocks["tuya_host"] = tuya_host
+        # The real async_start_matter_host, with the host class spied on.
+        matter_host = MagicMock()
+        matter_host.load = AsyncMock()
+        matter_host.stop = AsyncMock()
+        mocks["matter_cls"] = stack.enter_context(
+            patch("custom_components.svitgrid.matter.setup.MatterHost", return_value=matter_host)
+        )
+        mocks["matter_host"] = matter_host
         mocks["api_client_cls"] = stack.enter_context(
             patch("custom_components.svitgrid.SvitgridApiClient", return_value=client)
         )
@@ -289,6 +297,71 @@ async def test_a_local_only_entry_starts_no_tuya_host(hass, enable_custom_integr
     assert ok is True
     m["tuya_cls"].assert_not_called()
     assert hass.data[DOMAIN][entry.entry_id]["tuya_host"] is None
+
+
+@pytest.mark.asyncio
+async def test_true_island_matter_host_makes_no_cloud_call(hass, enable_custom_integrations):
+    await _seed_keystore(hass)
+    entry = _cloud_entry(cloud_ingest=False)
+    ok, m = await _setup(hass, entry)
+
+    assert ok is True
+    m["matter_host"].start.assert_called_once()
+    kwargs = m["matter_cls"].call_args.kwargs
+    client = m["client"]
+    client.post_tuya_readings = AsyncMock()
+    client.get_matter_setup_code = AsyncMock()
+    client.post_matter_pairing_result = AsyncMock()
+    await kwargs["post_readings"]([{"smartDeviceId": "sd1"}])
+    # Both raise, so a waiting result is kept for when the cloud is back.
+    with pytest.raises(ConnectionError):
+        await kwargs["fetch_code"]("p1")
+    with pytest.raises(ConnectionError):
+        await kwargs["post_result"]("p1", {"ok": True})
+    client.post_tuya_readings.assert_not_called()
+    client.get_matter_setup_code.assert_not_called()
+    client.post_matter_pairing_result.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cloud_station_matter_host_reaches_the_api(hass, enable_custom_integrations):
+    await _seed_keystore(hass)
+    entry = _cloud_entry(cloud_ingest=True)
+    ok, m = await _setup(hass, entry)
+
+    assert ok is True
+    kwargs = m["matter_cls"].call_args.kwargs
+    assert m["command"].call_args.kwargs["matter_host"] is m["matter_host"]
+    client = m["client"]
+    client.post_tuya_readings = AsyncMock(return_value=200)
+    client.get_matter_setup_code = AsyncMock(return_value=(200, "code"))
+    client.post_matter_pairing_result = AsyncMock(return_value=200)
+    await kwargs["post_readings"]([{"smartDeviceId": "sd1"}])
+    assert await kwargs["fetch_code"]("p1") == (200, "code")
+    assert await kwargs["post_result"]("p1", {"ok": True}) == 200
+    client.post_tuya_readings.assert_awaited_once_with("cloud-api-key", [{"smartDeviceId": "sd1"}])
+    client.get_matter_setup_code.assert_awaited_once_with("cloud-api-key", "p1")
+
+    from custom_components.svitgrid import async_unload_entry
+
+    with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=True)):
+        await async_unload_entry(hass, entry)
+    m["matter_host"].stop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_matter_host_that_fails_to_start_does_not_block_setup(
+    hass, enable_custom_integrations
+):
+    await _seed_keystore(hass)
+    entry = _cloud_entry(cloud_ingest=True)
+    with patch(
+        "custom_components.svitgrid.async_start_matter_host", AsyncMock(side_effect=ImportError)
+    ):
+        ok, m = await _setup(hass, entry)
+    assert ok is True
+    assert hass.data[DOMAIN][entry.entry_id]["matter_host"] is None
+    assert m["command"].call_args.kwargs["matter_host"] is None
 
 
 @pytest.mark.asyncio

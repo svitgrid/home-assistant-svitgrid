@@ -18,6 +18,8 @@ endpoint from the device for callers that want to enable it automatically.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import functools
 import ipaddress
 import logging
 from dataclasses import dataclass
@@ -29,7 +31,10 @@ from .hub import (
     DEFAULT_LISTEN_PORT,
     EybondAtHub,
     HubConfig,
+    subnet_announce_targets,
 )
+from .pi30_reader import PI30_MODELS, rated_battery_volts
+from .read_now import StickReadNow
 from .register_map import OutputMode
 from .session import TransactionFailed
 
@@ -103,6 +108,10 @@ def build_manual_config(user_input: dict) -> dict:
     serial = (user_input.get("inverter_serial") or "").strip()
     if serial:
         config["inverter_serial"] = serial
+    # The same for a PI30 inverter, which has no serial: its stick's PN.
+    pn = (user_input.get("collector_pn") or "").strip()
+    if pn:
+        config["collector_pn"] = pn
     # Network settings the onboarding form collected. This dict is built
     # field by field, so anything not listed here is SILENTLY DROPPED -- and
     # dropping these leaves the hub announcing from a container address that
@@ -112,6 +121,29 @@ def build_manual_config(user_input: dict) -> dict:
         if value:
             config[key] = value
     return config
+
+
+# What every inverter of the one hub has to agree on (`hub_config_from`).
+_LISTENER_KEYS = (
+    "listen_host",
+    "listen_port",
+    "announce_target",
+    "announce_port",
+    "advertised_ip",
+    "cloud_proxy_host",
+    "cloud_proxy_port",
+)
+
+
+def with_shared_listener(harvest_config: dict, configured: list[dict]) -> dict:
+    """`harvest_config` with the listener of the inverters already set up.
+
+    One that differs stops the hub, and with it every inverter on it.
+    """
+    if not configured:
+        return harvest_config
+    own = {k: v for k, v in harvest_config.items() if k not in _LISTENER_KEYS}
+    return own | {k: configured[0][k] for k in _LISTENER_KEYS if k in configured[0]}
 
 
 def _port(value, name: str, *, allow_ephemeral: bool = False) -> int:
@@ -242,7 +274,15 @@ def hub_config_from(harvest_configs: list[dict]) -> HubConfig:
     base.expected_serials = tuple(
         s for s in (hc.get("inverter_serial") for hc in harvest_configs) if s
     )
+    base.expected_pns = tuple(s for s in (hc.get("collector_pn") for hc in harvest_configs) if s)
     return base
+
+
+LATE_REPLIES_KEY = "svitgrid_eybond_late_replies"
+
+
+def _is_here(hub: EybondAtHub, serial: str | None, pn: str | None) -> bool:
+    return (hub.session_for_pn(pn) if pn else hub.session_for(serial)) is not None
 
 
 async def start_eybond_hub(
@@ -253,18 +293,30 @@ async def start_eybond_hub(
     cadence,
     lifecycle=None,
     activity=None,
+    held_only: list[dict] | tuple = (),
+    read_now: dict[str, StickReadNow] | None = None,
 ) -> tuple[EybondAtHub, dict[str, object]]:
     """Start ONE hub and a harvest loop per inverter. Returns `(hub, tasks)`.
 
-    `inverters` are dicts with `inverter_id` and `harvest_config`.
+    `inverters` are dicts with `inverter_id` and `harvest_config`. Those in
+    `held_only` are not read: the hub lets their sticks in, and calls each for
+    its `call_s` seconds at most (`pi30_leaving.py`). `read_now` has the trigger
+    of each inverter that can be read on request.
     """
-    hub = EybondAtHub(hub_config_from([inv["harvest_config"] for inv in inverters]))
+    hub = EybondAtHub(
+        hub_config_from([inv["harvest_config"] for inv in (*inverters, *held_only)]),
+        # Outlives a reload of the entry in the middle of a write.
+        late_until_ms=hass.data.setdefault(LATE_REPLIES_KEY, {}),
+    )
+    for inv in held_only:
+        hub.limit_calls(inv["harvest_config"]["collector_pn"], inv["call_s"])
     await hub.start()
     tasks: dict[str, object] = {}
     for inv in inverters:
         inverter_id = inv["inverter_id"]
         serial = inv["harvest_config"].get("inverter_serial")
-        if not serial and len(inverters) > 1:
+        pn = inv["harvest_config"].get("collector_pn")
+        if not (serial or pn) and len(inverters) > 1:
             # With one inverter the only connection is unambiguous. With
             # several, an unset serial would match nothing and the inverter
             # would silently never publish.
@@ -274,16 +326,21 @@ async def start_eybond_hub(
                 inverter_id,
                 len(inverters),
             )
+        trigger = (read_now or {}).get(inverter_id)
+        if trigger is not None:
+            trigger.is_here = functools.partial(_is_here, hub, serial, pn)
         tasks[inverter_id] = hass.async_create_background_task(
             run_eybond_harvest_loop(
                 hass=hass,
                 hub=hub,
                 inverter_serial=serial,
+                collector_pn=pn,
                 store=store,
                 cadence=cadence,
                 inverter_id=inverter_id,
                 lifecycle=lifecycle,
                 activity=activity,
+                read_now=trigger,
             ),
             name=f"svitgrid_eybond_{inverter_id}",
         )
@@ -345,6 +402,43 @@ class DiscoveredCollector:
         return f"{self.serial} — {topology}"
 
 
+@dataclass(frozen=True)
+class DiscoveredStick:
+    """The Wi-Fi stick of a PI30 inverter, as a pairing form would show it.
+
+    The inverter itself tells no serial, so the stick's PN stands for it.
+    """
+
+    pn: str
+    address: str
+    # Of the battery the inverter is made for. None when it did not say.
+    battery_volts: float | None = None
+    lan_prefix: str | None = None
+
+    @property
+    def label(self) -> str:
+        parts = [self.pn]
+        if self.battery_volts:
+            parts.append(f"{self.battery_volts:g} V")
+        if not self.lan_prefix or self.address.rsplit(".", 1)[0] == self.lan_prefix:
+            parts.append(self.address)
+        return " — ".join(parts)
+
+
+@dataclass(frozen=True)
+class Misfit:
+    """A stick that is on the network and is not for the inverter being added.
+
+    `reason`: "battery" for another model, "family" for another make,
+    "no_pn" for a stick that did not tell its PN, "unknown" for one that did
+    not say what it is. `stick` is what the owner can recognise it by.
+    """
+
+    reason: str
+    stick: str
+    battery_volts: float | None = None
+
+
 def snapshot_collectors(
     hub, *, exclude: set[str] | None = None, lan_ip: str | None = None
 ) -> list[DiscoveredCollector]:
@@ -372,16 +466,62 @@ def snapshot_collectors(
     return sorted(found, key=lambda c: c.serial)
 
 
+def snapshot_sticks(
+    hub, *, exclude: set[str] | None = None, lan_ip: str | None = None
+) -> list[DiscoveredStick]:
+    """The same for the sticks with a PI30 inverter."""
+    found = [
+        DiscoveredStick(
+            pn=session.collector_pn,
+            address=session.address,
+            battery_volts=rated_battery_volts(session.pi30_qpiri or ""),
+            lan_prefix=lan_ip.rsplit(".", 1)[0] if lan_ip else None,
+        )
+        for session in hub.pi30_sessions
+        if session.collector_pn not in (exclude or set())
+    ]
+    return sorted(found, key=lambda s: s.pn)
+
+
+def _misfits(hub, since: float, model_id: str | None, exclude: set[str]) -> list[Misfit]:
+    """Why nothing on `hub` fits, the most telling reason first."""
+    rated = PI30_MODELS.get(model_id or "")
+    sticks = snapshot_sticks(hub, exclude=exclude)
+    smg = [Misfit("family", c.serial) for c in snapshot_collectors(hub, exclude=exclude)]
+    if rated:
+        out = [Misfit("battery", s.pn, s.battery_volts) for s in sticks] + smg
+    else:
+        out = [Misfit("family", s.pn) for s in sticks]
+    refused = hub.refused_since(since)
+    out += [Misfit("no_pn", r.address) for r in refused if r.no_pn]
+    known = {s.address for s in hub.sessions if s.route_id}
+    out += [Misfit("unknown", r.address) for r in refused if not r.no_pn and r.address not in known]
+    out += [Misfit("unknown", s.address) for s in hub.sessions if not s.route_id and s.connected]
+    return out
+
+
+# The least time a search takes, and the most while a stick is still being
+# asked what it is. A silent one on AT text is known after some 36 s.
+DISCOVERY_SETTLE_S = 12.0
+DISCOVERY_LIMIT_S = 45.0
+_DISCOVERY_POLL_S = 0.25
+
+
 async def discover_collectors(
     hass,
     *,
     running_hub=None,
     harvest_config: dict | None = None,
-    settle_s: float = 12.0,
+    settle_s: float = DISCOVERY_SETTLE_S,
+    limit_s: float = DISCOVERY_LIMIT_S,
     exclude: set[str] | None = None,
     sleep=None,
     lan_ip: str | None = None,
-) -> list[DiscoveredCollector]:
+    model_id: str | None = None,
+    misfits_out: list[Misfit] | None = None,
+    seen: set[str] | None = None,
+    port: contextlib.AbstractAsyncContextManager | None = None,
+) -> list[DiscoveredCollector] | list[DiscoveredStick]:
     """Find collectors on the LAN for a pairing form.
 
     **Reuses the running hub when there is one.** Starting a second listener
@@ -391,28 +531,69 @@ async def discover_collectors(
 
     Only when no hub is running -- the first EyBond inverter on this
     installation -- does this open a temporary one.
+
+    `model_id` decides what fits: a model of `PI30_MODELS` takes sticks whose
+    inverter has its battery, any other one takes SMG collectors. When nothing
+    does, `misfits_out` receives what was there instead. `seen` is what an
+    earlier search of the same form listed: this one is for another. `port` is
+    held while the temporary hub starts.
     """
     waiter = sleep or asyncio.sleep
+    exclude, seen = exclude or set(), seen or set()
     # The address the user told us Home Assistant is on. Used only to tell a
     # real collector address from a NAT gateway in the picker label.
-    lan_ip = lan_ip or (harvest_config or {}).get("advertised_ip")
-    if running_hub is not None:
-        # Collectors that are not paired are closed outside a pairing search,
-        # so open one: the hub keeps them and announces to them for a while.
-        open_for_pairing = getattr(running_hub, "open_for_pairing", None)
-        if open_for_pairing is not None:
-            open_for_pairing()
-        # Already serving. Collectors are connected or will be within one
-        # announce interval, so give it a moment rather than answering "none".
-        if not snapshot_collectors(running_hub, exclude=exclude, lan_ip=lan_ip):
-            await waiter(settle_s)
-        return snapshot_collectors(running_hub, exclude=exclude, lan_ip=lan_ip)
+    advertised_ip = (harvest_config or {}).get("advertised_ip")
+    lan_ip = lan_ip or advertised_ip or (running_hub.advertised_ip if running_hub else None)
+    rated = PI30_MODELS.get(model_id or "")
 
-    hub = EybondAtHub(link_config_from(harvest_config or {"protocol": EYBOND_PROTOCOL}))
-    await hub.start()
-    try:
+    def fits(session) -> bool:
+        """Whether `session` ends the calls: it is what the form waits for."""
+        if session.route_id in exclude | seen:
+            return False
+        return not rated or rated_battery_volts(session.pi30_qpiri or "") in (None, rated)
+
+    async def fitting(hub):
+        if not rated:
+            return snapshot_collectors(hub, exclude=exclude, lan_ip=lan_ip)
+        await hub.ask_ratings(exclude)
+        sticks = snapshot_sticks(hub, exclude=exclude, lan_ip=lan_ip)
+        return [s for s in sticks if s.battery_volts in (None, rated)]
+
+    async def search(hub):
+        since = hub.now
         await waiter(settle_s)
-        return snapshot_collectors(hub, exclude=exclude, lan_ip=lan_ip)
+        # An Anenji is known within seconds, so one that is here ends the wait.
+        while (
+            hub.identifying
+            and hub.now - since < limit_s
+            and (rated or not any(c.serial not in seen for c in await fitting(hub)))
+        ):
+            await waiter(_DISCOVERY_POLL_S)
+        found = await fitting(hub)
+        if not found and misfits_out is not None:
+            misfits_out.extend(_misfits(hub, since, model_id, exclude))
+        return found
+
+    if running_hub is not None:
+        # Outside a pairing search the hub closes who is not paired.
+        running_hub.open_for_pairing()
+        await running_hub.listen_also(advertised_ip)
+        if not seen and (found := await fitting(running_hub)):
+            return found
+        targets = harvest_config and harvest_config.get("announce_target", DEFAULT_ANNOUNCE_TARGET)
+        # Everything that is set up may be here, and then the hub is silent.
+        with running_hub.search(
+            pi30=bool(rated), targets=targets, advertised_ip=advertised_ip, fits=fits
+        ):
+            return await search(running_hub)
+
+    config = link_config_from(harvest_config or {"protocol": EYBOND_PROTOCOL})
+    config.probe_pi30, config.fits = bool(rated), fits
+    hub = EybondAtHub(config)
+    async with port or contextlib.nullcontext():
+        await hub.start()
+    try:
+        return await search(hub)
     finally:
         await hub.stop()
 
@@ -493,61 +674,17 @@ def lan_ip_from_host_header(host: str | None) -> str | None:
     return candidate
 
 
-def subnet_announce_targets(lan_ip: str | None) -> str:
-    """Every host address in `lan_ip`'s /24, as the hub's target list.
+def announce_targets(*known: str | None, advertised_ip: str | None, container: bool) -> str:
+    """Where to look for a stick: the `known` addresses, and everywhere else.
 
-    This is broadcast, emulated for a container that cannot broadcast. On host
-    networking the announce goes to 255.255.255.255 and every collector on the
-    LAN hears it; behind Docker's NAT that packet never leaves, so we send the
-    same thing to each address instead. The blast radius is identical to the
-    broadcast it replaces -- which matters, because that is the thing being
-    argued for, not a new behaviour.
-
-    A /24 is assumed. The netmask is not knowable from inside the container,
-    and /24 covers essentially every home LAN; a collector outside it simply
-    is not found, which is the same outcome as today.
+    An address alone finds neither another stick nor the same one after the
+    router gave it a new address. Everywhere is the broadcast, or each host of
+    the network where a container cannot send one.
     """
-    if not lan_ip:
-        return ""
-    try:
-        parsed = ipaddress.ip_address(lan_ip)
-    except ValueError:
-        return ""
-    if parsed.version != 4:
-        return ""
-    network = ipaddress.ip_network(f"{lan_ip}/24", strict=False)
-    return ",".join(str(host) for host in network.hosts() if str(host) != lan_ip)
-
-
-def network_advice(local_ip: str | None) -> str | None:
-    """What to fix, or None when the network is already usable.
-
-    Returns the REMEDY, not just a description. Addresses alone do not make
-    this work: the collector opens a connection TO Home Assistant on TCP
-    {port}, and a container that does not expose that port cannot receive it
-    no matter what addresses are configured. A form that collected addresses
-    and stayed silent about the port would send a user away believing they
-    had finished.
-
-    Home Assistant cannot fix this itself. Publishing a port is a host-level
-    operation on the container, so the integration can only say what is
-    wrong.
-    """
-    if not looks_like_container_address(local_ip):
-        return None
-    return (
-        f"Home Assistant sees its own address as {local_ip}, which is a "
-        "container network. An inverter collector cannot reach that address, "
-        "and it needs to open a connection TO Home Assistant on TCP port "
-        f"{DEFAULT_LISTEN_PORT}.\n\n"
-        "The reliable fix is to run the container with host networking "
-        "(--network=host), which is what Home Assistant's own Docker "
-        "instructions use. Then this page will not appear again.\n\n"
-        "On Docker Desktop for Mac or Windows, host networking does not reach "
-        f"the local network. There, publish the port instead (-p "
-        f"{DEFAULT_LISTEN_PORT}:{DEFAULT_LISTEN_PORT}) and fill in the "
-        "addresses below."
-    )
+    everywhere = subnet_announce_targets(advertised_ip) if container else ""
+    lists = (*known, everywhere or DEFAULT_ANNOUNCE_TARGET)
+    targets = (t.strip() for each in lists for t in (each or "").split(","))
+    return ",".join(dict.fromkeys(t for t in targets if t))
 
 
 # ── Why there is no subnet scan here ──────────────────────────────────────
@@ -565,93 +702,33 @@ def network_advice(local_ip: str | None) -> str | None:
 # asked for instead, with an explanation of why.
 
 
-def localhost_advice(host: str | None) -> str:
-    """Why the addresses could not be worked out, when the cause is the URL.
-
-    Home Assistant derives its own LAN address from the browser's Host header.
-    Open it at `localhost` and that header says `localhost`, which is
-    meaningless to an inverter -- so the derivation refuses and the form
-    appears. The old text explained Docker networking and never mentioned the
-    one thing the user could actually change.
-
-    Empty when the header was usable; there is nothing to explain then.
-    """
-    if not host:
-        return ""
-    name = host.split(":", 1)[0].strip().lower()
-    if name not in ("localhost", "127.0.0.1", "::1", "ip6-localhost"):
-        return ""
-    return (
-        f"You opened Home Assistant at {host}, so it cannot tell what address "
-        "this machine has on your network -- and that address is exactly what "
-        "the inverter's collector needs in order to connect back.\n\n"
-        "Open Home Assistant at its network address instead (for example "
-        "http://192.168.1.34:8123, using this machine's own address) and this "
-        "page will fill itself in.\n\n"
-        "Or enter the addresses below to continue here."
-    )
-
-
-def no_collectors_advice(
+def network_screen(
     local_ip: str | None,
     *,
+    failed: bool = False,
     announced_from: str | None = None,
-    swept_subnet: str | None = None,
-) -> str:
-    """What to check when discovery found nothing. Always returns advice.
+    refused_host: str | None = None,
+) -> tuple[str, dict[str, str]]:
+    """The step whose text says why the addresses are asked for, and its values.
 
-    `announced_from` and `swept_subnet` are set once the addresses have been
-    worked out and used. That case is NOT a networking problem and must not be
-    answered with networking advice: the announce went out from a real address
-    across a real subnet, so what is left is the device. Conflating the two is
-    what made "the collector dropped off WiFi" render as "go and fix your
-    Docker networking".
+    The texts give the remedy, not the symptom: a container has to publish the
+    port, or no address helps. Home Assistant cannot do that itself.
 
-    Detecting the CAUSE does not generalise. `looks_like_container_address`
-    catches Docker and Podman, and misses a VirtualBox NAT adapter
-    (10.0.2.15), a host-only adapter (192.168.56.x), a VLAN that does not
-    carry broadcast, a port 8899 already in use, and an inverter that is
-    simply switched off. Enumerating network isolation schemes is a losing
-    game.
-
-    So this reacts to the OUTCOME instead: nothing was found, here is
-    everything worth checking. A user staring at "no collectors found" has
-    nowhere to go; this at least names the usual causes.
+    When a search `failed`, the outcome decides and not the cause: a virtual
+    machine with NAT, a host-only adapter, a VLAN without broadcast, a port in
+    use and an inverter that is off all look the same from here. The one thing
+    known is whether the addresses were worked out. Then the network is fine
+    and the device is what is left, and networking advice misleads.
     """
-    if announced_from:
-        where = f" across {swept_subnet}" if swept_subnet else ""
-        return (
-            f"No collector answered. Home Assistant announced itself as "
-            f"{announced_from}{where} and listened on TCP port "
-            f"{DEFAULT_LISTEN_PORT}. The addresses are already known and "
-            "working, so there is nothing to correct below.\n\n"
-            "That leaves the inverter:\n"
-            "• It is powered on, and its WiFi collector has joined the "
-            "network.\n"
-            "• The collector answers a ping from another machine on the same "
-            "network.\n"
-            f"• It is on the same subnet{where and ' as' + where or ''} — a "
-            "collector on a different subnet or a guest WiFi network cannot "
-            "be reached.\n\n"
-            "If the collector's address is known and it is outside that "
-            "range, enter it below."
-        )
-
-    container = network_advice(local_ip)
-    if container:
-        return container
-    return (
-        f"No collector answered. Home Assistant is announcing from {local_ip} "
-        f"and listening on TCP port {DEFAULT_LISTEN_PORT}.\n\n"
-        "Worth checking:\n"
-        "• The inverter is powered on and its collector is on the same "
-        "network as Home Assistant.\n"
-        f"• Home Assistant can be reached at {local_ip} from that network. A "
-        "virtual machine using NAT, or a host-only adapter, is not reachable; "
-        "use a bridged adapter.\n"
-        "• The network carries broadcast between the two. If it does not, "
-        "enter the collector's address below to reach it directly.\n"
-        f"• Nothing else is already using port {DEFAULT_LISTEN_PORT} on this "
-        "machine.\n\n"
-        "You can enter the addresses below to skip discovery."
-    )
+    values = {"port": str(DEFAULT_LISTEN_PORT), "local_ip": local_ip or "?"}
+    if failed and announced_from:
+        subnet = f"{announced_from.rsplit('.', 1)[0]}.0/24"
+        return "eybond_network_silent", {**values, "announced": announced_from, "subnet": subnet}
+    # `Host: localhost`: the browser runs on the Home Assistant machine, and
+    # another URL is the one thing the owner can change.
+    name = (refused_host or "").split(":", 1)[0].strip().lower()
+    if not failed and name in ("localhost", "127.0.0.1"):
+        return "eybond_network_localhost", {**values, "host": refused_host}
+    if not announced_from and looks_like_container_address(local_ip):
+        return "eybond_network_container", values
+    return ("eybond_network_unheard" if failed else "eybond_network"), values

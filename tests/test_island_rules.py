@@ -56,6 +56,77 @@ def _reading(**fields) -> dict:
 # ── A rule runs ────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("stage", ["stage_1", "final"])
+def test_grid_return_waits_for_the_battery_to_recover(stage):
+    conditions = [
+        {"type": "grid", "state": "down"},
+        {"type": "battery_soc", "op": "lte", "threshold": 75, "releaseThreshold": 85},
+    ]
+    action = (
+        {"type": "smart_device_except", "keepIds": ["fridge"]}
+        if stage == "final"
+        else {
+            "type": "smart_device",
+            "activeState": False,
+            "restoreState": True,
+            "deviceIds": ["plug"],
+        }
+    )
+    event = _rule(conditions, [action], templateId="outage_essentials", memberKey=stage)
+
+    def reading(soc):
+        return _reading(ingestGridPresent=True, gridVoltage=230, batterySoc=soc)
+
+    def tick(state, soc):
+        return evaluate_event(event, reading(soc), state, _NOW, TZ, socket_control=True)
+
+    assert tick({"status": "idle"}, 63).new_state["status"] == "idle"
+    active = {"status": "active", "lastActivatedAt": _ago(10)}
+    for value in (63, None, 84):
+        held = tick(active, value)
+        assert held.action == "hold"
+        assert held.new_state.get("conditionLostSince") is None
+    assert tick(active, 85).action == "deactivate"
+    # A hand-built rule with the same two conditions still releases on grid return.
+    event.pop("templateId")
+    assert tick(active, 63).action == "deactivate"
+
+
+def test_a_charge_window_uses_its_target_only_while_charging():
+    condition = {"type": "battery_soc", "op": "lte", "threshold": 30}
+    slot = {
+        "type": "tou_slots",
+        "startTime": "14:00",
+        "endTime": "17:00",
+        "slotIndex": 0,
+        "socTarget": 90,
+        "powerW": 3000,
+        "gridChargeEnabled": True,
+    }
+    event = _rule([condition], [slot], schedule=_ALL_DAY)
+    active = {"status": "active", "lastActivatedAt": _ago(10)}
+
+    def tick(soc, state):
+        return evaluate_event(event, _reading(batterySoc=soc), state, _NOW, TZ)
+
+    assert tick(31, {"status": "idle"}).new_state["status"] == "idle"
+    assert tick(31, {"status": "pending_condition"}).new_state["status"] == "idle"
+    for value in (31, 89):
+        held = tick(value, active)
+        assert held.action == "hold"
+        assert held.new_state.get("conditionLostSince") is None
+    stale_loss = dict(active, conditionLostSince=_ago(3))
+    assert tick(89, stale_loss).new_state.get("conditionLostSince") is None
+    assert tick(90, active).action == "deactivate"
+    assert tick(None, active).action == "deactivate"
+    slot["gridChargeEnabled"] = False
+    assert tick(31, active).action == "deactivate"
+    slot["gridChargeEnabled"] = True
+    condition["releaseThreshold"] = 60
+    assert tick(60, active).action == "hold"
+    assert tick(61, active).action == "deactivate"
+
+
 def test_a_rule_arms_and_activates():
     rule = _rule(_LOW_SOC, sustain=0)
     armed = evaluate_event(rule, _reading(), {"status": "idle"}, _NOW, TZ)
@@ -414,6 +485,122 @@ def test_reading_value_hysteresis_and_freshness_on_rule_and_scheduled_event():
         assert evaluate_event(rule, _reading(batteryVoltage=49), active, _NOW, TZ).action == "hold"
         for row in (_reading(batteryVoltage=51), _reading()):
             assert evaluate_event(rule, row, active, _NOW, TZ).action == "deactivate"
+
+
+# D-4090. Both rules ask the same PI30 to charge from the grid.
+_PI30 = {"modelId": "edecoa_em_624a", "transport": "pi30_serial", "protocolId": "pi30"}
+_PRIOR = {"protocol": "pi30", "outputPriority": 2, "chargerPriority": 1}
+
+
+def _charging_rules():
+    profile = [{"type": "priority_profile", "profile": "grid_charge"}]
+    load = _rule(
+        [
+            {"type": "load_power", "op": "gte", "thresholdW": 2000},
+            {"type": "battery_soc", "op": "lte", "threshold": 55},
+        ],
+        actions=profile,
+        sustain=1,
+        id="load",
+        schedule={"recurrence": "daily", "startTime": "07:00", "endTime": "23:00"},
+        executionState={"status": "idle"},
+    )
+    battery = _rule(
+        [{"type": "battery_soc", "op": "lte", "threshold": 70, "releaseThreshold": 80}],
+        actions=profile,
+        sustain=1,
+        id="battery",
+        executionState={"status": "idle", "pausedBy": "load", "skipReason": "paused_by_event:load"},
+    )
+    return load, battery
+
+
+@pytest.mark.parametrize("first", ["load", "battery", "owner-first", "waiting"])
+def test_priority_window_takes_over_only_after_its_conditions_hold(first):
+    load, battery = _charging_rules()
+    if first == "owner-first":
+        battery["sortOrder"] = 0
+    if first == "waiting":
+        load["config"]["sustainMinutes"] = 5
+    order = [battery, load] if first == "battery" else [load, battery]
+    high_from = 0 if first == "waiting" else 4
+    sent = []
+    for minute in range(22):
+        now = _NOW + timedelta(minutes=minute)
+        reading = _reading(
+            timestamp=now.isoformat(),
+            batterySoc=81 if minute >= 19 else 42,
+            loadPower=2100 if high_from <= minute < 9 else 266,
+        )
+        for event, other in (order, order[::-1]):
+            decision = evaluate_event(
+                event, reading, event["executionState"], now, TZ, others=[other], inverter=_PI30
+            )
+            event["executionState"] = decision.new_state
+            for command, payload in decision.commands:
+                sent.append((event["id"], command))
+                if command == "apply_priority_profile":
+                    decision.new_state.update(
+                        priorityProfilePrev=_PRIOR, priorityApplyCmdId=event["id"] + "-apply"
+                    )
+                else:
+                    assert payload == {"prev": _PRIOR, "cmdId": event["id"] + "-apply"}
+        if minute == 4:
+            assert sent == [("battery", "apply_priority_profile")]
+            assert "pausedBy" not in battery["executionState"]
+    run = [("battery", "apply_priority_profile"), ("battery", "restore_priority_profile")]
+    window = [("load", "apply_priority_profile"), ("load", "restore_priority_profile")]
+    assert sent == (run if first == "owner-first" else run + window + run)
+
+
+@pytest.mark.parametrize("mixed", ["load", "battery"])
+def test_profile_mixed_with_a_socket_keeps_its_existing_window_priority(mixed):
+    load, battery = _charging_rules()
+    config = (load if mixed == "load" else battery)["config"]
+    config["customActions"] = [
+        *config["customActions"],
+        {"type": "smart_device", "activeState": False, "restoreState": True, "deviceIds": ["plug"]},
+    ]
+    decision = evaluate_event(
+        battery,
+        _reading(batterySoc=42, loadPower=266),
+        {"status": "idle"},
+        _NOW,
+        TZ,
+        others=[load],
+        inverter=_PI30,
+        socket_control=True,
+    )
+    assert decision.new_state["pausedBy"] == "load"
+    assert not decision.commands
+
+
+def test_conditional_priority_window_waits_for_a_failed_restore_and_checks_the_load_again():
+    load, battery = _charging_rules()
+    battery["executionState"] = {
+        "status": "active",
+        "priorityProfilePrev": _PRIOR,
+        "priorityApplyCmdId": "battery-apply",
+        "priorityRevertAt": int(_NOW.timestamp()) + 3600,
+    }
+    load["executionState"] = {"status": "pending_condition", "conditionMetSince": _ago(2)}
+
+    def evaluate(event, other, reading):
+        return evaluate_event(
+            event, reading, event["executionState"], _NOW, TZ, others=[other], inverter=_PI30
+        )
+
+    high = _reading(batterySoc=42, loadPower=2100)
+    assert evaluate(battery, load, high).action == "deactivate"
+    # The scheduler keeps the old state when the box refuses the restore.
+    assert evaluate(load, battery, high).commands == []
+    for row in (_reading(batterySoc=42, loadPower=266), {**high, "timestamp": _ago(16)}):
+        assert evaluate(battery, load, row).commands == []
+        assert evaluate(load, battery, row).commands == []
+    assert (
+        evaluate(load, battery, _reading(batterySoc=42, loadPower=266)).new_state["status"]
+        == "idle"
+    )
 
 
 # ── D-3874: an event over a priority_profile rule on an Anenji (SMG P11) ──────

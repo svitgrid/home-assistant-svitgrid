@@ -47,6 +47,11 @@ _FAILURE_BACKOFF_CAP_S = 5 * 60
 SPLIT_REQUEST_BUDGET = 8
 
 
+# For a batch that goes over HTTP only because of `HoldEnds`. MQTT works then, and
+# the readings wait for this answer. aiohttp alone would wait for 5 minutes.
+HOLD_ENDS_TIMEOUT_S = 15
+
+
 class SenderHealth:
     """Sender-wide failure backoff, consulted by `drain_once`.
 
@@ -94,6 +99,35 @@ class SenderHealth:
         self._cooldown_until = None
 
 
+class HoldEnds:
+    """Whether the cloud knows how the holds of an Anern ended (svitgrid D-3743).
+
+    `SvitgridApiClient` puts the report into the `telemetry` of each HTTP batch.
+    A reading that goes over MQTT has no `telemetry`, so a report that changed
+    takes one batch over HTTP. A batch that fails is tried again after a pause of
+    its own (`pause`), and the readings go over MQTT in the meantime.
+    """
+
+    def __init__(self, api_client, now=None) -> None:
+        self._api_client = api_client
+        self._accepted: dict[str, Any] | None = None
+        self.pause = SenderHealth(now)
+
+    def current(self) -> dict[str, Any] | None:
+        read = getattr(self._api_client, "hold_ends", None)
+        return read() if read is not None else None
+
+    def due(self) -> bool:
+        report = self.current()
+        return bool(report) and report != self._accepted and not self.pause.in_cooldown()
+
+    def note_accepted(self, report: dict[str, Any] | None) -> None:
+        """`report` as it was before the batch: a later one is still to go."""
+        if report:
+            self._accepted = report
+            self.pause.note_ok()
+
+
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
@@ -112,6 +146,8 @@ async def _http_send(
     health: SenderHealth | None = None,
     control: MqttControlState | None = None,
     split_budget: list[int] | None = None,
+    hold_ends: HoldEnds | None = None,
+    timeout_s: float | None = None,
 ) -> tuple[list[tuple[str, str]], bool]:
     """POST ``readings`` (aligned with ``keys``) via the HTTP batch ingest,
     map the per-item results back onto the store, handle DeviceEvicted /
@@ -133,8 +169,10 @@ async def _http_send(
     out, a refused batch is handled as before, except that an unsplit batch of
     several rows stays pending rather than counting an attempt on every row.
     """
+    report = hold_ends.current() if hold_ends is not None else None
     try:
-        body = await api_client.push_readings_batch(api_key=api_key, readings=readings)
+        async with asyncio.timeout(timeout_s):
+            body = await api_client.push_readings_batch(api_key=api_key, readings=readings)
     except DeviceEvicted as exc:
         if lifecycle is not None:
             lifecycle.deprovision(str(exc), now_iso)
@@ -191,6 +229,8 @@ async def _http_send(
                     health=health,
                     control=control,
                     split_budget=split_budget,
+                    hold_ends=hold_ends,
+                    timeout_s=timeout_s,
                 )
                 sent.extend(part_sent)
                 any_ok = any_ok or part_ok
@@ -229,6 +269,11 @@ async def _http_send(
             lifecycle.pause(str(body.get("stoppedReason") or "stopped"), now_iso)
             await _maybe(store.set_lifecycle(lifecycle.state, lifecycle.reason, lifecycle.since))
         return [], True
+
+    # The cloud stores the telemetry of a batch or fails the request, whatever it
+    # answers for each reading.
+    if hold_ends is not None:
+        hold_ends.note_accepted(report)
 
     # Map per-item results back to rows (results are returned in input order).
     results = body.get("results") if isinstance(body, dict) else None
@@ -367,6 +412,7 @@ async def drain_once(
     health: SenderHealth | None = None,
     live_gates: dict[str, LiveGate] | None = None,
     box_inverter_ids: set[str] | None = None,
+    hold_ends: HoldEnds | None = None,
 ) -> int:
     """Drain at most one batch. Returns number of rows marked 'sent'.
 
@@ -402,6 +448,9 @@ async def drain_once(
     MQTT-primary. A reading is NEVER dropped: un-acked rows always still go
     over HTTP, and the store row stays 'pending' until either path marks it
     sent.
+
+    ``hold_ends`` sends a batch over HTTP although MQTT is ready, when it has a
+    report that the cloud does not know yet.
     """
     # Config-over-MQTT is the cadence source for MQTT-primary installs: in
     # steady state the HTTP response (the other cadence source, set in
@@ -480,7 +529,9 @@ async def drain_once(
         and await publisher.ensure_connected()
     )
 
-    if mqtt_primary_ready:
+    for_hold_ends = mqtt_primary_ready and hold_ends is not None and hold_ends.due()
+
+    if mqtt_primary_ready and not for_hold_ends:
         acked_keys: list[tuple[str, str]] = []
         unacked_keys: list[tuple[str, str]] = []
         unacked_readings: list[Any] = []
@@ -509,6 +560,7 @@ async def drain_once(
                 health=health,
                 control=control,
                 split_budget=[SPLIT_REQUEST_BUDGET],
+                hold_ends=hold_ends,
             )
         if gating:
             _record_outcomes(rows, retries, set(acked_keys) | set(http_sent), live_gates)
@@ -517,20 +569,28 @@ async def drain_once(
     # Bootstrap (first drain this session) or MQTT-primary not ready: HTTP for
     # every row, as before Task 3. A real cloud response proves the HTTP path
     # is up this session, so later drains may switch to MQTT-primary.
-    sent_keys, response_ok = await _http_send(
-        store=store,
-        api_client=api_client,
-        api_key=api_key,
-        now_iso=now_iso,
-        cadence=cadence,
-        lifecycle=lifecycle,
-        keys=keys,
-        readings=readings,
-        publisher=publisher,
-        health=health,
-        control=control,
-        split_budget=[SPLIT_REQUEST_BUDGET],
-    )
+    try:
+        sent_keys, response_ok = await _http_send(
+            store=store,
+            api_client=api_client,
+            api_key=api_key,
+            now_iso=now_iso,
+            cadence=cadence,
+            lifecycle=lifecycle,
+            keys=keys,
+            readings=readings,
+            publisher=publisher,
+            # MQTT works, so a failure must not hold the readings back.
+            health=hold_ends.pause if for_hold_ends else health,
+            control=control,
+            split_budget=[SPLIT_REQUEST_BUDGET],
+            hold_ends=hold_ends,
+            timeout_s=HOLD_ENDS_TIMEOUT_S if for_hold_ends else None,
+        )
+    except Exception:
+        if for_hold_ends:
+            hold_ends.pause.note_batch_failure()
+        raise
     if control is not None and response_ok:
         control.bootstrapped = True
     if gating:
@@ -563,6 +623,7 @@ async def run_sender_loop(
     health = SenderHealth()
     # One Live gate per inverter, for the life of the loop (cleared on leaving Live).
     live_gates: dict[str, LiveGate] = {}
+    hold_ends = HoldEnds(api_client)
     try:
         while not hass.is_stopping and (lifecycle is None or lifecycle.active):
             try:
@@ -579,6 +640,7 @@ async def run_sender_loop(
                     health=health,
                     live_gates=live_gates,
                     box_inverter_ids=box_inverter_ids,
+                    hold_ends=hold_ends,
                 )
             except Exception:  # never let the sender loop die
                 _LOGGER.exception("sender drain failed")

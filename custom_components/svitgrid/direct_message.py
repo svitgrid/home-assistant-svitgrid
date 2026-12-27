@@ -104,6 +104,7 @@ POLL_ONLY_COMMANDS = frozenset(
         "set_cloud_ingest",
         "set_harvest_config",
         "add_inverter",
+        "remove_inverter",
         "set_read_source",
     }
 )

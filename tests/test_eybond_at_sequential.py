@@ -448,8 +448,10 @@ MISSING = "99000000000002"
 
 class _Here:
     def __init__(self, serial: str, address: str) -> None:
-        self.serial, self.address = serial, address
+        self.serial = self.route_id = serial
+        self.address = address
         self.identity = object()
+        self.identifying = False
         self.connected = True
         self.last_answer_ms = None
 

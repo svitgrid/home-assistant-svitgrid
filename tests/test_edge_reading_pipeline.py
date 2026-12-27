@@ -27,6 +27,13 @@ _CASES = [
     for line in (_FIXTURES / "island_pipeline_cases.jsonl").read_text().splitlines()
     if line.strip()
 ]
+
+
+def _replayed() -> list:
+    """Every case but those of `keepSuspect`, an option of a phone station."""
+    return [pytest.param(case, id=case["name"]) for case in _CASES if not case.get("keepSuspect")]
+
+
 _READING_VALIDATOR_TS = (_FIXTURES / "reading-validator.ts").read_text()
 
 # The cloud's server clock for every case.
@@ -46,12 +53,12 @@ def _run(case: dict) -> pipeline.PipelineResult:
 
 def test_fixture_has_every_case_and_unique_names():
     names = [c["name"] for c in _CASES]
-    assert len(names) == 37
+    assert len(names) == 62
     assert len(set(names)) == len(names)
     assert any(c.get("edgeOnly") for c in _CASES)
 
 
-@pytest.mark.parametrize("case", _CASES, ids=[c["name"] for c in _CASES])
+@pytest.mark.parametrize("case", _replayed())
 def test_replays_the_cloud_pipeline(case):
     result = _run(case)
     if "rejected" in case:
@@ -107,9 +114,15 @@ def test_model_tables_match_reading_core():
     for m in entry.finditer(_ts_body("MODEL_LIMITS")):
         rated = int(m.group(2) or m.group(3))
         overrides = dict(re.findall(r"(\w+):\s*([\w.]+)", m.group(4) or ""))
-        assert set(overrides) <= {"maxGridPowerW", "maxBatteryPowerW", "pvTotalIsDcInputRegister"}
+        assert set(overrides) <= {
+            "maxPvPowerW",
+            "maxGridPowerW",
+            "maxBatteryPowerW",
+            "pvTotalIsDcInputRegister",
+        }
         limits[m.group(1)] = pipeline.limits_from_rated(
             rated,
+            max_pv_power_w=float(overrides["maxPvPowerW"]) if "maxPvPowerW" in overrides else None,
             max_grid_power_w=float(overrides["maxGridPowerW"])
             if "maxGridPowerW" in overrides
             else None,
@@ -128,6 +141,19 @@ def test_model_tables_match_reading_core():
     lv = {k: int(v) for k, v in re.findall(r"(\w+):\s*(\d+)", _ts_body("LV_PACK_NOMINAL_V"))}
     assert lv
     assert lv == pipeline.LV_PACK_NOMINAL_V
+
+    bounds = re.findall(r"(\w+): \{ min: (-?\d+), max: (\d+) \}", _ts_body("TEMPERATURE_BOUNDS_C"))
+    assert {k: (int(lo), int(hi)) for k, lo, hi in bounds} == pipeline.TEMPERATURE_BOUNDS_C
+
+
+def test_an_anern_keeps_the_datasheets_limits():
+    """D-3743: the largest PV input, and a 24 V pack on the EVO-4200 alone."""
+    small = pipeline.limits_for_model("anern_evo_4200")
+    large = pipeline.limits_for_model("anern_evo_6200")
+    assert (small.rated_power_w, small.max_pv_power_w) == (4200, 6200)
+    assert (large.rated_power_w, large.max_pv_power_w) == (6200, 6500)
+    assert pipeline.LV_PACK_NOMINAL_V["anern_evo_4200"] == 24
+    assert "anern_evo_6200" not in pipeline.LV_PACK_NOMINAL_V
 
 
 # ── Task 7: grid events and the edge-confirmed precedence (svitgrid#1208) ──
@@ -351,3 +377,199 @@ def test_a_closed_relay_after_the_carried_one_reads_the_grid_up():
     ).store_data
     assert up["gridPresent"] is True
     assert "gridRelayLastKnown" not in up
+
+
+# ── A power that was never sent (svitgrid D-3743) ────────────────────────
+#
+# `Math.max(0, undefined)` is NaN and every comparison with it is false, so the
+# cloud passes no verdict on a balance with an unknown side.
+
+_LINE_MODE = {
+    "timestamp": "2026-10-07T12:00:00.000Z",
+    "pvPower": 0,
+    "batteryPower": 0,
+    "batteryVoltage": 52.4,
+    "loadPower": 2000,
+    "gridVoltage": 231,
+    "gridFrequency": 50,
+}
+
+
+def _validated(data: dict, model_id="anern_evo_6200"):
+    ctx = pipeline.InverterContext(model_id=model_id, has_battery=True)
+    now_ms = int(_RECEIVED_AT.timestamp() * 1000)
+    return pipeline._validate_reading({**_LINE_MODE, **data}, ctx, None, now_ms)[:3]
+
+
+@pytest.mark.parametrize("model_id", ["anern_evo_6200", "edecoa_em_624a"])
+def test_a_load_on_an_unmeasured_grid_is_kept(model_id):
+    result = pipeline.process(
+        {"inverterId": "inv-1", **_LINE_MODE},
+        {"modelId": model_id, "hasBattery": True},
+        None,
+        now=_RECEIVED_AT,
+        default_source="edge-device",
+    )
+    assert result.rejected is None
+    assert result.warnings == []
+    assert result.store_data["loadPower"] == 2000
+    assert "gridPower" not in result.store_data
+
+
+@pytest.mark.parametrize(
+    ("data", "kept"),
+    [
+        ({"batteryPower": 3000, "loadPower": 0}, "batteryPower"),  # charge, grid unknown
+        ({"gridPower": -4500, "batteryPower": None}, None),  # null is 0: impossible
+    ],
+)
+def test_an_absent_power_gives_no_verdict_and_a_null_is_zero(data, kept):
+    _warnings, corrected, sanitized = _validated(data)
+    if kept:
+        assert corrected == []
+        assert sanitized[kept] == data[kept]
+    else:
+        assert corrected == ["energyBalance"]
+
+
+def test_an_export_with_an_absent_battery_power_is_kept():
+    data = {k: v for k, v in _LINE_MODE.items() if k != "batteryPower"} | {"gridPower": -4500}
+    ctx = pipeline.InverterContext(model_id="anern_evo_6200", has_battery=True)
+    now_ms = int(_RECEIVED_AT.timestamp() * 1000)
+    _warnings, corrected, sanitized = pipeline._validate_reading(data, ctx, None, now_ms)[:3]
+    assert corrected == []
+    assert sanitized["gridPower"] == -4500
+
+
+def test_an_absent_grid_power_supplies_no_load_over_the_limit():
+    """The load over the limit is stripped: nothing shows that the grid feeds it."""
+    data = {
+        "loadPower": 30000,
+        "phaseLoads": [10000, 10000, 10000],
+        "pvPower": 26000,
+    }
+    _warnings, corrected, sanitized = _validated(data, "deye_sg04lp3")
+    assert "loadPower" in corrected
+    assert "loadPower" not in sanitized
+
+
+def test_a_measured_grid_still_has_to_cover_the_load():
+    _warnings, corrected, _s = _validated({"gridPower": 0})
+    assert corrected == ["energyBalance"]
+
+
+@pytest.mark.parametrize(
+    ("total", "stored_pv"),
+    [
+        (3666, 3000),  # the sum of the strings: PV3 is taken out of it
+        (3000, None),  # a total without PV3: nothing is missing from it
+    ],
+)
+def test_pv_taken_out_of_the_total_gives_no_balance_verdict(total, stored_pv):
+    """PV3 can be real, and the owner's string count wrong: the load it feeds
+    must not cost the reading."""
+    reading = {
+        "inverterId": "inv-1",
+        "timestamp": "2026-10-07T12:00:00.000Z",
+        "pvPower": total,
+        "pvPower1": 1600,
+        "pvPower2": 1400,
+        "pvPower3": 666,
+        "batteryPower": 0,
+        "batteryVoltage": 52,
+        "batterySoc": 64,
+        "gridPower": 0,
+        "loadPower": 9000,
+    }
+    ctx = {"modelId": "deye_sg05lp1", "hasBattery": True, "pvStrings": 2}
+    result = pipeline.process(reading, ctx, None, now=_RECEIVED_AT)
+    if stored_pv is None:
+        assert result.store_data is None
+        assert "impossible" in result.warnings[-1]
+    else:
+        assert result.rejected is None
+        assert result.store_data["pvPower"] == stored_pv
+        assert result.store_data["loadPower"] == 9000
+        assert result.warnings[-1].startswith("energyBalance not evaluated")
+
+
+def test_a_total_from_the_strings_is_added_as_the_cloud_adds_it():
+    """Python's `sum` corrects the float error that JavaScript keeps."""
+    strings = [3777, 557.8, 0, 578.8, 178.6, 634]
+    data = {"pvPower": 103, **{f"pvPower{i}": v for i, v in enumerate(strings, 1)}}
+    _warnings, _corrected, sanitized = _validated(data)
+    assert sanitized["pvPower"] == 5726.200000000001
+
+
+def _wired(*channels) -> dict:
+    """The cloud's `solarConfig`, one string per channel; None names no input."""
+    return {"strings": [{} if c is None else {"mpptChannel": c} for c in channels]}
+
+
+@pytest.mark.parametrize(
+    ("solar_config", "pv_strings", "expected"),
+    [
+        (_wired(3, 1, 3), 1, (1, 3)),
+        (_wired(None), 1, None),
+        (None, 1, None),
+        ({"strings": "PV3"}, 1, None),
+        (_wired("3", 0, 2.5, 2), None, (1, 2)),
+        (_wired(True, 7, 3.0), None, (1, 3)),
+        # Two strings or fewer: string N is input N.
+        (_wired(None, 3), 2, (1, 3)),
+        (_wired(3), 1, (3,)),
+        # Three or more with one unset: inputs 1 to pvStrings as well (D-4057).
+        (_wired(None, None, 2), None, (1, 2)),
+        (_wired(None, 2, None, 2), 4, (1, 2, 3, 4)),
+        (_wired(None, None, None, 4), 2, (1, 2, 4)),
+        (_wired(None, 2, 2), 9, (1, 2, 3, 4, 5, 6)),
+        (_wired(None, 2, 2), 2.5, (1, 2)),
+    ],
+)
+def test_the_wired_inputs_are_read_as_the_cloud_reads_them(solar_config, pv_strings, expected):
+    ctx = pipeline.InverterContext.from_json({"solarConfig": solar_config, "pvStrings": pv_strings})
+    assert ctx.pv_mppt_channels == expected
+
+
+@pytest.mark.parametrize(
+    ("ctx", "stored", "warning"),
+    [
+        (
+            {"pvStrings": 1, "solarConfig": _wired(3)},
+            (0, 0, 1411, 1411),
+            "pvPower1 600W on an inverter whose strings use input PV3 — "
+            "phantom MPPT read, clamped to 0",
+        ),
+        (
+            {"pvStrings": 2, "solarConfig": _wired(2, 3)},
+            (0, 0, 1411, 1411),
+            "pvPower1 600W on an inverter whose strings use inputs PV2/PV3 — "
+            "phantom MPPT read, clamped to 0",
+        ),
+        ({"solarConfig": _wired(1, 3)}, (600, 0, 1411, 2011), None),
+        (
+            {"pvStrings": 1, "solarConfig": _wired(None)},
+            (600, 0, 0, 600),
+            "pvPower3 1411W on a 1-string inverter — phantom MPPT read, clamped to 0",
+        ),
+    ],
+)
+def test_only_the_wired_inputs_are_stored(ctx, stored, warning):
+    """D-2535: with a named input, PV1 and PV2 are judged too."""
+    reading = {
+        "inverterId": "inv-1",
+        "timestamp": "2026-10-07T12:00:00.000Z",
+        "pvPower": 2011,
+        "pvPower1": 600,
+        "pvPower2": 0,
+        "pvPower3": 1411,
+        "batteryPower": 0,
+        "batteryVoltage": 52,
+        "batterySoc": 64,
+        "gridPower": 0,
+        "loadPower": 500,
+    }
+    result = pipeline.process(reading, {"modelId": "deye_sg05lp1", **ctx}, None, now=_RECEIVED_AT)
+    kept = tuple(result.store_data[k] for k in ("pvPower1", "pvPower2", "pvPower3", "pvPower"))
+    assert kept == stored
+    assert (result.warnings or [None])[0] == warning

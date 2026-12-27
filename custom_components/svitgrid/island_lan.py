@@ -34,7 +34,8 @@ signed by a trusted admin key over the canonical JSON of `signedData`, exactly
 as `POST /api/svitgrid/events` is. `signedData` names its `action`, so a
 request signed for one endpoint is refused by the others, and carries a
 `nonce` and a `ts` (epoch milliseconds): a `ts` more than five minutes from
-this clock is `stale_request`, and a nonce seen before is `replayed`.
+this clock is `stale_request`, and a nonce seen before is `replayed`, also
+after a restart (`signed_requests.py`).
 
 The paths, fields, status codes and error codes are a contract shared with
 the Svitgrid app (true-island-contract.md, 2026-10-15). Do not change one to
@@ -47,7 +48,6 @@ import json
 import logging
 import os
 import time
-from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -56,6 +56,7 @@ from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntryState
 
+from . import signed_requests
 from .api_client import async_integration_version
 from .battery_maintenance import battery_maintenance_store, valid_settings
 from .bms_packs import valid_report as valid_bms_report
@@ -99,20 +100,21 @@ from .island_auth import island_key_present_and_valid
 from .island_send import run_island_send
 from .keystore import EdgeBoxEntry, LastAdminKey
 from .log_upload import UPLOAD_LOCK
-from .settings_read_plan import ANENJI_MODELS
+from .settings_read_plan import ANENJI_MODELS, ANERN_MODELS
 from .settings_sync import edge_control_settings, find_edge_settings_snapshot
 from .signing import compute_key_id, public_key_from_hex
-from .solar_strings import solar_strings_store, valid_name, valid_strings
+from .solar_strings import (
+    solar_strings_if_readable,
+    solar_strings_store,
+    valid_name,
+    valid_strings,
+)
 from .zigbee_devices import ZigbeeDeviceStore, device_id_for_ieee
 
 _LOGGER = logging.getLogger(__name__)
 
 # How far `ts` may be from this clock, either way.
 MAX_CLOCK_SKEW_MS = 5 * 60 * 1000
-# How many nonces are remembered. In memory only: a restart forgets them, and
-# the five-minute `ts` window bounds what a replay after a restart can reach.
-NONCE_MEMORY = 500
-_NONCES_KEY = "_island_lan_nonces"
 # The transition switch for signed LAN writes without a `nonce` and `ts`
 # (svitgrid D-2127). False: `/commands` and the event writes accept such a
 # request from an older app and log a warning. Set it True in the add-on
@@ -231,25 +233,6 @@ def _json_error(status: int, error: str, **extra) -> web.Response:
     )
 
 
-def _nonces(hass) -> OrderedDict[str, None]:
-    data = hass.data.setdefault(DOMAIN, {})
-    seen = data.get(_NONCES_KEY)
-    if not isinstance(seen, OrderedDict):
-        seen = data[_NONCES_KEY] = OrderedDict()
-    return seen
-
-
-def _remember_nonce(hass, nonce: str) -> bool:
-    """Record `nonce`. False when it was seen before."""
-    seen = _nonces(hass)
-    if nonce in seen:
-        return False
-    seen[nonce] = None
-    while len(seen) > NONCE_MEMORY:
-        seen.popitem(last=False)
-    return True
-
-
 async def _island_key_ok(request) -> bool:
     hass = request.app["hass"]
     keystore = hass.data.get(DOMAIN, {}).get("keystore")
@@ -294,13 +277,13 @@ async def signed_lan_request(request, action: str) -> tuple[dict | None, web.Res
 
     if signed.get("action") != action:
         return None, _json_error(400, "bad_request", detail=f"action must be {action}")
-    error = _freshness_error(hass, signed)
+    error = await _freshness_error(hass, signed)
     if error is not None:
         return None, error
     return signed, None
 
 
-def _freshness_error(hass, signed: Mapping) -> web.Response | None:
+async def _freshness_error(hass, signed: Mapping) -> web.Response | None:
     """Check the signed `nonce` and `ts`, and spend the nonce.
 
     None when both are well formed, `ts` is within the clock-skew window and
@@ -313,14 +296,22 @@ def _freshness_error(hass, signed: Mapping) -> web.Response | None:
         return _json_error(400, "bad_request", detail="nonce must be a string")
     if isinstance(ts, bool) or not isinstance(ts, int | float):
         return _json_error(400, "bad_request", detail="ts must be epoch milliseconds")
-    if abs(_now_ms() - ts) > MAX_CLOCK_SKEW_MS:
+    now_ms = _now_ms()
+    if abs(now_ms - ts) > MAX_CLOCK_SKEW_MS:
         return _json_error(403, "stale_request")
-    if not _remember_nonce(hass, nonce):
-        return _json_error(403, "replayed")
-    return None
+    taken = await signed_requests.async_spend(
+        hass,
+        f"nonce:{nonce}",
+        until_ms=int(ts) + MAX_CLOCK_SKEW_MS,
+        now_ms=now_ms,
+        stamp_ms=ts,
+    )
+    if taken == signed_requests.LOST:
+        return _json_error(403, "stale_request")
+    return None if taken == signed_requests.NEW else _json_error(403, "replayed")
 
 
-def signed_write_freshness_error(hass, signed: Mapping, route: str) -> web.Response | None:
+async def signed_write_freshness_error(hass, signed: Mapping, route: str) -> web.Response | None:
     """Refuse a replayed or stale signed LAN write (svitgrid D-2127).
 
     For `POST /api/svitgrid/commands` and the signed event writes
@@ -344,7 +335,7 @@ def signed_write_freshness_error(hass, signed: Mapping, route: str) -> web.Respo
             route,
         )
         return None
-    return _freshness_error(hass, signed)
+    return await _freshness_error(hass, signed)
 
 
 def _entries(hass) -> list:
@@ -687,6 +678,10 @@ class SvitgridIslandStatusView(HomeAssistantView):
     Island key only: no HA session, no signature. `capabilities` tells the app
     which jobs go over the LAN; an integration older than this view answers
     404, and the app uses the cloud path.
+
+    Each inverter's `strings` are its solar strings as stored, `[]` with none,
+    so a phone can tell that they are not the cloud's any more. The key is
+    absent while the store cannot be read, as from an older integration.
     """
 
     url = "/api/svitgrid/island/status"
@@ -730,6 +725,11 @@ class SvitgridIslandStatusView(HomeAssistantView):
                     inverters[key].update(island_writes(adopted, snapshot))
             await _advertise_edge_srne_schedule(hass, box, inverters)
         await _advertise_condition_types(hass, entry, inverters, edge_island=bool(boxes))
+        strings = await solar_strings_if_readable(hass)
+        if strings is not None:
+            for inverter_id, advert in inverters.items():
+                layout = strings.layout(inverter_id)
+                advert["strings"] = layout["strings"] if layout is not None else []
         if inverters:
             body["inverters"] = inverters
         return web.json_response(body)
@@ -759,6 +759,7 @@ def _inverter_adverts(hass, boxes: list[EdgeBoxEntry]) -> dict[str, dict]:
                         (state.get("settings_snapshots") or {}).get(inverter_id),
                     ),
                     **_native_srne_writes(inverter),
+                    **_native_anern_writes(inverter),
                 }
     for box in boxes:
         for inverter_id in box.inverter_ids:
@@ -784,6 +785,12 @@ def _native_srne_writes(inverter: dict) -> dict:
     ):
         return {}
     return {"writableActions": [SRNE_SCHEDULE_ACTION], "modes": []}
+
+
+def _native_anern_writes(inverter: dict) -> dict:
+    """No rule and no calendar mode. Without this the app would offer its own."""
+    model_id = (inverter.get("harvest_config") or {}).get("model_id")
+    return {"writableActions": [], "modes": []} if model_id in ANERN_MODELS else {}
 
 
 async def _advertise_edge_srne_schedule(hass, box: EdgeBoxEntry, adverts: dict[str, dict]) -> None:
@@ -1101,10 +1108,11 @@ class SvitgridIslandSolarStringsView(HomeAssistantView):
 
     `signedData`: `{action: "solar_strings", inverterId, inverterName?, strings,
     nonce, ts}`, `strings` the inverter's `solarConfig.strings` as the app
-    saves them to the cloud. Only each string's `id` and `peakPowerWp` are
-    kept (`solar_strings.py`); an empty list drops the inverter's setup. The
-    island Telegram bot reads it for the string-outage alert (svitgrid
-    D-2155), which the cloud's weekly sweep never runs on a local-only island.
+    saves them to the cloud. Only each string's `id`, `peakPowerWp` and
+    `mpptChannel` are kept (`solar_strings.py`); an empty list drops the
+    inverter's setup. The island Telegram bot reads it for the string-outage
+    alert (svitgrid D-2155), which the cloud's weekly sweep never runs on a
+    local-only island, and the edge reading pipeline for the wired PV inputs.
 
     404 `unknown_inverter` for an inverter this station does not serve.
     """
@@ -1231,6 +1239,24 @@ def _adopt_inverters(raw) -> list[dict] | None:
             return None
         inverters.append({k: item[k] for k in EDGE_ADOPT_INVERTER_KEYS if k in item})
     return inverters
+
+
+async def _keep_adopted_strings(hass, raw: list[dict]) -> None:
+    """Keep each inverter's `strings` as `/island/solar-strings` keeps them, so
+    the first reading of the box is judged by the wired inputs. An inverter
+    sent without them keeps what it has. The box is kept already, so nothing
+    here fails the adopt."""
+    for item in raw:
+        if "strings" not in item:
+            continue
+        strings = valid_strings(item["strings"])
+        name_ok, name = valid_name(item.get("inverterName"))
+        if strings is None or not name_ok:
+            _LOGGER.warning("The solar strings of %s are malformed", item["inverterId"])
+            continue
+        store = await solar_strings_if_readable(hass)
+        if store is not None:
+            await store.async_set(item["inverterId"], strings, name)
 
 
 def _adopt_zigbee_devices(raw) -> tuple[list[dict], list[dict]]:
@@ -1404,6 +1430,9 @@ class SvitgridEdgeAdoptView(HomeAssistantView):
     the answer, and the answer adds `zigbeeSkipped`: the malformed entries,
     each `{index, ieee?}`.
 
+    An inverter may carry `strings` and `inverterName`, as in
+    `/island/solar-strings`. They are kept there, not on the box's entry.
+
     `boxCommands` (svitgrid D-2204) are the phone's signatures over the
     `add_inverter` each inverter gets when the box binds, read from
     `/edge/adopt/board-commands`. Each is kept for the inverter it fits and
@@ -1475,6 +1504,7 @@ class SvitgridEdgeAdoptView(HomeAssistantView):
             code = await keystore.async_issue_pair_code(device_id)
             state = await keystore.load()
             expires_at = state.edge_boxes[device_id].pair_code_expires_at
+        await _keep_adopted_strings(hass, signed["inverters"])
         edge_refusals(hass).pop(device_id, None)
         _LOGGER.info(
             "Edge box %s adopted over the LAN with %d inverter(s)", device_id, len(inverters)

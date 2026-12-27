@@ -236,5 +236,6 @@ def test_a_direct_command_never_reloads_the_integration():
             word in source for word in reloading
         ):
             continue
-        names = {n.id for n in ast.walk(arm.test) if isinstance(n, ast.Name) and n.id != "cmd_type"}
+        # An arm can test more than the name, as `remove_inverter` does.
+        names = {n.id for n in ast.walk(arm.test) if isinstance(n, ast.Name) and n.id.isupper()}
         assert names and all(getattr(command_poller, n) in POLL_ONLY_COMMANDS for n in names)

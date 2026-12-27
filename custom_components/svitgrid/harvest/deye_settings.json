@@ -1,5 +1,5 @@
 {
-  "note": "Deye hybrid settings written through set_inverter_setting (D-2343). One source for the phone harvester (lib/src/protocol/deye/deye_settings.dart), the S3 (components/deye_settings/deye_settings.c) and the API (src/utils/deye-settings-mapping.ts), each locked to this file by a test. Values cross every boundary in display units. Every register here is already decoded by the settings mirror (services/api/src/utils/register-mapping.ts). Writes are FC16 quantity 1; a bit setting is written by read-modify-write. Design: docs/superpowers/specs/2026-11-20-deye-settings-parity-design.md.",
+  "note": "Deye hybrid settings written through set_inverter_setting (D-2343). One source for the phone harvester (lib/src/protocol/deye/deye_settings.dart), the S3 (components/deye_settings/deye_settings.c) and the API (src/utils/deye-settings-mapping.ts), each locked to this file by a test. Values cross every boundary in display units. Every register here is already decoded by the settings mirror (services/api/src/utils/register-mapping.ts). Writes are FC16 quantity 1; a bit setting is written by read-modify-write. A null register3p marks a setting a 3-phase unit does not have; every host refuses it there. A requires entry lets key be 1 only while on is 1, in a family that has both. Design: docs/superpowers/specs/2026-11-20-deye-settings-parity-design.md.",
   "families": {
     "threePhase": { "batteryModeRegister": 111 },
     "onePhase": { "batteryModeRegister": 213 }
@@ -74,6 +74,18 @@
       "writable": true
     },
     {
+      "key": "batSupplyAtGridCut",
+      "mirrorKey": "batSupplyAtGridCut",
+      "page": "battSet2",
+      "encoding": "bit",
+      "register3p": null,
+      "register1p": 232,
+      "minS3": "2.193.0",
+      "mask": 4,
+      "risk": "protective",
+      "writable": true
+    },
+    {
       "key": "maxSellPowerW",
       "mirrorKey": "exportLimitW",
       "page": "workMode1",
@@ -102,5 +114,8 @@
   "constraints": [
     { "low": "shutdownSoc", "high": "lowBattSoc", "rule": "Shutdown must be below Low Batt." },
     { "low": "shutdownSoc", "high": "restartSoc", "rule": "Shutdown must be below Restart." }
+  ],
+  "requires": [
+    { "key": "batSupplyAtGridCut", "on": "gridChargeStartSocEnabled", "rule": "Bat Supply@Grid Cut needs Enable grid start value on, or the inverter has no level at which to take the grid back." }
   ]
 }

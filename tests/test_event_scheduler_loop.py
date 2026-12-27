@@ -109,6 +109,93 @@ _NOW_OUT_WINDOW = datetime(2026, 6, 29, 11, 30, 0, tzinfo=UTC)
 # ──────────────────────── Scheduler loop unit tests ──────────────────────────
 
 
+def _quick(mode="use_battery"):
+    event = _make_use_battery_event(event_id="now")
+    event.update(source="quick_override", mode=mode)
+    event["schedule"].update(recurrence="none", startDate="2026-06-29")
+    if mode == "battery_charge":
+        event["config"] = {"chargeSource": "grid", "targetSoc": 85}
+    return event
+
+
+@pytest.mark.asyncio
+async def test_saving_an_override_wakes_one_scheduler_without_rerunning_other_events(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from custom_components.svitgrid.harvest import event_scheduler_loop as scheduler
+    from custom_components.svitgrid.island_event_store import IslandEventStore
+
+    store = IslandEventStore(str(tmp_path / "events.db"))
+    hass = SimpleNamespace(is_stopping=False)
+    ready = asyncio.Event()
+    dispatched = asyncio.Event()
+    reading = _reading_at()
+    reading["ts"] = _NOW_IN_WINDOW.isoformat()
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"written": [], "verified": True}
+    original = scheduler._tick
+
+    async def observe(*args, **kwargs):
+        await original(*args, **kwargs)
+        if ready.is_set():
+            dispatched.set()
+        else:
+            ready.set()
+
+    with (
+        patch.object(scheduler, "_tick", side_effect=observe),
+        patch.object(scheduler, "datetime") as clock,
+    ):
+        clock.now.return_value = _NOW_IN_WINDOW
+        task = asyncio.create_task(
+            scheduler.run_event_scheduler_loop(
+                hass, FakeStore([reading]), store, lambda _: executor, "UTC", interval_s=300
+            )
+        )
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=3)
+            await store.async_upsert_event(_make_use_battery_event())
+            await store.async_upsert_event(_quick())
+            await asyncio.wait_for(dispatched.wait(), timeout=3)
+            assert (await store.async_get_event("evt-1"))["executionState"] == {}
+            assert (await store.async_get_event("now"))["executionState"]["status"] == "active"
+            assert executor.dispatch.await_count > 0
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "timestamp", "soc"),
+    [
+        ("use_battery", "2026-06-29T10:14:59Z", 60),
+        ("use_battery", None, 60),
+        ("battery_charge", "2026-06-29T10:30:00Z", None),
+        ("battery_charge", "2026-06-29T10:30:00Z", 101),
+        ("battery_charge", "2026-06-29T10:30:00Z", False),
+    ],
+)
+async def test_a_quick_override_waits_for_a_fresh_reading_and_charge_needs_soc(
+    mode, timestamp, soc
+):
+    from custom_components.svitgrid.harvest.event_scheduler_loop import _tick
+
+    event_store = FakeEventStore([_quick(mode)])
+    reading = _reading_at()
+    reading["ts"] = timestamp
+    reading["payload"]["batterySoc"] = soc
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"written": [], "verified": True}
+    await _tick(FakeStore([reading]), event_store, lambda _: executor, "UTC", _NOW_IN_WINDOW)
+    executor.dispatch.assert_not_awaited()
+    reading["ts"] = _NOW_IN_WINDOW.isoformat()
+    reading["payload"]["batterySoc"] = 50
+    await _tick(FakeStore([reading]), event_store, lambda _: executor, "UTC", _NOW_IN_WINDOW)
+    assert (await event_store.async_get_event("now"))["executionState"]["status"] == "active"
+
+
 @pytest.mark.asyncio
 async def test_tick1_activate_dispatches_and_persists_state():
     """First tick with status=idle, in-window reading → activate → executor.dispatch called,
@@ -1371,7 +1458,7 @@ class _FakeSockets:
     async def async_available(self):
         return self._available
 
-    async def async_roster(self):
+    async def async_roster(self, *, owner_since_ms=None):
         return list(self._roster)
 
     async def async_switch(self, event, sends):
@@ -2403,3 +2490,178 @@ async def test_a_failed_srne_restore_keeps_the_record_and_is_retried():
     assert state["status"] == "active"
     assert state["srneSchedule"] == held["srneSchedule"]
     assert state["lastCommandError"]["command"] == "restore_srne_schedule"
+
+
+# ───── Cancel an Anenji catalogue rule from the app (svitgrid D-4324) ─────
+#
+# A delete or a turn-off runs restore_decision, not the window end. It must
+# put back the owner's value, or hand the setting to another live rule.
+
+_ANENJI_OWNER = {
+    "grid_charge_current": (
+        {"type": "grid_charge_current", "currentA": 30},
+        {"previousSmgGridChargeCurrentA": 10},
+        ("restore_grid_charge_current", {"currentA": 10, "expectedCurrentA": 30}),
+    ),
+    "battery_charge_current": (
+        {"type": "battery_charge_current", "currentA": 40},
+        {"previousSmgBatteryChargeCurrentA": 60},
+        (
+            "restore_battery_charge_current",
+            {"batteryChargeCurrentA": 60, "expectedBatteryChargeCurrentA": 40},
+        ),
+    ),
+    "smg_soc_thresholds": (
+        {"type": "smg_soc_thresholds", "backToGridSoc": 25, "backToBatterySoc": 40},
+        {"previousSmgBackToGridSoc": 20, "previousSmgBackToBatterySoc": 90},
+        (
+            "restore_smg_soc_thresholds",
+            {
+                "backToGridSoc": 20,
+                "backToBatterySoc": 90,
+                "expectedBackToGridSoc": 25,
+                "expectedBackToBatterySoc": 40,
+            },
+        ),
+    ),
+}
+
+
+def _anenji_rule(event_id: str, action: dict, state: dict) -> dict:
+    return {
+        "id": event_id,
+        "inverterId": "inv-1",
+        "enabled": True,
+        "mode": "custom",
+        "schedule": {"startTime": "10:00", "endTime": "11:00", "recurrence": "daily"},
+        "config": {"customActions": [action], "customConditions": []},
+        "executionState": state,
+    }
+
+
+def _anenji_active(started: str, **priors) -> dict:
+    return {"status": "active", "lastActivatedAt": started, **priors}
+
+
+async def _cancel(event_store, event_id: str, removal: str) -> AsyncMock:
+    from custom_components.svitgrid.harvest.event_scheduler_loop import (
+        request_removal,
+        settle_removal,
+    )
+
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"written": [], "verified": True}
+    assert await request_removal(event_store, event_id, removal) == "pending"
+    await settle_removal(event_store, lambda _i: executor, event_id, _NOW_IN_WINDOW)
+    return executor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(_ANENJI_OWNER))
+async def test_deleting_an_active_anenji_rule_gives_the_owner_value_back(kind):
+    action, priors, restore = _ANENJI_OWNER[kind]
+    state = _anenji_active("2026-06-29T10:00:00+00:00", **priors)
+    event_store = FakeEventStore([_anenji_rule("evt-a", action, state)])
+
+    executor = await _cancel(event_store, "evt-a", "delete")
+
+    executor.dispatch.assert_awaited_once_with(*restore)
+    assert "evt-a" not in event_store._events
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(_ANENJI_OWNER))
+async def test_turning_off_an_active_anenji_rule_gives_the_owner_value_back(kind):
+    action, priors, restore = _ANENJI_OWNER[kind]
+    state = _anenji_active("2026-06-29T10:00:00+00:00", **priors)
+    event_store = FakeEventStore([_anenji_rule("evt-a", action, state)])
+
+    executor = await _cancel(event_store, "evt-a", "disable")
+
+    executor.dispatch.assert_awaited_once_with(*restore)
+    state = event_store._events["evt-a"]["executionState"]
+    assert state["status"] == "idle"
+    assert "pendingRemoval" not in state
+    assert not any(k.startswith("previousSmg") for k in state)
+
+
+@pytest.mark.asyncio
+async def test_an_anenji_rule_with_no_owner_value_tells_the_app_on_a_cancel():
+    action, _priors, _restore = _ANENJI_OWNER["grid_charge_current"]
+    state = _anenji_active("2026-06-29T10:00:00+00:00")
+    event_store = FakeEventStore([_anenji_rule("evt-a", action, state)])
+
+    executor = await _cancel(event_store, "evt-a", "disable")
+
+    executor.dispatch.assert_not_awaited()
+    error = event_store._events["evt-a"]["executionState"]["lastCommandError"]
+    assert error["command"] == "restore_grid_charge_current"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("removal", ["delete", "disable"])
+async def test_cancelling_an_anenji_rule_under_a_live_one_hands_it_the_setting(removal):
+    """The cancelled rule started last; the live rule's 20 A goes back, named
+    against the cancelled rule's own 30 A, and the owner's 10 A waits for the
+    live rule's end."""
+    live = _anenji_rule(
+        "evt-live",
+        {"type": "grid_charge_current", "currentA": 20},
+        _anenji_active("2026-06-29T10:00:00+00:00", previousSmgGridChargeCurrentA=10),
+    )
+    ending = _anenji_rule(
+        "evt-a",
+        {"type": "grid_charge_current", "currentA": 30},
+        _anenji_active("2026-06-29T10:10:00+00:00", previousSmgGridChargeCurrentA=10),
+    )
+    event_store = FakeEventStore([live, ending])
+
+    executor = await _cancel(event_store, "evt-a", removal)
+
+    executor.dispatch.assert_awaited_once_with(
+        "restore_grid_charge_current", {"currentA": 20, "expectedCurrentA": 30}
+    )
+    assert event_store._events["evt-live"]["executionState"]["status"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_a_turned_off_anenji_rule_no_longer_holds_the_setting():
+    """After one rule is turned off, the other one's cancel puts the owner's
+    value back, not the value of the rule that was turned off."""
+    first = _anenji_rule(
+        "evt-a",
+        {"type": "grid_charge_current", "currentA": 20},
+        _anenji_active("2026-06-29T10:00:00+00:00", previousSmgGridChargeCurrentA=10),
+    )
+    second = _anenji_rule(
+        "evt-b",
+        {"type": "grid_charge_current", "currentA": 30},
+        _anenji_active("2026-06-29T10:10:00+00:00", previousSmgGridChargeCurrentA=10),
+    )
+    event_store = FakeEventStore([first, second])
+
+    await _cancel(event_store, "evt-b", "disable")
+    executor = await _cancel(event_store, "evt-a", "delete")
+
+    executor.dispatch.assert_awaited_once_with(
+        "restore_grid_charge_current", {"currentA": 10, "expectedCurrentA": 20}
+    )
+
+
+@pytest.mark.asyncio
+async def test_deleting_an_active_srne_schedule_gives_the_owner_windows_back():
+    held = {
+        "identity": {"versions": [1, 2, 3, 4], "serial": "SN1"},
+        "prev": {"chargeSlot1Start": "22:00", "timedDischargeEnable": 0},
+        "applied": {"chargeSlot1Start": "23:00", "timedDischargeEnable": 1},
+    }
+    event = _srne_rule_event({"status": "active", "srneSchedule": held})
+    event_store = FakeEventStore([event])
+
+    executor = await _cancel(event_store, "evt-srne", "delete")
+
+    executor.dispatch.assert_awaited_once_with(
+        "restore_srne_schedule",
+        {"identity": held["identity"], "values": held["prev"], "expected": held["applied"]},
+    )
+    assert "evt-srne" not in event_store._events

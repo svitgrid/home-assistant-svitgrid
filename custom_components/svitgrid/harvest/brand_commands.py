@@ -23,7 +23,7 @@ import math
 import re
 from typing import Literal
 
-from ..settings_read_plan import SUMRY_GES_MODELS
+from ..settings_read_plan import ANERN_MODELS, SUMRY_GES_MODELS
 
 BrandKind = Literal["deye", "priority", "solax", "none"]
 
@@ -102,6 +102,9 @@ def priority_profile_protocol(
     mid = model_id or ""
     # The Sumry/GES unit is read-only: no profile driver (svitgrid D-3840).
     if mid in SUMRY_GES_MODELS:
+        return None
+    # Nor has an Anern EVO, on its stick or on a cable (svitgrid D-3743).
+    if mid in ANERN_MODELS:
         return None
     if transport == "pi30_serial":
         return "pi30"

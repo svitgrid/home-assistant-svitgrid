@@ -27,7 +27,6 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.svitgrid.const import DOMAIN
 from custom_components.svitgrid.island_lan import (
-    NONCE_MEMORY,
     SvitgridIslandCloudCopyView,
     SvitgridIslandLeaveView,
     SvitgridIslandStatusView,
@@ -509,20 +508,16 @@ async def test_a_nonce_is_shared_across_the_endpoints(hass, reload_mock):
     assert _body(resp) == {"error": "replayed"}
 
 
-async def test_only_the_last_500_nonces_are_kept(hass, reload_mock):
+async def test_many_other_requests_do_not_free_a_nonce(hass, reload_mock):
     admin = _Admin()
     await _keystore(hass, admin)
     _entry(hass)
     first = admin.signed({"action": "leave_island", "nonce": "n-0", "ts": NOW_MS})
     assert (await SvitgridIslandLeaveView().post(_Req(hass, first))).status == 200
-    for i in range(1, NONCE_MEMORY + 1):
+    for i in range(1, 502):
         body = admin.signed({"action": "leave_island", "nonce": f"n-{i}", "ts": NOW_MS})
         assert (await SvitgridIslandLeaveView().post(_Req(hass, body))).status == 200
-    assert NONCE_MEMORY == 500
-    # n-0 has been forgotten; n-500 has not.
-    assert (await SvitgridIslandLeaveView().post(_Req(hass, first))).status == 200
-    last = admin.signed({"action": "leave_island", "nonce": f"n-{NONCE_MEMORY}", "ts": NOW_MS})
-    assert _body(await SvitgridIslandLeaveView().post(_Req(hass, last))) == {"error": "replayed"}
+    assert _body(await SvitgridIslandLeaveView().post(_Req(hass, first))) == {"error": "replayed"}
 
 
 async def test_an_unsigned_request_spends_no_nonce(hass, reload_mock):
@@ -762,6 +757,70 @@ async def test_edge_adopt_creates_box_and_issues_code(hass: HomeAssistant):
     # Only the hash is kept, and the code is the box's live one.
     assert box.pair_code_hash != code
     assert state.edge_box_for_pair_code(code) == (box, "ok")
+
+
+_STRINGS = [{"id": "PV1", "peakPowerWp": 3000, "mpptChannel": 3}]
+
+
+async def test_edge_adopt_keeps_the_strings_beside_the_box(hass: HomeAssistant):
+    """The first reading after a move is judged by the wired inputs (D-2535).
+    The box's own config, which it is served back, has no strings."""
+    from custom_components.svitgrid.solar_strings import solar_strings_store
+
+    admin = _Admin()
+    ks = await _keystore(hass, admin)
+    _entry(hass)
+    sent = {**_INV_DEYE, "strings": _STRINGS, "inverterName": "Deye"}
+
+    resp = await _adopt(hass, admin, "EC-1", sent)
+
+    assert resp.status == 200, _body(resp)
+    assert (await ks.load()).edge_boxes["EC-1"].inverters == {"inv-1": _INV_DEYE}
+    store = await solar_strings_store(hass)
+    assert store.layout("inv-1") == {"strings": _STRINGS, "inverterName": "Deye"}
+
+    # An app that sends none changes none; an empty list is "no panels".
+    await _adopt(hass, admin, "EC-1", _INV_DEYE)
+    assert store.layout("inv-1")["strings"] == _STRINGS
+    await _adopt(hass, admin, "EC-1", {**_INV_DEYE, "strings": []})
+    assert store.layout("inv-1") is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"strings": "PV3"},
+        {"strings": [{"peakPowerWp": "3000"}]},
+        {"strings": None},
+        {"strings": [{}], "inverterName": 5},
+    ],
+)
+async def test_edge_adopt_with_malformed_strings_still_adopts(hass: HomeAssistant, fields):
+    from custom_components.svitgrid.solar_strings import solar_strings_store
+
+    admin = _Admin()
+    ks = await _keystore(hass, admin)
+    _entry(hass)
+
+    resp = await _adopt(hass, admin, "EC-1", {**_INV_DEYE, **fields})
+
+    assert resp.status == 200, _body(resp)
+    assert "EC-1" in (await ks.load()).edge_boxes
+    assert (await solar_strings_store(hass)).layout("inv-1") is None
+
+
+async def test_a_refused_adopt_keeps_no_strings(hass: HomeAssistant):
+    from custom_components.svitgrid.solar_strings import solar_strings_store
+
+    admin = _Admin()
+    await _keystore(hass, admin)
+    _entry(hass)
+    await _adopt(hass, admin, "EC-1", _INV_DEYE)
+
+    resp = await _adopt(hass, admin, "EC-2", {**_INV_DEYE, "strings": _STRINGS})
+
+    assert resp.status == 409
+    assert (await solar_strings_store(hass)).layout("inv-1") is None
 
 
 async def test_edge_adopt_twice_reissues_code_and_drops_binding(hass: HomeAssistant):
@@ -2005,8 +2064,8 @@ async def test_island_status_without_edge_boxes_lists_ha_inverters_only(hass: Ho
             "history_grant",
         ],
         "inverters": {
-            "inv-ha-1": {"host": "ha", "readSource": "native"},
-            "inv-ha-2": {"host": "ha", "readSource": "native"},
+            "inv-ha-1": {"host": "ha", "readSource": "native", "strings": []},
+            "inv-ha-2": {"host": "ha", "readSource": "native", "strings": []},
         },
     }
 
@@ -2047,7 +2106,7 @@ async def test_island_status_advertises_each_edge_inverters_writes(hass: HomeAss
     # An edge island evaluates the boxes' Zigbee devices for every inverter
     # (svitgrid D-2161), and every edge inverter switches the boxes' Zigbee
     # sockets (D-2158) and runs the two modes that only switch sockets (D-2159).
-    zigbee = {"conditionTypes": _ZIGBEE_CONDITION_TYPES}
+    zigbee = {"conditionTypes": _ZIGBEE_CONDITION_TYPES, "strings": []}
     sockets = _VOCAB["edgeActions"]
     socket_modes = _VOCAB["edgeModes"]
     assert body["inverters"] == {
@@ -4007,10 +4066,11 @@ async def test_island_status_advertises_inverter_temperature_it_has_read(hass: H
     assert advert["inv-hot"] == {
         "host": "ha",
         "readSource": "native",
+        "strings": [],
         "conditionTypes": ["inverter_temperature"],
     }
-    assert advert["inv-none"] == {"host": "ha", "readSource": "native"}
-    assert advert["inv-sentinel"] == {"host": "ha", "readSource": "native"}
+    assert advert["inv-none"] == {"host": "ha", "readSource": "native", "strings": []}
+    assert advert["inv-sentinel"] == {"host": "ha", "readSource": "native", "strings": []}
 
 
 async def test_island_status_advertises_bms_temperature_with_a_labelled_pack(
@@ -4043,7 +4103,7 @@ async def test_island_status_without_a_labelled_pack_advertises_no_bms_temperatu
 
     advert = _body(await SvitgridIslandStatusView().get(_Req(hass)))["inverters"]
 
-    assert advert["inv-1"] == {"host": "ha", "readSource": "native"}
+    assert advert["inv-1"] == {"host": "ha", "readSource": "native", "strings": []}
 
 
 async def test_an_edge_island_advertises_the_zigbee_conditions(hass: HomeAssistant, tmp_path):
@@ -4291,8 +4351,8 @@ async def test_island_status_advertises_read_source_lan_and_each_inverters_sourc
     body = _body(await SvitgridIslandStatusView().get(_Req(hass)))
 
     assert "read_source_lan" in body["capabilities"]
-    assert body["inverters"]["inv-1"] == {"host": "ha", "readSource": "native"}
-    assert body["inverters"]["inv-2"] == {"host": "ha", "readSource": "relay"}
+    assert body["inverters"]["inv-1"] == {"host": "ha", "readSource": "native", "strings": []}
+    assert body["inverters"]["inv-2"] == {"host": "ha", "readSource": "relay", "strings": []}
 
 
 async def test_the_read_source_view_is_registered(hass: HomeAssistant):
