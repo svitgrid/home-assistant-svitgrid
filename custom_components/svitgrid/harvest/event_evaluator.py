@@ -1305,16 +1305,29 @@ def restore_decision(
     value. An event whose activation failed partway restores the writes that
     landed. *reading* feeds the sunset guard; *others* are the inverter's
     other events, whose held registers are handed back to them.
+
+    An Anenji catalogue rule and an SRNE schedule take the same restore as at
+    their window end (svitgrid D-4324): a cancel sent nothing for them before.
     """
     landed_only = exec_state.get("status") != "active"
     if _priority_controlled(exec_state):
         commands, missing = _priority_restore_plan(exec_state, landed_only)
+    elif srne_schedule_held(exec_state) is not None:
+        commands, missing = _srne_restore(event, exec_state).commands, []
     elif CUSTOM_SNAPSHOT_KEY in exec_state and needs_settings(event):
         commands, missing = _threshold_restore_plan(event, exec_state)
+    elif _smg_run(event, exec_state):
+        commands, missing = _smg_restore_plan(event, exec_state, others, landed_only)
     else:
         commands, missing = _restore_plan(event, exec_state, reading, others, landed_only)
     new_state = copy.deepcopy(exec_state)
-    for key in (*_PRIORITY_RUN_KEYS, CUSTOM_SNAPSHOT_KEY):
+    for key in (
+        *_PRIORITY_RUN_KEYS,
+        CUSTOM_SNAPSHOT_KEY,
+        *SMG_PRIOR_KEYS,
+        SRNE_SCHEDULE_KEY,
+        SRNE_DEADLINE_KEY,
+    ):
         new_state.pop(key, None)
     new_state["status"] = "idle"
     _drop_run_state(new_state)
@@ -3325,6 +3338,59 @@ def _smg_holder(action_type: str, others) -> list | None:
     return best
 
 
+def _smg_restore_plan(
+    event: dict, exec_state: dict, others=(), landed_only: bool = False
+) -> tuple[list, list]:
+    """Return ``(restore commands, restores that cannot run)`` for an Anenji
+    catalogue rule: the owner's values the activation read, or the values of
+    another live rule that holds the setting (see ``_smg_restore``).
+
+    *landed_only* is the restore of an activation that failed partway: only
+    the settings whose owner's values are held are put back.
+    """
+    commands, missing = [], []
+    for action in _priority_actions(event):
+        rule = _SMG_RULES[action["type"]]
+        prior = [exec_state.get(k) for k in rule.priors]
+        if landed_only and any(p is None for p in prior):
+            continue
+        wrote = [action.get(f) for f in rule.fields]
+        held = _smg_holder(action["type"], others)
+        if held is not None:
+            payload = dict(zip(rule.values, held, strict=True))
+            if _numbers(wrote):
+                payload.update(zip(rule.expected, wrote, strict=True))
+            commands.append((rule.restore, payload))
+            continue
+        if any(p is None for p in prior):
+            missing.append(rule.restore)
+            continue
+        payload = dict(zip(rule.values, prior, strict=True))
+        if _numbers(wrote):
+            payload.update(zip(rule.expected, wrote, strict=True))
+        commands.append((rule.restore, payload))
+    return commands, missing
+
+
+def _smg_run(event: dict, exec_state: dict) -> bool:
+    """Whether a cancelled event ran as an Anenji catalogue rule.
+
+    The cancel does not know the inverter's model, so the run tells: every
+    inverter action is a catalogue action, and the run holds an owner's value
+    only an Anenji reports, or an action only an Anenji runs. A lone
+    ``battery_charge_current`` with no such value is left to the Deye cap's
+    restore.
+    """
+    if event.get("mode") != "custom":
+        return False
+    actions = _priority_actions(event)
+    if not actions or not all(isinstance(a, dict) and a.get("type") in _SMG_RULES for a in actions):
+        return False
+    return any(exec_state.get(k) is not None for k in SMG_PRIOR_KEYS) or any(
+        a["type"] != _CHARGE_CAP_ACTION for a in actions
+    )
+
+
 def _smg_restore(event: dict, exec_state: dict, new_state: dict, now_utc: datetime, others=()):
     """Write back the owner's values the activation read. The restore names
     the rule's own values, so the executor skips it when the owner changed
@@ -3337,25 +3403,7 @@ def _smg_restore(event: dict, exec_state: dict, new_state: dict, now_utc: dateti
     and writes it back when it ends. When this rule started first, the unit
     already holds the later rule's values, and the executor skips the write.
     """
-    commands, missing = [], []
-    for action in _priority_actions(event):
-        rule = _SMG_RULES[action["type"]]
-        wrote = [action.get(f) for f in rule.fields]
-        held = _smg_holder(action["type"], others)
-        if held is not None:
-            payload = dict(zip(rule.values, held, strict=True))
-            if _numbers(wrote):
-                payload.update(zip(rule.expected, wrote, strict=True))
-            commands.append((rule.restore, payload))
-            continue
-        prior = [exec_state.get(k) for k in rule.priors]
-        if any(p is None for p in prior):
-            missing.append(rule.restore)
-            continue
-        payload = dict(zip(rule.values, prior, strict=True))
-        if _numbers(wrote):
-            payload.update(zip(rule.expected, wrote, strict=True))
-        commands.append((rule.restore, payload))
+    commands, missing = _smg_restore_plan(event, exec_state, others)
     for key in SMG_PRIOR_KEYS:
         new_state.pop(key, None)
     new_state["status"] = "idle"

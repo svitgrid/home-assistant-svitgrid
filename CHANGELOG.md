@@ -12,6 +12,12 @@
   last, and the last one to end puts back the owner's value. Back-to-back and
   nested events work as before. The cloud fixed the same class in svitgrid
   D-4323.
+- **Deleting or turning off a running Anenji rule gives the owner's value
+  back.** A rule that changed the grid or battery charge current, or the SOC
+  thresholds, left its own value on the inverter when the owner deleted it or
+  turned it off while it ran. An SRNE charge and discharge schedule did the
+  same. Now a cancel sends the same restore as the end of the window, and hands
+  the setting to another Anenji rule that still runs on it (svitgrid D-4324).
 
 ## 0.40.0 — 2026-12-26
 
