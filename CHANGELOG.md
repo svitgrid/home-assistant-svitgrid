@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.40.1 — 2026-12-27
 
 ### Fixed
 - **Two island events that change one setting at the same time keep each
