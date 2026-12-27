@@ -2490,3 +2490,178 @@ async def test_a_failed_srne_restore_keeps_the_record_and_is_retried():
     assert state["status"] == "active"
     assert state["srneSchedule"] == held["srneSchedule"]
     assert state["lastCommandError"]["command"] == "restore_srne_schedule"
+
+
+# ───── Cancel an Anenji catalogue rule from the app (svitgrid D-4324) ─────
+#
+# A delete or a turn-off runs restore_decision, not the window end. It must
+# put back the owner's value, or hand the setting to another live rule.
+
+_ANENJI_OWNER = {
+    "grid_charge_current": (
+        {"type": "grid_charge_current", "currentA": 30},
+        {"previousSmgGridChargeCurrentA": 10},
+        ("restore_grid_charge_current", {"currentA": 10, "expectedCurrentA": 30}),
+    ),
+    "battery_charge_current": (
+        {"type": "battery_charge_current", "currentA": 40},
+        {"previousSmgBatteryChargeCurrentA": 60},
+        (
+            "restore_battery_charge_current",
+            {"batteryChargeCurrentA": 60, "expectedBatteryChargeCurrentA": 40},
+        ),
+    ),
+    "smg_soc_thresholds": (
+        {"type": "smg_soc_thresholds", "backToGridSoc": 25, "backToBatterySoc": 40},
+        {"previousSmgBackToGridSoc": 20, "previousSmgBackToBatterySoc": 90},
+        (
+            "restore_smg_soc_thresholds",
+            {
+                "backToGridSoc": 20,
+                "backToBatterySoc": 90,
+                "expectedBackToGridSoc": 25,
+                "expectedBackToBatterySoc": 40,
+            },
+        ),
+    ),
+}
+
+
+def _anenji_rule(event_id: str, action: dict, state: dict) -> dict:
+    return {
+        "id": event_id,
+        "inverterId": "inv-1",
+        "enabled": True,
+        "mode": "custom",
+        "schedule": {"startTime": "10:00", "endTime": "11:00", "recurrence": "daily"},
+        "config": {"customActions": [action], "customConditions": []},
+        "executionState": state,
+    }
+
+
+def _anenji_active(started: str, **priors) -> dict:
+    return {"status": "active", "lastActivatedAt": started, **priors}
+
+
+async def _cancel(event_store, event_id: str, removal: str) -> AsyncMock:
+    from custom_components.svitgrid.harvest.event_scheduler_loop import (
+        request_removal,
+        settle_removal,
+    )
+
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"written": [], "verified": True}
+    assert await request_removal(event_store, event_id, removal) == "pending"
+    await settle_removal(event_store, lambda _i: executor, event_id, _NOW_IN_WINDOW)
+    return executor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(_ANENJI_OWNER))
+async def test_deleting_an_active_anenji_rule_gives_the_owner_value_back(kind):
+    action, priors, restore = _ANENJI_OWNER[kind]
+    state = _anenji_active("2026-06-29T10:00:00+00:00", **priors)
+    event_store = FakeEventStore([_anenji_rule("evt-a", action, state)])
+
+    executor = await _cancel(event_store, "evt-a", "delete")
+
+    executor.dispatch.assert_awaited_once_with(*restore)
+    assert "evt-a" not in event_store._events
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(_ANENJI_OWNER))
+async def test_turning_off_an_active_anenji_rule_gives_the_owner_value_back(kind):
+    action, priors, restore = _ANENJI_OWNER[kind]
+    state = _anenji_active("2026-06-29T10:00:00+00:00", **priors)
+    event_store = FakeEventStore([_anenji_rule("evt-a", action, state)])
+
+    executor = await _cancel(event_store, "evt-a", "disable")
+
+    executor.dispatch.assert_awaited_once_with(*restore)
+    state = event_store._events["evt-a"]["executionState"]
+    assert state["status"] == "idle"
+    assert "pendingRemoval" not in state
+    assert not any(k.startswith("previousSmg") for k in state)
+
+
+@pytest.mark.asyncio
+async def test_an_anenji_rule_with_no_owner_value_tells_the_app_on_a_cancel():
+    action, _priors, _restore = _ANENJI_OWNER["grid_charge_current"]
+    state = _anenji_active("2026-06-29T10:00:00+00:00")
+    event_store = FakeEventStore([_anenji_rule("evt-a", action, state)])
+
+    executor = await _cancel(event_store, "evt-a", "disable")
+
+    executor.dispatch.assert_not_awaited()
+    error = event_store._events["evt-a"]["executionState"]["lastCommandError"]
+    assert error["command"] == "restore_grid_charge_current"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("removal", ["delete", "disable"])
+async def test_cancelling_an_anenji_rule_under_a_live_one_hands_it_the_setting(removal):
+    """The cancelled rule started last; the live rule's 20 A goes back, named
+    against the cancelled rule's own 30 A, and the owner's 10 A waits for the
+    live rule's end."""
+    live = _anenji_rule(
+        "evt-live",
+        {"type": "grid_charge_current", "currentA": 20},
+        _anenji_active("2026-06-29T10:00:00+00:00", previousSmgGridChargeCurrentA=10),
+    )
+    ending = _anenji_rule(
+        "evt-a",
+        {"type": "grid_charge_current", "currentA": 30},
+        _anenji_active("2026-06-29T10:10:00+00:00", previousSmgGridChargeCurrentA=10),
+    )
+    event_store = FakeEventStore([live, ending])
+
+    executor = await _cancel(event_store, "evt-a", removal)
+
+    executor.dispatch.assert_awaited_once_with(
+        "restore_grid_charge_current", {"currentA": 20, "expectedCurrentA": 30}
+    )
+    assert event_store._events["evt-live"]["executionState"]["status"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_a_turned_off_anenji_rule_no_longer_holds_the_setting():
+    """After one rule is turned off, the other one's cancel puts the owner's
+    value back, not the value of the rule that was turned off."""
+    first = _anenji_rule(
+        "evt-a",
+        {"type": "grid_charge_current", "currentA": 20},
+        _anenji_active("2026-06-29T10:00:00+00:00", previousSmgGridChargeCurrentA=10),
+    )
+    second = _anenji_rule(
+        "evt-b",
+        {"type": "grid_charge_current", "currentA": 30},
+        _anenji_active("2026-06-29T10:10:00+00:00", previousSmgGridChargeCurrentA=10),
+    )
+    event_store = FakeEventStore([first, second])
+
+    await _cancel(event_store, "evt-b", "disable")
+    executor = await _cancel(event_store, "evt-a", "delete")
+
+    executor.dispatch.assert_awaited_once_with(
+        "restore_grid_charge_current", {"currentA": 10, "expectedCurrentA": 20}
+    )
+
+
+@pytest.mark.asyncio
+async def test_deleting_an_active_srne_schedule_gives_the_owner_windows_back():
+    held = {
+        "identity": {"versions": [1, 2, 3, 4], "serial": "SN1"},
+        "prev": {"chargeSlot1Start": "22:00", "timedDischargeEnable": 0},
+        "applied": {"chargeSlot1Start": "23:00", "timedDischargeEnable": 1},
+    }
+    event = _srne_rule_event({"status": "active", "srneSchedule": held})
+    event_store = FakeEventStore([event])
+
+    executor = await _cancel(event_store, "evt-srne", "delete")
+
+    executor.dispatch.assert_awaited_once_with(
+        "restore_srne_schedule",
+        {"identity": held["identity"], "values": held["prev"], "expected": held["applied"]},
+    )
+    assert "evt-srne" not in event_store._events
