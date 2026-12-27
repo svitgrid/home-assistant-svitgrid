@@ -357,12 +357,17 @@ async def _switch_sockets(
     if action not in ("activate", "deactivate") or was_active is (action == "activate"):
         return
     try:
-        roster = await sockets.async_roster()
+        since = (
+            sa.handover_since_ms(exec_state)
+            if action == "deactivate" and event.get("mode") == "custom"
+            else None
+        )
+        roster = await sockets.async_roster(owner_since_ms=since)
         if action == "activate":
             switches = sa.plan_activation(event, exec_state, state, roster, others)
         else:
             now_ms = int(now_utc.timestamp() * 1000)
-            switches = sa.plan_release(event, exec_state, state, others, now_ms)
+            switches = sa.plan_release(event, exec_state, state, others, now_ms, roster)
         sends, skipped = sa.resolve_switches(switches, roster)
         skipped += await sockets.async_switch(event, sends)
     except Exception:  # noqa: BLE001

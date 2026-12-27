@@ -10,7 +10,7 @@ island's port of what it switches, and what it records for the release.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -309,6 +309,77 @@ _SIGNING = {
     "signature": "MEUCIQ",
     "signingKeyId": "phone-1",
 }
+
+
+@pytest.mark.parametrize(
+    ("tap_seconds", "release_seconds", "expected"),
+    [
+        (30, None, False),  # The owner switched the boiler off.
+        (-11, None, True),  # The switch preceded the take.
+        (-10, None, False),  # One evaluation pass of slack.
+        (30, 20, False),  # The owner switched after the other rule let go.
+        (30, 40, True),  # The other rule let go later.
+        (30, 30, False),  # The owner wins a tie.
+        (None, None, True),  # Only pending, refused and rule commands.
+    ],
+)
+@pytest.mark.asyncio
+async def test_release_respects_the_latest_executed_phone_switch(
+    tmp_path, monkeypatch, tap_seconds, release_seconds, expected
+):
+    """D-4208. Read the real edge queue, including switches older than a day."""
+    from custom_components.svitgrid import edge_command_queue
+    from custom_components.svitgrid.harvest.event_scheduler_loop import _switch_sockets
+
+    queue = edge_command_queue.EdgeCommandQueue(str(tmp_path / "edge.db"))
+    devices = _Devices([_stored("a", on=False)])
+    sockets = SocketSwitcher(devices, queue, lambda: {"EC-1"})
+    taken = _NOW - timedelta(days=2)
+    active = {
+        "status": "active",
+        "lastActivatedAt": taken.isoformat(),
+        "socketBaselines": {"a": True},
+    }
+    event = {**_rule([_plug(["a"])], **active), "signing": _SIGNING}
+    others = []
+    if release_seconds is not None:
+        at_ms = int((taken + timedelta(seconds=release_seconds)).timestamp() * 1000)
+        others.append(
+            _rule([], event_id="other", socketReleases={"a": {"on": True, "atMs": at_ms}})
+        )
+
+    async def enqueue(seconds, on, *, source="zigbee", success=True, target="a", box="EC-1"):
+        when = taken + timedelta(seconds=seconds)
+        monkeypatch.setattr(edge_command_queue, "_utcnow", lambda: when)
+        command_id = await queue.async_enqueue(
+            box,
+            "set_state",
+            {"on": on},
+            signing=_SIGNING,
+            inverter_id=None,
+            source=source,
+            target={"smartDeviceId": target},
+        )
+        if success is not None:
+            await queue.async_ack(
+                command_id, success=success, result=None, rejected=False, reason=None
+            )
+
+    if tap_seconds is not None:
+        await enqueue(tap_seconds - 1, True)
+        await enqueue(tap_seconds, False)
+    await enqueue(50, not expected, success=False)
+    await enqueue(60, not expected, success=None)
+    await enqueue(70, not expected, source="rule")
+    await enqueue(80, not expected, target="b")
+    await enqueue(90, not expected, box="EC-2")
+    monkeypatch.setattr(edge_command_queue, "_utcnow", lambda: _NOW)
+    state = {"status": "idle"}
+    await _switch_sockets(sockets, None, event, "deactivate", active, state, others, _NOW)
+    [sent] = await queue.async_recent("EC-1", limit=1)
+    assert sent["source"] == "rule"
+    assert sent["payload"] == {"on": expected}
+    assert state["socketReleases"]["a"] == {"on": expected, "atMs": _NOW_MS}
 
 
 @pytest.mark.asyncio

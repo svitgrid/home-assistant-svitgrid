@@ -1371,7 +1371,7 @@ class _FakeSockets:
     async def async_available(self):
         return self._available
 
-    async def async_roster(self):
+    async def async_roster(self, *, owner_since_ms=None):
         return list(self._roster)
 
     async def async_switch(self, event, sends):

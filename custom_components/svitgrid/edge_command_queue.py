@@ -355,6 +355,33 @@ class EdgeCommandQueue:
         finally:
             conn.close()
 
+    def _owner_switches_sync(self, device_id: str, since_ms: int) -> dict[str, tuple[int, bool]]:
+        since = _iso(datetime.fromtimestamp(since_ms / 1000, UTC))
+        conn = _connect(self._db_path)
+        try:
+            # Phone switches use zigbee_lan's "zigbee" source. The scheduler
+            # uses "rule". Order by the tap even if the box answers late.
+            rows = conn.execute(
+                "SELECT created_at, target_json, payload_json FROM edge_commands "
+                "WHERE device_id = ? AND state = 'success' AND created_at >= ? "
+                "AND source = 'zigbee' AND command = 'set_state' AND rejected IS NOT 1 "
+                "ORDER BY created_at DESC, rowid DESC",
+                (device_id, since),
+            )
+            latest = {}
+            for row in rows:
+                target = json.loads(row["target_json"] or "{}")
+                socket_id = target.get("smartDeviceId")
+                if not socket_id or socket_id in latest:
+                    continue
+                on = json.loads(row["payload_json"]).get("on")
+                if isinstance(on, bool):
+                    created = datetime.fromisoformat(row["created_at"])
+                    latest[socket_id] = (round(created.timestamp() * 1000), on)
+            return latest
+        finally:
+            conn.close()
+
     def _pending_count_sync(self, device_id: str) -> int:
         conn = _connect(self._db_path)
         try:
@@ -514,6 +541,12 @@ class EdgeCommandQueue:
         if not commands:
             return None
         return await self._run(self._last_success_sync, device_id, tuple(commands))
+
+    async def async_owner_switches(
+        self, device_id: str, since_ms: int
+    ) -> dict[str, tuple[int, bool]]:
+        """Return the time and state of the latest successful phone switch per socket."""
+        return await self._run(self._owner_switches_sync, device_id, since_ms)
 
     async def async_pending_count(self, device_id: str) -> int:
         """Commands waiting for the box's next poll."""

@@ -127,9 +127,9 @@ class _RuleSocketSwitcher:
         inner = self._inner()
         return inner is not None and await inner.async_available()
 
-    async def async_roster(self) -> list[dict]:
+    async def async_roster(self, *, owner_since_ms: int | None = None) -> list[dict]:
         inner = self._inner()
-        return await inner.async_roster() if inner is not None else []
+        return await inner.async_roster(owner_since_ms=owner_since_ms) if inner is not None else []
 
     async def async_switch(self, event: dict, sends) -> list[tuple[str, str]]:
         inner = self._inner()

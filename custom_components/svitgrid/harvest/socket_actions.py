@@ -5,7 +5,7 @@ evaluator.ts and smart-device-except.ts):
 
 - a custom rule's ``smart_device`` action sets each named socket to
   ``activeState`` while the rule is active. Its release hands back, per
-  socket, what another rule that let go of it meanwhile wanted (D-1795), else
+  socket, the latest phone switch or another rule's release (D-4208), else
   the state the socket had when the rule took it (``socketBaselines``,
   D-1824), else ``restoreState``. A socket another active rule holds is left
   as that rule set it (#1507).
@@ -175,12 +175,18 @@ def _held_by_other_active(event: dict, others) -> set[str]:
     return held
 
 
-def _released_by_other(event: dict, exec_state: dict, others, device_id: str) -> bool | None:
-    """What another rule handed back on *device_id* after this one took it."""
+def handover_since_ms(exec_state: dict) -> int | None:
+    """Include one evaluation pass before the rule took the socket."""
     taken_ms = _iso_ms(exec_state.get("lastActivatedAt"))
-    if taken_ms is None:
+    return None if taken_ms is None else taken_ms - _HANDOVER_SLACK_MS
+
+
+def _hand_back(event: dict, exec_state: dict, others, device_id: str, owner_switch) -> bool | None:
+    """The newest release or successful phone switch. The owner wins a tie."""
+    since = handover_since_ms(exec_state)
+    if since is None:
         return None
-    latest = None
+    latest = owner_switch if owner_switch and owner_switch[0] >= since else None
     for other in others or ():
         if other.get("id") == event.get("id"):
             continue
@@ -188,7 +194,7 @@ def _released_by_other(event: dict, exec_state: dict, others, device_id: str) ->
         if not isinstance(release, dict) or not isinstance(release.get("on"), bool):
             continue
         at = release.get("atMs")
-        if not isinstance(at, int | float) or at < taken_ms - _HANDOVER_SLACK_MS:
+        if not isinstance(at, int | float) or at < since:
             continue
         if latest is None or at > latest[0]:
             latest = (at, release["on"])
@@ -196,7 +202,7 @@ def _released_by_other(event: dict, exec_state: dict, others, device_id: str) ->
 
 
 def plan_release(
-    event: dict, exec_state: dict, new_state: dict, others, now_ms: int
+    event: dict, exec_state: dict, new_state: dict, others, now_ms: int, roster=()
 ) -> list[tuple[str, bool]]:
     """The ``(socket id, on)`` switches of *event*'s release, dropping from
     *new_state* what its activation recorded."""
@@ -206,6 +212,7 @@ def plan_release(
         return [(i, on) for i in _ids((event.get("config") or {}).get("smartDeviceIds"))]
     switches: list[tuple[str, bool]] = []
     held = None
+    owner_switches = {d["id"]: d.get("ownerSwitch") for d in roster}
     releases = dict(new_state.get(RELEASES_KEY) or {})
     baselines = exec_state.get(BASELINES_KEY) or {}
     for action in reversed(_actions(event)):
@@ -216,9 +223,9 @@ def plan_release(
             for i in _ids(action.get("deviceIds")):
                 baseline = baselines.get(i)
                 on = baseline if isinstance(baseline, bool) else action["restoreState"]
-                other = _released_by_other(event, exec_state, others, i)
-                if other is not None:
-                    on = other
+                hand_back = _hand_back(event, exec_state, others, i, owner_switches.get(i))
+                if hand_back is not None:
+                    on = hand_back
                 releases[i] = {"on": on, "atMs": now_ms}
                 if i not in held:
                     switches.append((i, on))
@@ -276,12 +283,17 @@ class SocketSwitcher:
         """True once a box is adopted: only a box has a Zigbee hub."""
         return bool(await self._box_ids())
 
-    async def async_roster(self) -> list[dict]:
+    async def async_roster(self, *, owner_since_ms: int | None = None) -> list[dict]:
         """Every Zigbee device the island knows, as the planners read it."""
         boxes = await self._box_ids()
         devices = await self._devices.async_list()
         pending_on: set[str] = set()
+        owner_switches = {}
         for box_id in {d["deviceId"] for d in devices} & boxes:
+            if owner_since_ms is not None:
+                owner_switches[box_id] = await self._queue.async_owner_switches(
+                    box_id, owner_since_ms
+                )
             for row in await self._queue.async_pending(box_id, "set_state"):
                 if (row.get("payload") or {}).get("on") is True:
                     device_id = (row.get("target") or {}).get("smartDeviceId")
@@ -301,6 +313,7 @@ class SocketSwitcher:
                     "caps": device.get("caps"),
                     "sensor": sensor is not None,
                     "pendingOn": device["id"] in pending_on,
+                    "ownerSwitch": owner_switches.get(device["deviceId"], {}).get(device["id"]),
                     "boxAdopted": device["deviceId"] in boxes,
                 }
             )
