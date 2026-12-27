@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.42.0 — 2026-12-28
+
+### Changed
+- **A command from the Svitgrid app can arrive faster.** Until now, Svitgrid
+  told Home Assistant that a command was waiting, and Home Assistant then asked
+  the cloud for it. Now the command itself can come over the connection that is
+  already open, and the result goes back the same way. Svitgrid turns this on
+  for Home Assistant installations step by step. You need nothing but this
+  update: no new pairing, no setting and no open port (svitgrid P-159).
+- **The way of today stays.** Until Svitgrid turns the direct way on for you,
+  commands come as they do now. The same way is used when the open connection
+  is down or a direct message gets lost. A station that works without the
+  Svitgrid cloud does not use the direct way.
+- **The same checks hold for a direct command.** Home Assistant runs it only
+  when the Svitgrid server signed it for this installation and one of your
+  trusted phones signed it where a signature is needed today. Changes to the
+  trusted phones, to the pairing and to the list of inverters still come only
+  the old way.
+- **A command is run once, also after a restart.** Home Assistant now writes
+  down that a command started before it runs it. When the same command comes
+  again, by either way, it is not run again. When Home Assistant stops in the
+  middle of a command, it reports after the restart that the command was cut
+  off, so look at the setting in the app before you send it again.
+
+### Fixed
+- **On a station that works without the cloud, a battery rule keeps running
+  until a scheduled change of the inverter's priorities is ready to start.** A
+  schedule with a condition used to hold the priorities while it still waited
+  for that condition (svitgrid D-4090).
+- **On a station that works without the cloud, a sale to the grid on a Deye no
+  longer charges the battery from the grid at the same time.** While the sale
+  runs, Home Assistant turns off grid charging only in the time slots that the
+  sale overlaps, and turns it on again when the sale ends. A slot that you
+  change during the sale keeps your change. Save an older sale again in the app
+  to get this. Not yet tested on a real inverter (svitgrid D-2603).
+
 ## 0.41.0 — 2026-12-27
 
 ### Added
