@@ -92,8 +92,10 @@ from .event_evaluator import (
     evaluate_event,
     fresh_inverter_reading,
     has_landed_writes,
+    is_quick_override,
     needs_cloud,
     needs_settings,
+    quick_reading_ready,
     restore_decision,
 )
 
@@ -690,8 +692,10 @@ async def _tick(
     record_maintenance_run: object = None,
     grid: GridPresenceTracker | None = None,
     native_settings_for: object = None,
+    *,
+    quick_only: bool = False,
 ) -> None:
-    """Single scheduler tick.
+    """Single scheduler tick. On a save, evaluate only pending quick overrides.
 
     Parameters
     ----------
@@ -749,7 +753,7 @@ async def _tick(
     # 1. List events; finish any cancel the app asked for first
     all_events = await event_store.async_list_events()
     for event in all_events:
-        if (event.get("executionState") or {}).get(REMOVAL_KEY):
+        if not quick_only and (event.get("executionState") or {}).get(REMOVAL_KEY):
             try:
                 await _settle(
                     event_store, executor_for, event, now_utc, all_events, journal, sockets
@@ -761,6 +765,14 @@ async def _tick(
         for e in all_events
         if e.get("enabled", True) and not (e.get("executionState") or {}).get(REMOVAL_KEY)
     ]
+    if quick_only:
+        # Keep the full list for precedence, without ticking unrelated rules.
+        enabled_events = [
+            e
+            for e in enabled_events
+            if is_quick_override(e)
+            and (e.get("executionState") or {}).get("status", "idle") == "idle"
+        ]
     if not enabled_events:
         return
 
@@ -821,6 +833,12 @@ async def _tick(
                 maintenance_for(inverter_id) if maintenance_for is not None else None
             )
         try:
+            if (
+                is_quick_override(event)
+                and exec_state.get("status", "idle") == "idle"
+                and not quick_reading_ready(event, reading_entry, now_utc)
+            ):
+                continue
             reading = reading_entry["payload"]
             # A delayed relay bit would otherwise carry into the next fresh sample.
             if grid is not None and fresh_inverter_reading(reading, now_utc):
@@ -1109,7 +1127,12 @@ async def run_event_scheduler_loop(
     _LOGGER.info("Island event scheduler loop started (interval=%ss, tz=%s)", interval_s, tz)
 
     grid = GridPresenceTracker()
+    loop = asyncio.get_running_loop()
+    wake = event_store.quick_override_saved
+    next_tick = loop.time()
     while not hass.is_stopping:
+        quick_only = loop.time() < next_tick
+        wake.clear()
         try:
             await _tick(
                 store,
@@ -1129,12 +1152,21 @@ async def run_event_scheduler_loop(
                 record_maintenance_run,
                 grid,
                 native_settings_for,
+                quick_only=quick_only,
             )
         except Exception:  # noqa: BLE001
             _LOGGER.exception(
                 "Island event scheduler tick failed unexpectedly; will retry next interval"
             )
 
-        await asyncio.sleep(interval_s)
+        # A quick override interrupts the wait, never an in-flight dispatch.
+        # Keep the regular tick due even if the owner saves more overrides.
+        if not quick_only:
+            next_tick = loop.time() + interval_s
+        try:
+            async with asyncio.timeout_at(next_tick):
+                await wake.wait()
+        except TimeoutError:
+            pass
 
     _LOGGER.info("Island event scheduler loop stopped")

@@ -1,5 +1,9 @@
+import json
+from datetime import UTC, datetime
+
 import pytest
 
+from custom_components.svitgrid.const import DOMAIN
 from custom_components.svitgrid.http_views import (
     SvitgridHealthView,
     SvitgridHistoryView,
@@ -113,6 +117,79 @@ async def test_live_view_returns_snapshot(hass):
     # HomeAssistantView.json returns an aiohttp Response with a JSON body.
     assert resp.status == 200
     assert b"inv-1" in resp.body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "stage", "progress"),
+    [
+        ({}, "starting", "delivered"),
+        ({"status": "active"}, "running", "confirmed"),
+        ({"dispatchFailures": 1, "lastCommandError": {"reason": "offline"}}, "failed", "failed"),
+    ],
+)
+async def test_live_quick_override_uses_the_island_scheduler_state(hass, state, stage, progress):
+    from unittest.mock import AsyncMock, patch
+
+    store = _FakeStore()
+    store.cloud_ingest_enabled = False
+    event = {
+        "id": "charge",
+        "inverterId": "inv-1",
+        "source": "quick_override",
+        "mode": "battery_charge",
+        "schedule": {
+            "recurrence": "none",
+            "startDate": "2026-06-23",
+            "startTime": "23:30",
+            "endTime": "02:00",
+        },
+        "config": {"targetSoc": 83},
+        "executionState": state,
+        "signing": {"signature": "private"},
+    }
+    others = [
+        {**event, "id": "regular", "source": "calendar"},
+        {**event, "id": "disabled", "enabled": False},
+        {**event, "id": "deleted", "executionState": {"pendingRemoval": "delete"}},
+        {**event, "id": "ended", "schedule": {**event["schedule"], "endTime": "00:30"}},
+        {**event, "id": "bad", "schedule": {"recurrence": "none"}},
+    ]
+    events = AsyncMock()
+    events.async_list_events.return_value = [*others, event]
+    hass.data.setdefault(DOMAIN, {})["event_store"] = events
+    await hass.config.async_set_time_zone("Europe/Kyiv")
+    with patch("custom_components.svitgrid.http_views.datetime") as clock:
+        clock.now.return_value = datetime(2026, 6, 23, 22, tzinfo=UTC)
+        response = await SvitgridLiveView(store).get(_FakeRequest(hass))
+    body = json.loads(response.body)
+    journey = body["journey"]
+    [card] = journey["events"]
+    assert card["id"] == "charge"
+    assert card["inverterId"] == "inv-1"
+    assert card["source"] == "quick_override"
+    assert (card["stage"], card["progress"]) == (stage, progress)
+    assert card["driving"] == {"metric": "soc", "direction": "up", "target": 83}
+    assert b"private" not in response.body
+    if stage == "failed":
+        assert card["result"]["error"] == "offline"
+    if stage == "starting":
+        assert journey["pollHint"] == {"pollEverySec": 15, "reason": "starting"}
+
+
+@pytest.mark.asyncio
+async def test_live_does_not_depend_on_the_event_store(hass):
+    from unittest.mock import AsyncMock
+
+    events = AsyncMock()
+    events.async_list_events.side_effect = OSError("busy")
+    hass.data.setdefault(DOMAIN, {})["event_store"] = events
+    store = _FakeStore()
+    for cloud in (True, False):
+        store.cloud_ingest_enabled = cloud
+        response = await SvitgridLiveView(store).get(_FakeRequest(hass))
+        assert json.loads(response.body) == {"inverters": await store.live_snapshot()}
+    assert events.async_list_events.await_count == 1
 
 
 @pytest.mark.asyncio

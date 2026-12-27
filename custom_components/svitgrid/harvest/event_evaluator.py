@@ -484,6 +484,28 @@ def _finite_or_none(v) -> float | None:
     return float(v) if math.isfinite(v) else None
 
 
+def is_quick_override(event: dict) -> bool:
+    """A one-time Charge now or Use battery now event from the app."""
+    schedule = event.get("schedule")
+    return (
+        event.get("source") == "quick_override"
+        and event.get("mode") in ("battery_charge", "use_battery")
+        and isinstance(schedule, dict)
+        and schedule.get("recurrence") == "none"
+    )
+
+
+def quick_reading_ready(event: dict, snapshot: dict, now_utc: datetime) -> bool:
+    """A new override needs a recent sample, and a charge needs a battery level."""
+    reading = snapshot["payload"]
+    if not fresh_inverter_reading(
+        {"timestamp": reading.get("timestamp", snapshot.get("ts"))}, now_utc
+    ):
+        return False
+    soc = _finite_or_none(reading.get("batterySoc"))
+    return event.get("mode") != "battery_charge" or (soc is not None and 0 <= soc <= 100)
+
+
 def fresh_inverter_reading(reading: dict, now_utc: datetime) -> bool:
     """Use the cloud reading window, allowing five minutes of clock skew."""
     try:

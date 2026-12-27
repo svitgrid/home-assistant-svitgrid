@@ -46,6 +46,7 @@ from .const import (
 from .edge_api import EDGE_VIEWS
 from .entry_reload import update_entry_skipping_listener_reload
 from .eybond_at.smg_settings import WINDOW_BASE
+from .harvest.event_evaluator import is_event_in_window, is_quick_override
 from .harvest.event_scheduler_loop import (
     REMOVAL_DELETE,
     REMOVAL_DISABLE,
@@ -160,6 +161,38 @@ class _BaseView(HomeAssistantView):
         return island_request_authorized(request, island_keys)
 
 
+def _quick_journey_event(event: dict, now: datetime, tz: str) -> dict | None:
+    """Expose only the dashboard fields of a current island override."""
+    if not is_quick_override(event) or not event.get("enabled", True):
+        return None
+    state = event.get("executionState") or {}
+    if state.get(REMOVAL_KEY) or not is_event_in_window(event["schedule"], now, tz):
+        return None
+    status = state.get("status", "idle")
+    # A save confirms delivery to Home Assistant. The scheduler records
+    # active only after the inverter's dispatcher succeeds.
+    card = {
+        "id": event["id"],
+        "inverterId": event["inverterId"],
+        "source": event["source"],
+        "mode": event["mode"],
+        "status": status,
+    }
+    if status == "active":
+        card.update(stage="running", progress="confirmed")
+    elif state.get("dispatchFailures"):
+        error = state.get("lastCommandError") or {}
+        card.update(stage="failed", progress="failed", result={"error": error.get("reason")})
+    elif status == "idle":
+        card.update(stage="starting", progress="delivered")
+    else:
+        return None
+    target = (event.get("config") or {}).get("targetSoc")
+    if event["mode"] == "battery_charge" and type(target) in (int, float) and 0 < target <= 100:
+        card["driving"] = {"metric": "soc", "direction": "up", "target": target}
+    return card
+
+
 class SvitgridLiveView(_BaseView):
     url = "/api/svitgrid/live"
     name = "api:svitgrid:live"
@@ -167,7 +200,32 @@ class SvitgridLiveView(_BaseView):
     async def get(self, request):
         if not await self._authorize(request):
             return web.Response(status=401)
-        return self.json({"inverters": await self._store.live_snapshot()})
+        response = {"inverters": await self._store.live_snapshot()}
+        event_store = request.app["hass"].data.get(DOMAIN, {}).get("event_store")
+        if event_store is None or getattr(self._store, "cloud_ingest_enabled", True):
+            return self.json(response)
+        try:
+            events = await event_store.async_list_events()
+        except Exception:  # noqa: BLE001
+            _LOGGER.warning("Cannot read island event progress", exc_info=True)
+            return self.json(response)
+
+        now, tz = datetime.now(UTC), _hass_tz(request) or "UTC"
+        cards = []
+        for event in events:
+            try:
+                card = _quick_journey_event(event, now, tz)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                # One malformed schedule must not hide the other live data.
+                continue
+            if card is not None:
+                cards.append(card)
+        if cards:
+            journey = {"events": cards}
+            if any(card["stage"] == "starting" for card in cards):
+                journey["pollHint"] = {"pollEverySec": 15, "reason": "starting"}
+            response["journey"] = journey
+        return self.json(response)
 
 
 class SvitgridTodayView(_BaseView):

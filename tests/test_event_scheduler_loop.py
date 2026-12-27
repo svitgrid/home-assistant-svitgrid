@@ -109,6 +109,93 @@ _NOW_OUT_WINDOW = datetime(2026, 6, 29, 11, 30, 0, tzinfo=UTC)
 # ──────────────────────── Scheduler loop unit tests ──────────────────────────
 
 
+def _quick(mode="use_battery"):
+    event = _make_use_battery_event(event_id="now")
+    event.update(source="quick_override", mode=mode)
+    event["schedule"].update(recurrence="none", startDate="2026-06-29")
+    if mode == "battery_charge":
+        event["config"] = {"chargeSource": "grid", "targetSoc": 85}
+    return event
+
+
+@pytest.mark.asyncio
+async def test_saving_an_override_wakes_one_scheduler_without_rerunning_other_events(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from custom_components.svitgrid.harvest import event_scheduler_loop as scheduler
+    from custom_components.svitgrid.island_event_store import IslandEventStore
+
+    store = IslandEventStore(str(tmp_path / "events.db"))
+    hass = SimpleNamespace(is_stopping=False)
+    ready = asyncio.Event()
+    dispatched = asyncio.Event()
+    reading = _reading_at()
+    reading["ts"] = _NOW_IN_WINDOW.isoformat()
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"written": [], "verified": True}
+    original = scheduler._tick
+
+    async def observe(*args, **kwargs):
+        await original(*args, **kwargs)
+        if ready.is_set():
+            dispatched.set()
+        else:
+            ready.set()
+
+    with (
+        patch.object(scheduler, "_tick", side_effect=observe),
+        patch.object(scheduler, "datetime") as clock,
+    ):
+        clock.now.return_value = _NOW_IN_WINDOW
+        task = asyncio.create_task(
+            scheduler.run_event_scheduler_loop(
+                hass, FakeStore([reading]), store, lambda _: executor, "UTC", interval_s=300
+            )
+        )
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=3)
+            await store.async_upsert_event(_make_use_battery_event())
+            await store.async_upsert_event(_quick())
+            await asyncio.wait_for(dispatched.wait(), timeout=3)
+            assert (await store.async_get_event("evt-1"))["executionState"] == {}
+            assert (await store.async_get_event("now"))["executionState"]["status"] == "active"
+            assert executor.dispatch.await_count > 0
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "timestamp", "soc"),
+    [
+        ("use_battery", "2026-06-29T10:14:59Z", 60),
+        ("use_battery", None, 60),
+        ("battery_charge", "2026-06-29T10:30:00Z", None),
+        ("battery_charge", "2026-06-29T10:30:00Z", 101),
+        ("battery_charge", "2026-06-29T10:30:00Z", False),
+    ],
+)
+async def test_a_quick_override_waits_for_a_fresh_reading_and_charge_needs_soc(
+    mode, timestamp, soc
+):
+    from custom_components.svitgrid.harvest.event_scheduler_loop import _tick
+
+    event_store = FakeEventStore([_quick(mode)])
+    reading = _reading_at()
+    reading["ts"] = timestamp
+    reading["payload"]["batterySoc"] = soc
+    executor = AsyncMock()
+    executor.dispatch.return_value = {"written": [], "verified": True}
+    await _tick(FakeStore([reading]), event_store, lambda _: executor, "UTC", _NOW_IN_WINDOW)
+    executor.dispatch.assert_not_awaited()
+    reading["ts"] = _NOW_IN_WINDOW.isoformat()
+    reading["payload"]["batterySoc"] = 50
+    await _tick(FakeStore([reading]), event_store, lambda _: executor, "UTC", _NOW_IN_WINDOW)
+    assert (await event_store.async_get_event("now"))["executionState"]["status"] == "active"
+
+
 @pytest.mark.asyncio
 async def test_tick1_activate_dispatches_and_persists_state():
     """First tick with status=idle, in-window reading → activate → executor.dispatch called,
