@@ -381,14 +381,39 @@ class SvitgridApiClient:
             return resp.status, await resp.json()
 
     async def post_tuya_readings(self, api_key: str, readings: list[dict[str, Any]]) -> int:
-        """POST readings of the Tuya Wi-Fi sockets this integration controls
-        (svitgrid D-4127). Returns the HTTP status."""
+        """POST readings of the Wi-Fi sockets this integration controls: Tuya
+        (svitgrid D-4127) and Matter. Returns the HTTP status."""
         url = f"{self._base}/api/v3/executors/smart-devices/readings"
         async with self._session.post(
             url, headers={"x-api-key": api_key}, json={"readings": readings}
         ) as resp:
             if resp.status >= 400:
                 _LOGGER.warning("tuya readings: status=%s body=%s", resp.status, await _err(resp))
+            return resp.status
+
+    async def get_matter_setup_code(self, api_key: str, pairing_id: str) -> tuple[int, str | None]:
+        """GET the setup code of a pending Matter pairing that names this
+        integration as its host. Returns the HTTP status and, on 200, the
+        code. The caller never logs or stores the code."""
+        url = f"{self._base}/api/v3/executors/matter/pairing/{pairing_id}"
+        async with self._session.get(url, headers={"x-api-key": api_key}) as resp:
+            if resp.status != 200:
+                _LOGGER.warning("matter pairing %s: status=%s", pairing_id, resp.status)
+                return resp.status, None
+            body = await resp.json()
+            code = body.get("setupCode") if isinstance(body, dict) else None
+            return resp.status, code if isinstance(code, str) else None
+
+    async def post_matter_pairing_result(
+        self, api_key: str, pairing_id: str, result: dict[str, Any]
+    ) -> int:
+        """POST how a Matter pairing ended: `{ok: true, nodeId, endpoint,
+        powerEndpoint, vendorId, productId}` or `{ok: false, reason}`. A repeat
+        is safe. Returns the HTTP status."""
+        url = f"{self._base}/api/v3/executors/matter/pairing/{pairing_id}/result"
+        async with self._session.post(url, headers={"x-api-key": api_key}, json=result) as resp:
+            if resp.status >= 400:
+                _LOGGER.warning("matter pairing result %s: status=%s", pairing_id, resp.status)
             return resp.status
 
     async def ack_command(self, api_key: str, command_id: str, body: dict[str, Any]) -> None:

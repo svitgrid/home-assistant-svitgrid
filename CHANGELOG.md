@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.41.0 — 2026-12-27
+
+### Added
+- **Matter Wi-Fi sockets work through Home Assistant.** The Svitgrid app adds
+  a Matter socket to a station, and this integration joins it through Home
+  Assistant's own Matter integration, which must be set up first. It switches
+  the socket, and it posts the state, power, voltage, current and energy every
+  30 seconds. A socket that someone turns on or off by hand shows in the app at
+  once. The setup code is used once, and it is never stored or logged. Adding a
+  socket needs a Svitgrid app version with Matter support. Tested with one
+  metering plug; other Matter devices are not tested yet (svitgrid D-3730).
+- **A socket that you remove from Svitgrid stays in Home Assistant.** Remove it
+  there too if you no longer want it.
+
 ## 0.40.1 — 2026-12-27
 
 ### Fixed

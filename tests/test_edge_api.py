@@ -152,6 +152,9 @@ EDGE_VIEWS = [
     (edge_api.EdgeChargerSinkView, "post", {"command_id": "cmd-1"}),
     (edge_api.EdgeTuyaReadingsSinkView, "post", {}),
     (edge_api.EdgeTuyaKeyView, "get", {"smart_device_id": "sd-1"}),
+    (edge_api.EdgeRegisterSnapshotView, "post", {"device_id": "EC-1"}),
+    (edge_api.EdgeMatterPairingView, "get", {"pairing_id": "p-1"}),
+    (edge_api.EdgeMatterPairingPostView, "post", {"pairing_id": "p-1"}),
 ]
 
 
@@ -682,6 +685,38 @@ async def test_tuya_key_is_not_served_on_an_island():
     assert _json(resp) == {"error": "key_unavailable"}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("view_cls", "method", "match_info", "status", "error"),
+    [
+        (edge_api.EdgeRegisterSnapshotView, "post", {"device_id": "EC-1"}, 403, "island"),
+        (
+            edge_api.EdgeMatterPairingView,
+            "get",
+            {"pairing_id": "p-1"},
+            404,
+            "island_no_matter_pairing",
+        ),
+        (
+            edge_api.EdgeMatterPairingPostView,
+            "post",
+            {"pairing_id": "p-1"},
+            404,
+            "island_no_matter_pairing",
+        ),
+    ],
+    ids=["register-snapshot", "matter-pairing", "matter-pairing-post"],
+)
+async def test_cloud_only_paths_are_refused_on_an_island(
+    view_cls, method, match_info, status, error
+):
+    """Only the cloud pairs a Matter device and keeps onboarding registers."""
+    hass = _hass(_keystore(_box()))
+    resp = await _call(view_cls, method, hass, api_key=BOX_KEY, match_info=match_info)
+    assert resp.status == status
+    assert _json(resp) == {"error": error}
+
+
 def test_zigbee_sinks_cover_every_zigbee_path():
     views = (
         edge_api.EdgeZigbeeDeviceJoinedView,
@@ -701,6 +736,7 @@ def test_charger_sinks_cover_every_charger_path():
     assert urls == {
         "/api/v3/executors/charger-state",
         "/api/v3/executors/charger-relay",
+        "/api/v3/executors/ocpp-relay",
         "/api/v3/executors/chargers/commands/{command_id}/ack",
     }
 

@@ -1582,6 +1582,7 @@ class EdgeChargerSinkView(_EdgeView):
     url = "/api/v3/executors/charger-state"
     extra_urls = [
         "/api/v3/executors/charger-relay",
+        "/api/v3/executors/ocpp-relay",
         "/api/v3/executors/chargers/commands/{command_id}/ack",
     ]
     name = "svitgrid:edge:charger"
@@ -1622,6 +1623,48 @@ class EdgeTuyaKeyView(_EdgeView):
         return self.json({"error": "key_unavailable"}, status_code=404)
 
 
+class EdgeRegisterSnapshotView(_EdgeView):
+    """The registers of an onboarding run go to the cloud only: a box with an
+    island endpoint never sends them."""
+
+    url = "/api/v1/edge-devices/{device_id}/register-snapshot"
+    name = "svitgrid:edge:register-snapshot"
+
+    async def post(self, request, **_match):
+        box = await self._box(request)
+        if isinstance(box, web.Response):
+            return box
+        return self.json({"error": "island"}, status_code=403)
+
+
+class EdgeMatterPairingView(_EdgeView):
+    """A box asks for a Matter pairing only when its `config` names one, and
+    an island never does. The cloud alone pairs a device."""
+
+    url = "/api/v3/executors/matter/pairing/{pairing_id}"
+    name = "svitgrid:edge:matter-pairing"
+
+    async def get(self, request, **_match):
+        box = await self._box(request)
+        if isinstance(box, web.Response):
+            return box
+        return self.json({"error": "island_no_matter_pairing"}, status_code=404)
+
+
+class EdgeMatterPairingPostView(_EdgeView):
+    """The box's two answers to a Matter pairing, for the same reason."""
+
+    url = "/api/v3/executors/matter/pairing/{pairing_id}/grant"
+    extra_urls = ["/api/v3/executors/matter/pairing/{pairing_id}/result"]
+    name = "svitgrid:edge:matter-pairing-post"
+
+    async def post(self, request, **_match):
+        box = await self._box(request)
+        if isinstance(box, web.Response):
+            return box
+        return self.json({"error": "island_no_matter_pairing"}, status_code=404)
+
+
 EDGE_VIEWS = (
     EdgeHealthView,
     EdgeMeView,
@@ -1644,4 +1687,7 @@ EDGE_VIEWS = (
     EdgeChargerSinkView,
     EdgeTuyaReadingsSinkView,
     EdgeTuyaKeyView,
+    EdgeRegisterSnapshotView,
+    EdgeMatterPairingView,
+    EdgeMatterPairingPostView,
 )
