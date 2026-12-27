@@ -2851,7 +2851,7 @@ def _evaluate_priority(
     restores its own apply first, and the event applies after it.
     """
     if _is_custom_rule(event):
-        pauser = _priority_pauser(event, others, now_utc, tz)
+        pauser = _priority_pauser(event, others, reading, now_utc, tz, protocol)
         if pauser is not None:
             return _pause_priority_rule(event, exec_state, pauser, now_utc)
         if PAUSED_BY_KEY in exec_state:
@@ -2861,7 +2861,8 @@ def _evaluate_priority(
         new_state.pop("skipReason", None)
     schedule = event.get("schedule") or {}
     if not _is_rule(event) and is_event_in_window(schedule, now_utc, tz):
-        blocked = _priority_blocked_by_rule(event, exec_state, new_state, others)
+        ready = _priority_window_ready(event, exec_state, reading, now_utc, protocol)
+        blocked = _priority_blocked_by_rule(event, exec_state, new_state, others, ready)
         if blocked is not None:
             return blocked
     if not is_event_in_window(schedule, now_utc, tz):
@@ -2886,7 +2887,45 @@ def _evaluate_priority(
     return _eval_priority_mode(event, reading, exec_state, new_state, now_utc, tz, protocol)
 
 
-def _priority_pauser(rule: dict, others, now_utc: datetime, tz: str) -> dict | None:
+def _profile_only(event: dict) -> bool:
+    """On the profile path a second action keeps the original window priority."""
+    actions = (event.get("config") or {}).get("customActions") or []
+    return event.get("mode") == "custom" and len(actions) == 1
+
+
+def _priority_window_ready(
+    event: dict, state: dict, reading: dict, now_utc: datetime, protocol: str | None
+) -> bool:
+    """A conditional profile takes control only after its wait (D-4090).
+
+    Both sides check the same reading. The window counts its wait while the
+    rule runs. Once ready, it waits for the rule's restore to succeed.
+    """
+    if state.get("status") == "active" or has_landed_writes(state):
+        return True
+    config = event.get("config") or {}
+    conditions = config.get("customConditions")
+    if not conditions or not _profile_only(event):
+        return True
+    profile = _priority_actions(event)[0].get("profile")
+    if profile not in pp.PROFILES_BY_PROTOCOL.get(protocol or "", ()):
+        return False
+    if _measurement_deferred(conditions, reading, now_utc):
+        return False
+    decision = _decide_custom_event(
+        _now_ms(now_utc),
+        conditions,
+        _custom_signals(reading),
+        float(config.get("sustainMinutes") or 0),
+        state,
+        event,
+    )
+    return decision["action"] == "activate"
+
+
+def _priority_pauser(
+    rule: dict, others, reading: dict, now_utc: datetime, tz: str, protocol: str | None
+) -> dict | None:
     """The windowed event that holds a priority_profile *rule* off, or None.
 
     ``_pauser`` for the profile: every event that runs on the profile holds
@@ -2898,8 +2937,12 @@ def _priority_pauser(rule: dict, others, now_utc: datetime, tz: str) -> dict | N
         if not _runs_on_priority_profile(other) or _outranks(rule, other):
             continue
         other_state = other.get("executionState") or {}
-        if other_state.get("status") == "active" or is_event_in_window(
-            other.get("schedule") or {}, now_utc, tz
+        if other_state.get("status") == "active" or (
+            is_event_in_window(other.get("schedule") or {}, now_utc, tz)
+            and (
+                not _profile_only(rule)
+                or _priority_window_ready(other, other_state, reading, now_utc, protocol)
+            )
         ):
             return other
     return None
@@ -2927,7 +2970,7 @@ def _pause_priority_rule(
 
 
 def _priority_blocked_by_rule(
-    event: dict, exec_state: dict, new_state: dict, others
+    event: dict, exec_state: dict, new_state: dict, others, ready: bool
 ) -> EvaluatorDecision | None:
     """``_blocked_by_rule`` for the profile: a windowed *event* stands down
     for a priority_profile rule placed above it, and waits while a rule it
@@ -2938,7 +2981,7 @@ def _priority_blocked_by_rule(
     for other in others or ():
         if not _is_custom_rule(other) or not _live(other):
             continue
-        if not _runs_on_priority_profile(other):
+        if not _runs_on_priority_profile(other) or (not ready and _profile_only(other)):
             continue
         other_state = other.get("executionState") or {}
         holds = other_state.get("status") in ("active", "pending_condition")
