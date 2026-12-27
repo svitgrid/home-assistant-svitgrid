@@ -1834,3 +1834,212 @@ def test_an_srne_schedule_rule_renews_its_deadline_before_it_runs_out():
     # Plenty of hold left: nothing is sent.
     later = _srne(event, {**state, "srneScheduleDeadline": soon + 3 * 3600}, edge=True)
     assert later.commands == []
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Two or more windowed events on one setting (the overlap class of svitgrid
+# D-4323). The owner's value survives, and while any event still runs, the
+# setting holds the value of the one that started last.
+# ══════════════════════════════════════════════════════════════════════════════
+
+_OWNER_CAP_W = 9000
+_OWNER_GRID_A = 30
+
+
+def _overlap_event(event_id: str, start: str, end: str, action: dict) -> dict:
+    return {
+        "id": event_id,
+        "inverterId": "inv-1",
+        "enabled": True,
+        "mode": "custom",
+        "schedule": {"startTime": start, "endTime": end, "recurrence": "daily"},
+        "config": {"customActions": [action], "customConditions": []},
+        "executionState": {},
+    }
+
+
+def _cap(event_id: str, start: str, end: str, watts: int) -> dict:
+    return _overlap_event(event_id, start, end, {"type": "sell_power_cap", "valueW": watts})
+
+
+def _grid(event_id: str, start: str, end: str, amps: float) -> dict:
+    return _overlap_event(event_id, start, end, {"type": "grid_charge_current", "currentA": amps})
+
+
+class _AnenjiGridCurrent:
+    """An Anenji's grid charge current as smg_rule_write runs it: a restore
+    that names a value the unit no longer holds is skipped (superseded)."""
+
+    def __init__(self, amps: float):
+        self.amps = float(amps)
+
+    async def dispatch(self, name, payload):
+        prev = self.amps
+        if name == "set_grid_charge_current":
+            self.amps = float(payload["currentA"])
+            return {"readBack": True, "prevSmgGridChargeCurrentA": prev}
+        if name == "restore_grid_charge_current":
+            expected = payload.get("expectedCurrentA")
+            if expected is not None and abs(self.amps - expected) > 0.05:
+                return {"skipped": "superseded"}
+            self.amps = float(payload["currentA"])
+            return {"readBack": True, "prevSmgGridChargeCurrentA": prev}
+        raise AssertionError(f"unexpected command {name}")
+
+
+async def _timeline(events: list, unit, read, checkpoints: list[str], model_id=None) -> list:
+    """Run the scheduler every 5 minutes from 09:50 to 12:30 UTC and read the
+    setting at each checkpoint."""
+    from custom_components.svitgrid.harvest.event_scheduler_loop import _tick
+    from tests.test_island_prior_restores import _Readings, _Store
+
+    store = _Store(events)
+    day = datetime(2026, 10, 15, tzinfo=UTC)
+    seen = {}
+    for minute in range(9 * 60 + 50, 12 * 60 + 35, 5):
+        now = day.replace(hour=minute // 60, minute=minute % 60)
+        await _tick(
+            _Readings({"batterySoc": 50, "pvPower": 2000}),
+            store,
+            lambda _i: unit,
+            "UTC",
+            now,
+            model_for=(lambda _i: model_id) if model_id else None,
+        )
+        seen[f"{minute // 60:02d}:{minute % 60:02d}"] = read(unit)
+    return [seen[c] for c in checkpoints]
+
+
+def _deye():
+    from tests.test_island_events_round4 import _Inverter
+
+    return _Inverter(sellPowerCapW=_OWNER_CAP_W)
+
+
+def _deye_cap(unit) -> int:
+    return unit.regs["sellPowerCapW"]
+
+
+def _anenji():
+    return _AnenjiGridCurrent(_OWNER_GRID_A)
+
+
+def _anenji_amps(unit) -> float:
+    return unit.amps
+
+
+_PARTIAL = {
+    "deye": (_cap, _deye, _deye_cap, None, 1000, 2000, _OWNER_CAP_W),
+    "anenji": (_grid, _anenji, _anenji_amps, "anenji_anj_4200", 20, 10, _OWNER_GRID_A),
+}
+# A third value, for the chain of three.
+_THIRD = {"deye": 3000, "anenji": 15}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(_PARTIAL))
+@pytest.mark.parametrize("listed_first", ["early", "late"])
+async def test_partial_overlap_hands_on_to_the_later_event_and_ends_on_the_owner(
+    kind, listed_first
+):
+    """A 10:00-11:00 and B 10:30-11:30 on one setting: A's end leaves B's value,
+    B's end puts the owner's back, whichever event the store lists first."""
+    make, unit_of, read, model, a, b, owner = _PARTIAL[kind]
+    early = make("evt-a", "10:00", "11:00", a)
+    late = make("evt-b", "10:30", "11:30", b)
+    events = [early, late] if listed_first == "early" else [late, early]
+    got = await _timeline(events, unit_of(), read, ["10:15", "10:45", "11:15", "11:45"], model)
+    assert got == [a, b, b, owner]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(_PARTIAL))
+@pytest.mark.parametrize("listed_first", ["outer", "inner"])
+async def test_nested_event_gives_the_setting_back_to_the_outer_one(kind, listed_first):
+    """Outer 10:00-12:00 and inner 10:30-11:00: the inner end puts the outer
+    value back for the rest of its window, the outer end the owner's."""
+    make, unit_of, read, model, a, b, owner = _PARTIAL[kind]
+    outer = make("evt-a", "10:00", "12:00", a)
+    inner = make("evt-b", "10:30", "11:00", b)
+    events = [outer, inner] if listed_first == "outer" else [inner, outer]
+    got = await _timeline(
+        events, unit_of(), read, ["10:15", "10:45", "11:15", "11:45", "12:15"], model
+    )
+    assert got == [a, b, a, a, owner]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(_PARTIAL))
+async def test_three_overlapping_events_keep_the_latest_and_end_on_the_owner(kind):
+    """A 10:00-11:00, B 10:20-12:00, C 10:40-11:30. A's end leaves C's value
+    (C started last), C's end puts B's back, B's end the owner's."""
+    make, unit_of, read, model, a, b, owner = _PARTIAL[kind]
+    c = _THIRD[kind]
+    events = [
+        make("evt-a", "10:00", "11:00", a),
+        make("evt-b", "10:20", "12:00", b),
+        make("evt-c", "10:40", "11:30", c),
+    ]
+    got = await _timeline(
+        events,
+        unit_of(),
+        read,
+        ["10:10", "10:30", "10:50", "11:10", "11:40", "12:10"],
+        model,
+    )
+    assert got == [a, b, c, c, b, owner]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(_PARTIAL))
+async def test_back_to_back_events_each_end_on_the_owner(kind):
+    make, unit_of, read, model, a, b, owner = _PARTIAL[kind]
+    events = [make("evt-a", "10:00", "11:00", a), make("evt-b", "11:00", "12:00", b)]
+    got = await _timeline(events, unit_of(), read, ["10:30", "11:30", "12:30"], model)
+    assert got == [a, b, owner]
+
+
+@pytest.mark.asyncio
+async def test_nested_anenji_events_with_one_value_keep_it_for_the_outer_window():
+    """Inner and outer write the same current: the inner end must not put the
+    owner's value on the unit while the outer event still runs."""
+    events = [_grid("evt-a", "10:00", "12:00", 20), _grid("evt-b", "10:30", "11:00", 20)]
+    got = await _timeline(
+        events, _anenji(), _anenji_amps, ["10:45", "11:15", "12:15"], "anenji_anj_4200"
+    )
+    assert got == [20, 20, _OWNER_GRID_A]
+
+
+def test_an_anenji_restore_under_a_live_event_hands_the_setting_to_it():
+    """_smg_restore: an event that ends while another one holds the setting
+    writes that one's value, named against its own, never the owner's."""
+    ending = {**_smg_event(_SMG_ACTIONS[1]), "schedule": _out_window_schedule()}
+    holder = {
+        **_smg_event({"type": "grid_charge_current", "currentA": 10}),
+        "id": "e-holder",
+        "executionState": _active(30, previousSmgGridChargeCurrentA=_OWNER_GRID_A),
+    }
+    state = _active(60, previousSmgGridChargeCurrentA=_OWNER_GRID_A)
+    result = evaluate_event(
+        ending, {}, state, _NOW, TZ, others=[holder], model_id="anenji_anj_4200"
+    )
+    assert result.action == "deactivate"
+    assert result.commands == [
+        ("restore_grid_charge_current", {"currentA": 10, "expectedCurrentA": 20})
+    ]
+    assert "previousSmgGridChargeCurrentA" not in result.new_state
+    assert "lastCommandError" not in result.new_state
+
+
+def test_an_anenji_restore_ignores_an_event_that_holds_nothing():
+    ending = {**_smg_event(_SMG_ACTIONS[1]), "schedule": _out_window_schedule()}
+    idle = {
+        **_smg_event({"type": "grid_charge_current", "currentA": 10}),
+        "id": "e-idle",
+        "executionState": {"status": "idle"},
+    }
+    state = _active(60, previousSmgGridChargeCurrentA=_OWNER_GRID_A)
+    result = evaluate_event(ending, {}, state, _NOW, TZ, others=[idle], model_id="anenji_anj_4200")
+    assert result.commands == [
+        ("restore_grid_charge_current", {"currentA": _OWNER_GRID_A, "expectedCurrentA": 20})
+    ]
