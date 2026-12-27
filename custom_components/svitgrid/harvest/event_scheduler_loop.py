@@ -74,6 +74,7 @@ from ..eybond_at.smg_settings import is_manual_smg_write
 from ..operations_journal import SOURCE_INVERTER, now_iso, record_safely
 from ..zigbee_devices import zigbee_signal_from_doc
 from . import priority_profile as pp
+from . import sale_charge
 from . import socket_actions as sa
 from . import srne_settings as srne
 from .brand_commands import is_smg_priority_inverter
@@ -89,6 +90,7 @@ from .event_evaluator import (
     ZIGBEE_CONDITION_TYPES,
     ZIGBEE_SIGNALS_KEY,
     EvaluatorDecision,
+    _holder,
     evaluate_event,
     fresh_inverter_reading,
     has_landed_writes,
@@ -209,14 +211,14 @@ def _reason_for(exc: BaseException) -> str:
 
 
 async def _dispatch_all(
-    executor: object, commands: list, signing: dict | None = None
+    executor: object, commands: list, signing: dict | None = None, *, sale: bool = False
 ) -> tuple[_Failure | None, list]:
     """Dispatch every command.
 
     Returns ``(first failure or None, [(command, result), ...])`` for the
     commands that landed. A failed command does not stop the rest: they are
     independent writes, and a retry re-sends the whole list, which is
-    idempotent. An empty list has nothing to fail.
+    idempotent. A sale pauses charge only after Selling First succeeds.
 
     *signing* is the event's stored phone signature. Only an executor that
     relays the command to a device which checks it (an edge box) gets it, as
@@ -232,6 +234,8 @@ async def _dispatch_all(
     failure: _Failure | None = None
     results: list = []
     for cmd_name, payload in commands:
+        if sale and cmd_name == sale_charge.SET and failure:
+            continue
         try:
             # A legacy custom action can name a generic command on start or restore.
             if is_manual_smg_write(cmd_name, payload):
@@ -246,9 +250,9 @@ async def _dispatch_all(
             # its result, not by raising (svitgrid D-4094). The result still
             # counts: a set that failed partway reports the words it read.
             if (
-                cmd_name in srne.SCHEDULE_COMMANDS
+                (cmd_name in srne.SCHEDULE_COMMANDS or sale)
                 and isinstance(result, dict)
-                and result.get("ok") is False
+                and (result.get("ok") is False or (sale and result.get("verified") is False))
                 and failure is None
             ):
                 reason = result.get("reason")
@@ -750,13 +754,26 @@ async def _tick(
                    rule judges the grid by the verdict ingest would store
                    (``ingestGridPresent``); without it, by the raw reading.
     """
+
+    async def sale_settings(inverter_id):
+        if inverter_for is not None and inverter_for(inverter_id) is not None:
+            return await settings_for(inverter_id) if settings_for else None
+        return native_settings_for(inverter_id) if native_settings_for else None
+
     # 1. List events; finish any cancel the app asked for first
     all_events = await event_store.async_list_events()
     for event in all_events:
         if not quick_only and (event.get("executionState") or {}).get(REMOVAL_KEY):
             try:
                 await _settle(
-                    event_store, executor_for, event, now_utc, all_events, journal, sockets
+                    event_store,
+                    executor_for,
+                    event,
+                    now_utc,
+                    all_events,
+                    journal,
+                    sockets,
+                    sale_settings,
                 )
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("Event %s: cancel restore failed", event.get("id"))
@@ -816,6 +833,7 @@ async def _tick(
         model_id = model_for(inverter_id) if model_for is not None else None
         if model_id is not None:
             brand["model_id"] = model_id
+        sale = event.get("mode") == "sell_to_grid"
         if inverter is not None and settings_for is not None:
             if is_smg_priority_inverter(inverter):
                 # All rules for this inverter use the same map for one tick.
@@ -864,6 +882,16 @@ async def _tick(
                     **brand,
                 )
 
+            sale_table = None
+            if sale and decision.action in ("activate", "deactivate"):
+                sale_table = await sale_charge.prepare(
+                    event,
+                    decision,
+                    (inverter or {}).get("modelId") or model_id,
+                    await sale_settings(inverter_id),
+                    now_utc,
+                    _holder("prevSlots", others),
+                )
             if decision.action not in ("activate", "update", "deactivate"):
                 # Not a transition: a stale retry schedule has nothing left to retry.
                 state = dict(decision.new_state)
@@ -878,7 +906,7 @@ async def _tick(
                 continue  # backing off after a failed dispatch; state unchanged
 
             failure, results = await _dispatch_all(
-                executor_for(inverter_id), decision.commands, event.get("signing")
+                executor_for(inverter_id), decision.commands, event.get("signing"), sale=sale
             )
             await _journal_dispatch(
                 journal, event, _PHASES[decision.action], decision.commands, failure, results
@@ -890,9 +918,20 @@ async def _tick(
             else:
                 state = _failed_state(exec_state, failure, now_utc)
                 _log_failure(event_id, inverter_id, failure, state["dispatchFailures"])
+                if sale and decision.action == "deactivate" and exec_state.get(sale_charge.PAUSE):
+                    state[sale_charge.NOTE] = {"state": "restoring"}
             if decision.action != "deactivate":
                 # A restore's ACK reads the event's own setting: never a prior.
                 capture_priors(state, results, others)
+                if sale_table and (
+                    any(cmd == sale_charge.SET for cmd, _ in results)
+                    or (failure and failure.command == sale_charge.SET)
+                ):
+                    # A timeout can follow a successful write. Keep the
+                    # fallback even if the inverter never sent its pre-read.
+                    state.setdefault("prevSlots", sale_table)
+                    for key in (sale_charge.PAUSE, sale_charge.MODEL):
+                        state[key] = decision.new_state[key]
                 capture_srne_schedule(state, decision.commands, results)
             if failure is None:
                 await _switch_sockets(
@@ -1008,6 +1047,7 @@ async def settle_removal(
     now_utc: datetime | None = None,
     journal: object = None,
     sockets: object = None,
+    sale_settings=None,
 ) -> None:
     """Run the restore of a cancelled event, then delete or idle it."""
     event = await event_store.async_get_event(event_id)
@@ -1022,6 +1062,7 @@ async def settle_removal(
         events,
         journal,
         sockets,
+        sale_settings,
     )
 
 
@@ -1033,6 +1074,7 @@ async def _settle(
     events=(),
     journal: object = None,
     sockets: object = None,
+    sale_settings=None,
 ) -> None:
     event_id = event.get("id")
     exec_state = event.get("executionState") or {}
@@ -1047,12 +1089,19 @@ async def _settle(
         others = _others({e.get("id"): e for e in events}, event)
         commands, done_state = restore_decision(event, exec_state, now_utc, others=others)
         inverter_id = event.get("inverterId")
+        paused = bool(exec_state.get(sale_charge.PAUSE))
+        if paused and sale_settings is not None:
+            await sale_charge.preserve_edits(
+                event, commands, await sale_settings(inverter_id), now_utc
+            )
         failure, results = await _dispatch_all(
-            executor_for(inverter_id), commands, event.get("signing")
+            executor_for(inverter_id), commands, event.get("signing"), sale=paused
         )
         await _journal_dispatch(journal, event, "end", commands, failure, results)
         if failure is not None:
             state = _failed_state(exec_state, failure, now_utc)
+            if paused:
+                state[sale_charge.NOTE] = {"state": "restoring"}
             _log_failure(event_id, inverter_id, failure, state["dispatchFailures"])
             await event_store.async_set_execution_state(event_id, state)
             return

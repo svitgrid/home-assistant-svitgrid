@@ -848,6 +848,330 @@ def _acking_executor(table: list) -> AsyncMock:
     return executor
 
 
+def _sale_schedule(commands=None):
+    event = _make_use_battery_event(start_time="00:00", end_time="01:55")
+    event["mode"] = "sell_to_grid"
+    event["signing"] = {
+        "signature": "owner",
+        "signingKeyId": "phone",
+        "signedEventData": {
+            "authorizedCommands": ["set_work_mode", "restore_work_mode", *(commands or [])]
+        },
+    }
+    return event
+
+
+_SALE_PAIR = ["set_battery_charge", "restore_battery_charge"]
+_SALE_START = _NOW_IN_WINDOW.replace(hour=0, minute=0)
+_SALE_END = _NOW_IN_WINDOW.replace(hour=1, minute=55)
+
+
+def _sale_snapshot():
+    # The measured SG04LP3 table starts at register 148. Bit 1 is generator
+    # charge. Neither it nor the opaque bits or Gen target belong to the sale.
+    words = [5, 600, 900, 1200, 1800, 2355]
+    words += [24000] * 6 + [5300] * 6 + [(32 << 8) + 100] * 6 + [71, 7, 6, 6, 6, 6]
+    return {
+        "model_id": "deye_sg04lp3",
+        "inverter_id": "inv-1",
+        "start_register": 146,
+        "registers": [255, 0, *words],
+        "read_at": _SALE_START.isoformat(),
+    }
+
+
+async def _sale_tick(event_store, executor, now, snapshot, edge=False):
+    from custom_components.svitgrid.harvest.event_scheduler_loop import _tick
+
+    source = (
+        {
+            "inverter_for": lambda _: {"modelId": "deye_sg04lp3"},
+            "settings_for": AsyncMock(return_value=snapshot),
+        }
+        if edge
+        else {
+            "model_for": lambda _: "deye_sg04lp3",
+            "native_settings_for": lambda _: snapshot,
+        }
+    )
+    await _tick(FakeStore([_reading_at()]), event_store, lambda _: executor, "UTC", now, **source)
+    return event_store._events["evt-1"]["executionState"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edge", [False, True])
+async def test_sale_pauses_only_overlapping_grid_charge_and_restores_the_owner(edge):
+    sale = _sale_schedule(_SALE_PAIR)
+    events = FakeEventStore([sale])
+    executor = _acking_executor([])
+    snapshot = _sale_snapshot()
+    first = await _sale_tick(events, executor, _SALE_START, snapshot, edge)
+    calls = [call.args for call in executor.dispatch.await_args_list]
+    assert [c for c, _ in calls] == ["set_work_mode", "set_battery_charge"]
+    paused = calls[1][1]["prevSlots"]
+    assert [s["enable"] for s in paused] == [70, 7, 6, 6, 6, 6]
+    assert paused[0] == {
+        "start": 5,
+        "end": 600,
+        "soc": 100,
+        "genSoc": 32,
+        "power": 24000,
+        "voltage": 5300,
+        "enable": 70,
+    }
+    assert first["sellGridCharge"] == {
+        "state": "paused",
+        "windows": [{"start": "00:05", "end": "06:00"}],
+    }
+    executor.dispatch.reset_mock()
+    await _sale_tick(events, executor, _SALE_START.replace(minute=9), snapshot, edge)
+    executor.dispatch.assert_not_awaited()
+    last = await _sale_tick(events, executor, _SALE_END, snapshot, edge)
+    restored = dict(call.args for call in executor.dispatch.await_args_list)
+    assert restored["restore_battery_charge"]["prevSlots"] == [
+        {**paused[0], "enable": 71},
+        *paused[1:],
+    ]
+    assert "sellGridCharge" not in last
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("commands", [[], _SALE_PAIR[:1], _SALE_PAIR[1:]])
+async def test_sale_with_old_signature_warns_and_does_not_touch_charge(commands):
+    executor = _acking_executor([])
+    events = FakeEventStore([_sale_schedule(commands)])
+    state = await _sale_tick(events, executor, _SALE_START, _sale_snapshot())
+    executor.dispatch.assert_awaited_once_with("set_work_mode", {"workMode": 0})
+    assert state["sellGridCharge"] == {"state": "needs_save"}
+    assert "prevSlots" not in state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["old", "partial", "other", "off", "invalid", "adjacent"])
+async def test_sale_skips_an_unconfirmed_table_or_no_conflict(case):
+    executor = _acking_executor([])
+    snapshot = _sale_snapshot()
+    sale = _sale_schedule(_SALE_PAIR)
+    if case == "old":
+        snapshot["read_at"] = "2020-01-01T00:00:00Z"
+    if case == "partial":
+        snapshot["registers"].pop()
+    if case == "other":
+        snapshot["inverter_id"] = "different"
+    if case == "off":
+        snapshot["registers"][0] = 254
+    if case == "invalid":
+        snapshot["registers"][2] = 2261
+    if case == "adjacent":
+        sale["schedule"]["endTime"] = "00:05"
+    events = FakeEventStore([sale])
+    state = await _sale_tick(events, executor, _SALE_START, snapshot)
+    executor.dispatch.assert_awaited_once_with("set_work_mode", {"workMode": 0})
+    assert "sellGridCharge" not in state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [{"ok": False}, {"verified": False}, TimeoutError()])
+async def test_sale_retries_an_unconfirmed_pause_once_without_losing_the_owner(failure):
+    events = FakeEventStore([_sale_schedule(_SALE_PAIR)])
+    executor = AsyncMock()
+    work = {"verified": True, "prevWorkMode": 2}
+    executor.dispatch.side_effect = [work, failure, work, {"verified": True}]
+    snapshot = _sale_snapshot()
+    first = await _sale_tick(events, executor, _SALE_START, snapshot)
+    assert first.get("status") != "active"
+    assert "sellGridCharge" not in first
+    assert first["prevSlots"][0]["enable"] == 71
+    executor.dispatch.reset_mock()
+    active = await _sale_tick(events, executor, _SALE_START.replace(minute=1), snapshot)
+    assert active["sellGridCharge"]["state"] == "paused"
+    assert [c.args[0] for c in executor.dispatch.await_args_list] == [
+        "set_work_mode",
+        "set_battery_charge",
+    ]
+    assert active["prevSlots"][0]["enable"] == 71
+
+
+@pytest.mark.asyncio
+async def test_sale_does_not_suspend_charge_when_selling_first_fails():
+    events = FakeEventStore([_sale_schedule(_SALE_PAIR)])
+    executor = AsyncMock()
+    executor.dispatch.side_effect = [TimeoutError(), {"verified": True}]
+    first = await _sale_tick(events, executor, _SALE_START, _sale_snapshot())
+    assert "salePausedSlots" not in first
+    executor.dispatch.assert_awaited_once_with("set_work_mode", {"workMode": 0})
+
+
+@pytest.mark.asyncio
+async def test_sale_ends_after_a_lost_pause_ack_and_a_failed_restore():
+    events = FakeEventStore([_sale_schedule(_SALE_PAIR)])
+    executor = AsyncMock()
+    work = {"verified": True, "prevWorkMode": 2}
+    executor.dispatch.side_effect = [
+        work,
+        TimeoutError(),
+        work,
+        {"verified": False},
+        work,
+        {"verified": True},
+    ]
+    snapshot = _sale_snapshot()
+    first = await _sale_tick(events, executor, _SALE_START, snapshot)
+    assert "sellGridCharge" not in first
+    snapshot["registers"][-6] = 70
+    pending = await _sale_tick(events, executor, _SALE_END, snapshot)
+    assert pending["sellGridCharge"] == {"state": "restoring"}
+    assert pending["prevSlots"][0]["enable"] == 71
+    done = await _sale_tick(events, executor, _SALE_END.replace(minute=58), snapshot)
+    assert "sellGridCharge" not in done
+    restores = [
+        c.args[1]["prevSlots"]
+        for c in executor.dispatch.await_args_list
+        if c.args[0] == "restore_battery_charge"
+    ]
+    assert [r[0]["enable"] for r in restores] == [71, 71]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["cancel", "expire"])
+@pytest.mark.parametrize("own_slot", [True, False])
+async def test_sale_keeps_confirmed_owner_changes_on_release(ending, own_slot):
+    from custom_components.svitgrid.harvest.event_scheduler_loop import request_removal
+
+    events = FakeEventStore([_sale_schedule(_SALE_PAIR)])
+    executor = _acking_executor([])
+    snapshot = _sale_snapshot()
+    await _sale_tick(events, executor, _SALE_START, snapshot)
+    executor.dispatch.reset_mock()
+    snapshot["registers"][-6] = 70
+    snapshot["registers"][-12 if own_slot else -11] = (40 << 8) + 85
+    snapshot["read_at"] = _SALE_START.replace(minute=42).isoformat()
+    if ending == "cancel":
+        assert await request_removal(events, "evt-1", "disable") == "pending"
+    state = await _sale_tick(events, executor, _SALE_END, snapshot)
+    assert "salePausedSlots" not in state
+    assert "sellGridCharge" not in state
+    writes = dict(c.args for c in executor.dispatch.await_args_list)
+    if own_slot:
+        assert "restore_battery_charge" not in writes
+    else:
+        table = writes["restore_battery_charge"]["prevSlots"]
+        assert table[0]["enable"] == 71
+        assert table[1]["soc"] == 85
+        assert table[1]["genSoc"] == 40
+
+
+@pytest.mark.asyncio
+async def test_sale_returns_grid_bit_with_the_owners_updated_generator_byte_and_adjacent_boundary():
+    events = FakeEventStore([_sale_schedule(_SALE_PAIR)])
+    executor = _acking_executor([])
+    snapshot = _sale_snapshot()
+    await _sale_tick(events, executor, _SALE_START, snapshot)
+    executor.dispatch.reset_mock()
+    snapshot["registers"][-6] = 70
+    snapshot["registers"][-12] = (41 << 8) + 100
+    snapshot["registers"][3] = 530
+    snapshot["read_at"] = _SALE_START.replace(minute=42).isoformat()
+    await _sale_tick(events, executor, _SALE_END, snapshot)
+    restores = dict(c.args for c in executor.dispatch.await_args_list)
+    first = restores["restore_battery_charge"]["prevSlots"][0]
+    assert first["genSoc"] == 41
+    assert first["end"] == 530
+    assert first["enable"] == 71
+
+
+@pytest.mark.asyncio
+async def test_sale_reconciles_a_lost_ack_with_a_new_table_without_replaying_the_pause():
+    events = FakeEventStore([_sale_schedule(_SALE_PAIR)])
+    executor = AsyncMock()
+    work = {"verified": True, "prevWorkMode": 2}
+    executor.dispatch.side_effect = [work, TimeoutError(), work, work, {"verified": True}]
+    snapshot = _sale_snapshot()
+    await _sale_tick(events, executor, _SALE_START, snapshot)
+    snapshot["registers"][-6] = 70
+    snapshot["read_at"] = _SALE_START.replace(minute=1).isoformat()
+    executor.dispatch.reset_mock()
+    state = await _sale_tick(events, executor, _SALE_START.replace(minute=2), snapshot)
+    executor.dispatch.assert_awaited_once_with("set_work_mode", {"workMode": 0})
+    assert state["sellGridCharge"]["state"] == "paused"
+    assert state["prevSlots"][0]["enable"] == 71
+    await _sale_tick(events, executor, _SALE_END, snapshot)
+    assert executor.dispatch.await_args.args[1]["prevSlots"][0]["enable"] == 71
+
+
+@pytest.mark.asyncio
+async def test_sale_does_not_replay_the_pause_after_the_owner_changes_the_slot_during_backoff():
+    events = FakeEventStore([_sale_schedule(_SALE_PAIR)])
+    executor = AsyncMock()
+    work = {"verified": True, "prevWorkMode": 2}
+    executor.dispatch.side_effect = [work, TimeoutError(), work, work]
+    snapshot = _sale_snapshot()
+    await _sale_tick(events, executor, _SALE_START, snapshot)
+    snapshot["registers"][-6] = 70
+    snapshot["registers"][-12] = (32 << 8) + 88
+    snapshot["read_at"] = _SALE_START.replace(minute=1).isoformat()
+    executor.dispatch.reset_mock()
+    state = await _sale_tick(events, executor, _SALE_START.replace(minute=2), snapshot)
+    assert "sellGridCharge" not in state
+    await _sale_tick(events, executor, _SALE_END, snapshot)
+    assert all(c.args[0] not in _SALE_PAIR for c in executor.dispatch.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_sale_sg04lp3_real_writer_changes_only_the_requested_words_and_reads_them_back():
+    from types import SimpleNamespace
+
+    from custom_components.svitgrid.harvest.register_spec import RegisterSpec
+    from custom_components.svitgrid.harvest.spec_source import load_bundled_spec
+    from custom_components.svitgrid.harvest.write_executor import WriteExecutor
+    from tests.harvest.test_write_program import _CFG, _Inverter, _patches
+
+    spec = RegisterSpec.from_dict(load_bundled_spec("deye_sg04lp3"))
+    settings = _sale_snapshot()
+    initial = {142: 2, **dict(enumerate(settings["registers"], 146))}
+    inverter = _Inverter(initial)
+    executor = WriteExecutor(object(), SimpleNamespace(spec=spec), _CFG)
+    events = FakeEventStore([_sale_schedule(_SALE_PAIR)])
+    reads, blocks, writes = _patches(inverter)
+    with reads, blocks, writes:
+        state = await _sale_tick(events, executor, _SALE_START, settings)
+        assert state["sellGridCharge"]["state"] == "paused"
+        assert inverter.registers == {**initial, 142: 0, 172: 70}
+        settings["registers"][-6] = 70
+        settings["read_at"] = _SALE_START.replace(minute=1).isoformat()
+        await _sale_tick(events, executor, _SALE_END, settings)
+        assert inverter.registers == initial
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start,end", [("22:00", "06:01"), ("00:00", "24:00")])
+async def test_sale_spanning_both_charging_slots_returns_both(start, end):
+    event = _sale_schedule(_SALE_PAIR)
+    event["schedule"].update(startTime=start, endTime=end)
+    events = FakeEventStore([event])
+    executor = _acking_executor([])
+    settings = _sale_snapshot()
+    state = await _sale_tick(events, executor, _SALE_START, settings, True)
+    assert [r["enable"] for r in state["salePausedSlots"]] == [70, 6, 6, 6, 6, 6]
+    assert [r["enable"] for r in state["prevSlots"]] == [71, 7, 6, 6, 6, 6]
+
+
+@pytest.mark.asyncio
+async def test_sale_edge_keeps_the_phone_signature_on_both_table_commands():
+    sale = _sale_schedule(_SALE_PAIR)
+    events = FakeEventStore([sale])
+    executor = AsyncMock()
+    executor.relays_signature = True
+    executor.dispatch.return_value = {"commandId": "confirmed", "prevWorkMode": 2}
+    settings = _sale_snapshot()
+    await _sale_tick(events, executor, _SALE_START, settings, True)
+    settings["registers"][-6] = 70
+    await _sale_tick(events, executor, _SALE_END, settings, True)
+    relayed = [c for c in executor.dispatch.await_args_list if c.args[0] in _SALE_PAIR]
+    assert [c.args[0] for c in relayed] == _SALE_PAIR
+    assert all(c.kwargs["signing"] == sale["signing"] for c in relayed)
+
+
 @pytest.mark.asyncio
 async def test_activation_keeps_the_prior_table_the_ack_reports():
     from custom_components.svitgrid.harvest.event_scheduler_loop import _tick
