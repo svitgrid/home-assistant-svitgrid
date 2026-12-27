@@ -1337,6 +1337,12 @@ class _IslandEventViewMixin:
                         return executor
             return None
 
+        async def sale_settings(inverter_id):
+            snapshot, error = await find_edge_settings_snapshot(hass, inverter_id)
+            if snapshot is not None or error:
+                return snapshot
+            return find_settings_snapshot(hass, inverter_id)
+
         hass.async_create_background_task(
             settle_removal(
                 event_store,
@@ -1344,6 +1350,7 @@ class _IslandEventViewMixin:
                 event_id,
                 journal=hass.data.get(DOMAIN, {}).get("operations_journal"),
                 sockets=rule_socket_switcher(hass),
+                sale_settings=sale_settings,
             ),
             name=f"svitgrid_event_restore_{event_id}",
         )

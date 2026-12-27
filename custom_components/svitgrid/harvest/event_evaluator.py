@@ -789,7 +789,15 @@ RELEASED_KEY = "restoredInWindow"
 
 # Per-run markers a window end clears, so the next run starts fresh. The API's
 # window-end reset clears the same maintenance markers.
-_RUN_KEYS = ("completed", "gridFallbackFired", "belowMinSoc", RELEASED_KEY)
+_RUN_KEYS = (
+    "completed",
+    "gridFallbackFired",
+    "belowMinSoc",
+    "sellGridCharge",
+    "salePausedSlots",
+    "salePauseModel",
+    RELEASED_KEY,
+)
 
 # Execution-state key of an event the app cancelled while it held a register
 # (event_scheduler_loop.REMOVAL_KEY). Its restore is pending: it hands nothing
@@ -1113,7 +1121,14 @@ def _event_writes(event: dict, exec_state: dict) -> list[_Write]:
         payload = _charge_payload(config, schedule, config.get("targetSoc", 100), grid)
         return [_Write("prevSlots", "set_battery_charge", payload)]
     if mode == "sell_to_grid":
-        return _sell_writes(config)
+        writes = _sell_writes(config)
+        if exec_state.get("salePausedSlots"):
+            writes.append(
+                _Write(
+                    "prevSlots", "set_battery_charge", {"prevSlots": exec_state["salePausedSlots"]}
+                )
+            )
+        return writes
     if mode == "use_battery":
         return [
             _Write("previousWorkMode", "set_work_mode", {"workMode": 2}, sunset_guard=True),
@@ -1938,6 +1953,10 @@ def _eval_battery_charge(
 
 
 def _activation_commands(event: dict, exec_state: dict) -> list:
+    # A sale retries against the latest settings in sale_charge.prepare. The
+    # earlier pause belongs to the restore plan, never to a new activation.
+    if event.get("mode") == "sell_to_grid":
+        return [(w.command, dict(w.payload)) for w in _sell_writes(event.get("config") or {})]
     return [(w.command, dict(w.payload)) for w in _event_writes(event, exec_state)]
 
 
