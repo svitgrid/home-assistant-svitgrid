@@ -56,6 +56,77 @@ def _reading(**fields) -> dict:
 # ── A rule runs ────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("stage", ["stage_1", "final"])
+def test_grid_return_waits_for_the_battery_to_recover(stage):
+    conditions = [
+        {"type": "grid", "state": "down"},
+        {"type": "battery_soc", "op": "lte", "threshold": 75, "releaseThreshold": 85},
+    ]
+    action = (
+        {"type": "smart_device_except", "keepIds": ["fridge"]}
+        if stage == "final"
+        else {
+            "type": "smart_device",
+            "activeState": False,
+            "restoreState": True,
+            "deviceIds": ["plug"],
+        }
+    )
+    event = _rule(conditions, [action], templateId="outage_essentials", memberKey=stage)
+
+    def reading(soc):
+        return _reading(ingestGridPresent=True, gridVoltage=230, batterySoc=soc)
+
+    def tick(state, soc):
+        return evaluate_event(event, reading(soc), state, _NOW, TZ, socket_control=True)
+
+    assert tick({"status": "idle"}, 63).new_state["status"] == "idle"
+    active = {"status": "active", "lastActivatedAt": _ago(10)}
+    for value in (63, None, 84):
+        held = tick(active, value)
+        assert held.action == "hold"
+        assert held.new_state.get("conditionLostSince") is None
+    assert tick(active, 85).action == "deactivate"
+    # A hand-built rule with the same two conditions still releases on grid return.
+    event.pop("templateId")
+    assert tick(active, 63).action == "deactivate"
+
+
+def test_a_charge_window_uses_its_target_only_while_charging():
+    condition = {"type": "battery_soc", "op": "lte", "threshold": 30}
+    slot = {
+        "type": "tou_slots",
+        "startTime": "14:00",
+        "endTime": "17:00",
+        "slotIndex": 0,
+        "socTarget": 90,
+        "powerW": 3000,
+        "gridChargeEnabled": True,
+    }
+    event = _rule([condition], [slot], schedule=_ALL_DAY)
+    active = {"status": "active", "lastActivatedAt": _ago(10)}
+
+    def tick(soc, state):
+        return evaluate_event(event, _reading(batterySoc=soc), state, _NOW, TZ)
+
+    assert tick(31, {"status": "idle"}).new_state["status"] == "idle"
+    assert tick(31, {"status": "pending_condition"}).new_state["status"] == "idle"
+    for value in (31, 89):
+        held = tick(value, active)
+        assert held.action == "hold"
+        assert held.new_state.get("conditionLostSince") is None
+    stale_loss = dict(active, conditionLostSince=_ago(3))
+    assert tick(89, stale_loss).new_state.get("conditionLostSince") is None
+    assert tick(90, active).action == "deactivate"
+    assert tick(None, active).action == "deactivate"
+    slot["gridChargeEnabled"] = False
+    assert tick(31, active).action == "deactivate"
+    slot["gridChargeEnabled"] = True
+    condition["releaseThreshold"] = 60
+    assert tick(60, active).action == "hold"
+    assert tick(61, active).action == "deactivate"
+
+
 def test_a_rule_arms_and_activates():
     rule = _rule(_LOW_SOC, sustain=0)
     armed = evaluate_event(rule, _reading(), {"status": "idle"}, _NOW, TZ)

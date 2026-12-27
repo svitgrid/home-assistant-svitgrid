@@ -45,6 +45,7 @@ from .charge_cap_guard import (
     bcc_revert_at_ms,
 )
 from .reading_metrics import reading_metrics, valid_metric_condition
+from .socket_actions import OUTAGE_ESSENTIALS_TEMPLATE_ID
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -629,10 +630,39 @@ def _one_holds(condition: dict, signals: dict, held: bool) -> bool:
     return False
 
 
-def _evaluate_conditions(conditions: list, signals: dict, held: bool) -> bool:
-    if not conditions:
-        return True
-    return all(_one_holds(c, signals, held) for c in conditions)
+def _evaluate_conditions(
+    conditions: list, signals: dict, held: bool, active_event: dict | None = None
+) -> bool:
+    """An active run can have a different end point from its start condition."""
+    event = active_event or {}
+    outage = event.get("templateId") == OUTAGE_ESSENTIALS_TEMPLATE_ID
+    actions = (event.get("config") or {}).get("customActions") or []
+    target = next(
+        (
+            a.get("socTarget")
+            for a in actions
+            if a.get("type") == "tou_slots" and a.get("gridChargeEnabled") is True
+        ),
+        None,
+    )
+
+    def holds(condition: dict) -> bool:
+        kind = condition.get("type")
+        if outage and kind == "grid" and condition.get("state") == "down":
+            # The outage starts the run. Battery recovery hands the sockets back.
+            return True
+        if active_event and kind == "battery_soc" and condition.get("op") == "lte":
+            soc = signals.get("batterySoc")
+            release = condition.get("releaseThreshold")
+            threshold = condition["threshold"]
+            if outage:
+                stop = release if release is not None else min(100, threshold + 10)
+                return soc is None or not math.isfinite(float(soc)) or float(soc) < stop
+            if release is None and isinstance(target, (int, float)) and threshold < target <= 100:
+                return soc is not None and float(soc) < target
+        return _one_holds(condition, signals, held)
+
+    return all(holds(c) for c in conditions)
 
 
 def _decide_custom_event(
@@ -641,6 +671,7 @@ def _decide_custom_event(
     signals: dict,
     sustain_minutes: float,
     state: dict,
+    event: dict | None = None,
 ) -> dict:
     """Port of decideCustomEvent (custom-event-decision.ts).
 
@@ -652,7 +683,9 @@ def _decide_custom_event(
     sustain_ms = max(0.0, sustain_minutes) * 60_000.0
     status = state.get("status", "idle")
     held = status in ("active", "pending_condition")
-    conditions_hold = _evaluate_conditions(conditions, signals, held)
+    conditions_hold = _evaluate_conditions(
+        conditions, signals, held, event if status == "active" else None
+    )
 
     if status == "idle":
         if conditions_hold:
@@ -2626,7 +2659,7 @@ def _eval_custom(
         "conditionLostSince": exec_state.get("conditionLostSince"),
     }
 
-    decision = _decide_custom_event(now_ms, conditions, signals, sustain_minutes, state_view)
+    decision = _decide_custom_event(now_ms, conditions, signals, sustain_minutes, state_view, event)
     d_action = decision["action"]
 
     # A planned charge beats a battery charge current cap, whatever the
@@ -2682,14 +2715,11 @@ def _eval_custom(
         _report_missing(event, new_state, missing, now_utc)
         return EvaluatorDecision(action="deactivate", commands=commands, new_state=new_state)
 
-    # none — active + conditions still met, or idle + not met
-    # Track release-side hysteresis onset when active + conditions just dropped
-    if (
-        exec_state.get("status") == "active"
-        and not _evaluate_conditions(conditions, signals, held=True)
-        and not exec_state.get("conditionLostSince")
-    ):
+    # Only an uninterrupted loss of the active conditions counts toward release.
+    if decision["reason"] == "release_sustaining" and not exec_state.get("conditionLostSince"):
         new_state["conditionLostSince"] = now_utc.isoformat()
+    elif decision["reason"] == "conditions_still_met" and exec_state.get("conditionLostSince"):
+        new_state["conditionLostSince"] = None
     if exec_state.get("status") == "active" and cap:
         renewal = _charge_cap_renewal(event, reading, exec_state, model_id, now_ms, new_state)
         if renewal is not None:
@@ -3014,7 +3044,7 @@ def _eval_priority_rule(
     if _measurement_deferred(conditions, reading, now_utc, renewal=True):
         return decision
     still_met = exec_state.get("status") == "active" and _evaluate_conditions(
-        conditions, _custom_signals(reading), held=True
+        conditions, _custom_signals(reading), held=True, active_event=event
     )
     if decision.action == "hold" and still_met:
         next_revert_at = pp.custom_priority_revert_at(schedule, now_utc, tz)
