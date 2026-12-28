@@ -20,6 +20,12 @@ Token lifecycle:
   bridge sat in an expired-token loop for 75 min on 2026-05-19 because
   it only minted at startup (see feedback_jwt_remint_on_reconnect.md).
 
+Direct commands (svitgrid P-159):
+- When the token answer carries `directCommands`, the same connection takes
+  signed commands on `devices/{id}/commands` and answers on
+  `devices/{id}/results` (direct_commands.py). Without it, or on an island,
+  neither topic is used.
+
 Fallback:
 - If the broker is unreachable, we back off exponentially and retry
 - command_poller continues its periodic HTTP poll regardless, so commands
@@ -37,6 +43,8 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from .api_client import SvitgridApiClient
+from .direct_commands import DirectCommands
+from .direct_message import MESSAGE_MAX
 from .mqtt_control import MqttControlState, apply_config
 
 _LOGGER = logging.getLogger(__name__)
@@ -91,6 +99,7 @@ async def run_loop(
     api_key: str,
     wake_event: asyncio.Event,
     control: MqttControlState | None = None,
+    direct: DirectCommands | None = None,
 ) -> None:
     """Long-running coroutine. Maintains an MQTT subscription to the
     wake topic; on every message, sets `wake_event` so the
@@ -135,6 +144,10 @@ async def run_loop(
             broker = token_data["broker"]
             host, port, topic = broker["host"], int(broker["port"]), broker["topic"]
             cfg_topic = _config_topic(broker, topic)
+            trust = None
+            if direct is not None:
+                trust = await direct.admit(token_data.get("directCommands"), broker.get("deviceId"))
+            commands_topic = trust.commands_topic if trust is not None else None
 
             connected = asyncio.Event()
             disconnected = asyncio.Event()
@@ -170,18 +183,28 @@ async def run_loop(
                 client=client,
                 topic=topic,
                 cfg_topic=cfg_topic,
+                commands_topic=commands_topic,
                 connected=connected,
                 disconnected=disconnected,
             ):
                 if rc == 0:
                     client.subscribe(topic, qos=1)
                     client.subscribe(cfg_topic, qos=1)
+                    if commands_topic is not None:
+                        client.subscribe(commands_topic, qos=1)
                     loop.call_soon_threadsafe(connected.set)
                 else:
                     _LOGGER.warning("MQTT CONNECT rc=%s", rc)
                     loop.call_soon_threadsafe(disconnected.set)
 
-            def _on_message(_c, _u, msg, cfg_topic=cfg_topic):
+            def _on_message(_c, _u, msg, cfg_topic=cfg_topic, commands_topic=commands_topic):
+                if commands_topic is not None and msg.topic == commands_topic:
+                    # A retained message is an old one, and never from the API.
+                    if msg.retain or len(msg.payload) > MESSAGE_MAX:
+                        _LOGGER.warning("Direct command refused: retained or too big")
+                    else:
+                        loop.call_soon_threadsafe(direct.receive, bytes(msg.payload))
+                    return
                 if msg.topic == cfg_topic:
                     _LOGGER.debug(
                         "MQTT config push topic=%s payload=%s", msg.topic, msg.payload[:256]
@@ -206,6 +229,14 @@ async def run_loop(
                 # "reconnecting"/"backing off" line logged below.
                 _LOGGER.debug("MQTT disconnected rc=%s", rc)
                 loop.call_soon_threadsafe(disconnected.set)
+
+            def _publish(results_topic, text, client=client):
+                # Not while the session is down: paho would keep it, and send
+                # it minutes later.
+                return client.is_connected() and client.publish(results_topic, text, qos=1).rc == 0
+
+            if trust is not None:
+                direct.open(trust, _publish)
 
             client.on_connect = _on_connect
             client.on_message = _on_message
@@ -246,6 +277,8 @@ async def run_loop(
             # keeps auto-reconnecting to the broker for the whole backoff
             # window, flooding the log with rc=7 disconnects (observed
             # 2026-07-03 against the torn-down staging broker).
+            if direct is not None:
+                direct.close()
             _teardown_client(client)
             client = None
             _LOGGER.warning(
@@ -256,6 +289,8 @@ async def run_loop(
             await asyncio.sleep(backoff_s)
             backoff_s = min(backoff_s * 2, BACKOFF_MAX_S)
         finally:
+            if direct is not None:
+                direct.close()
             _teardown_client(client)
 
     _LOGGER.info("MQTT wake-bell loop stopped")

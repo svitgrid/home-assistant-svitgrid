@@ -302,6 +302,37 @@ class TestGetMqttToken:
         assert "/api/v3/edge-devices/" in call_args.args[0]
         assert call_args.args[0].endswith("/mqtt-token")
 
+    async def test_names_the_version(self):
+        """svitgrid P-159: the server still has the old version after an update."""
+        session, _ = _mock_session_with_response(200, {"token": "t"})
+        client = SvitgridApiClient(session, api_base="https://api.example")
+        await client.get_mqtt_token(api_key="k")
+        assert session.post.call_args.kwargs["json"] == {"version": _MANIFEST_VERSION}
+
+    @pytest.mark.parametrize(
+        ("base", "hops", "last", "kept"),
+        [
+            ("https://api.example", [], "https://api.example/x", True),
+            ("http://api.example", [], "http://api.example/x", False),
+            ("https://api.example", ["http://api.example/x"], "https://api.example/x", False),
+            ("https://api.example", ["https://api.example/x"], "http://api.example/x", False),
+        ],
+    )
+    async def test_direct_command_keys_come_only_over_https(self, base, hops, last, kept):
+        session, resp = _mock_session_with_response(200, {"token": "t", "directCommands": {}})
+        resp.url = last
+        resp.history = tuple(MagicMock(url=hop) for hop in hops)
+        data = await SvitgridApiClient(session, api_base=base).get_mqtt_token(api_key="k")
+        assert data["token"] == "t"
+        assert ("directCommands" in data) is kept
+
+    async def test_a_refused_ack_carries_its_status(self):
+        session, _ = _mock_session_with_response(503, {"error": "x"})
+        client = SvitgridApiClient(session, api_base="https://api.example")
+        with pytest.raises(CommandAckFailed) as err:
+            await client.ack_command(api_key="k", command_id="c", body={})
+        assert err.value.status == 503
+
     async def test_503_when_broker_unconfigured_raises(self):
         from custom_components.svitgrid.api_client import SvitgridApiError
 

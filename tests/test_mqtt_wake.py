@@ -573,3 +573,109 @@ async def test_missing_paho_still_disables_wake_bell_gracefully(token_payload):
         sys.modules.pop("paho", None)
 
     api.get_mqtt_token.assert_not_awaited()
+
+
+# ─── direct commands (svitgrid P-159) ──────────────────────────────────
+
+
+async def _drive_direct(paho_fake, token, direct, messages=(), during=None):
+    """One session of run_loop with `direct`; returns the fake client."""
+    from custom_components.svitgrid.mqtt_wake import run_loop
+
+    api = MagicMock()
+    api.get_mqtt_token = AsyncMock(return_value=token)
+    wake_event = asyncio.Event()
+
+    async def _drive():
+        for _ in range(40):
+            if paho_fake.instances and paho_fake.instances[-1].on_connect:
+                break
+            await asyncio.sleep(0.01)
+        client = paho_fake.instances[-1]
+        client.trigger_connect(rc=0)
+        await asyncio.sleep(0)
+        for topic, payload, retain in messages:
+            client.on_message(
+                client, None, types.SimpleNamespace(topic=topic, payload=payload, retain=retain)
+            )
+        await asyncio.sleep(0)
+        if during is not None:
+            during(client)
+        client.trigger_disconnect(rc=0)
+
+    await asyncio.gather(
+        run_loop(
+            hass=_mock_hass_stops_after(1),
+            api_client=api,
+            api_key="k",
+            wake_event=wake_event,
+            direct=direct,
+        ),
+        _drive(),
+    )
+    assert not wake_event.is_set()
+    return paho_fake.instances[-1]
+
+
+def _direct(allowed=True):
+    from custom_components.svitgrid.direct_commands import DirectCommands
+
+    direct = DirectCommands(
+        ledger=MagicMock(),
+        api_client=MagicMock(),
+        api_key="k",
+        allowed=AsyncMock(return_value=allowed),
+    )
+    direct.receive = MagicMock()
+    return direct
+
+
+def _with_keys(token_payload):
+    from .direct_support import TOKEN
+
+    broker = {**token_payload["broker"], "deviceId": "device-1"}
+    return {**token_payload, "broker": broker, "directCommands": TOKEN}
+
+
+_COMMANDS = "devices/device-1/commands"
+
+
+@pytest.mark.asyncio
+async def test_direct_commands_use_the_same_connection(paho_fake, token_payload):
+    direct = _direct()
+    sent = []
+
+    def _during(client):
+        client.is_connected = lambda: True
+        client.publish = lambda *a, **k: (sent.append((a, k)), types.SimpleNamespace(rc=0))[1]
+        assert direct._publish_stage("c", "received", {}) is True
+        client.is_connected = lambda: False
+        assert direct._publish_stage("c", "received", {}) is False
+
+    client = await _drive_direct(
+        paho_fake,
+        _with_keys(token_payload),
+        direct,
+        [(_COMMANDS, b"good", False), (_COMMANDS, b"old", True), (_COMMANDS, b"x" * 4097, False)],
+        _during,
+    )
+    assert (_COMMANDS, 1) in client.subscriptions
+    direct.receive.assert_called_once_with(b"good")
+    ((args, kwargs),) = sent
+    assert args[0] == "devices/device-1/results" and kwargs == {"qos": 1}
+    assert json.loads(args[1]) == {"commandId": "c", "stage": "received"}
+    # Closed with the connection.
+    assert direct._publish_stage("c", "received", {}) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["no_keys", "island", "no_device_id"])
+async def test_without_keys_or_on_an_island_no_direct_topic(paho_fake, token_payload, case):
+    token = _with_keys(token_payload)
+    if case == "no_keys":
+        del token["directCommands"]
+    if case == "no_device_id":
+        del token["broker"]["deviceId"]
+    client = await _drive_direct(paho_fake, token, _direct(allowed=case != "island"))
+    assert len(client.subscriptions) == 2
+    assert not any(topic.endswith("/commands") for topic, _ in client.subscriptions)

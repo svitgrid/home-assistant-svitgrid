@@ -36,6 +36,7 @@ from .bms_temperature import household_bms_states
 from .bootstrap import run_first_time
 from .cloud_endpoint_handler import probe_endpoint_auth
 from .cloud_inverters import async_note_answer
+from .command_ledger import CommandLedger, LedgerFile
 from .command_poller import run_loop as run_command_loop
 from .const import (
     COMMAND_POLL_INTERVAL_S,
@@ -52,6 +53,7 @@ from .const import (
     REQUIRED_FIELDS,
     ROLLUP_INTERVAL_S,
 )
+from .direct_commands import DirectCommands
 from .edge_command_queue import EdgeCommandQueue
 from .edge_entities import EdgeEntitiesCoordinator
 from .entry_reload import consume_listener_reload_skip
@@ -747,6 +749,18 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     poller_task = None
 
     if lifecycle.state != DEPROVISIONED:
+
+        async def _never() -> bool:
+            return False
+
+        # No MQTT connection here, so no command comes that way. The poll's
+        # commands still start at most once (svitgrid P-159).
+        direct_commands = DirectCommands(
+            ledger=_command_ledger(hass, device_id),
+            api_client=api_client,
+            api_key=state.api_key,
+            allowed=_never,
+        )
         readings_task = hass.async_create_background_task(
             run_readings_loop(
                 hass=hass,
@@ -771,6 +785,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 interval_s=command_interval,
                 lifecycle=lifecycle,
                 store=store,
+                direct=direct_commands,
             ),
             name="svitgrid_command_poller",
         )
@@ -812,6 +827,21 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     )
     _LOGGER.info("Svitgrid integration started (device_id=%s)", device_id)
     return True
+
+
+def _command_ledger(hass: HomeAssistant, entry_id: str) -> CommandLedger:
+    """The list of started commands of one entry. It outlives a reload, so
+    that an old setup and a new one never write its file at once."""
+    ledgers = hass.data.setdefault(DOMAIN, {}).setdefault("command_ledgers", {})
+    if entry_id not in ledgers:
+        ledgers[entry_id] = CommandLedger(
+            LedgerFile(_command_ledger_path(hass, entry_id)), hass.async_add_executor_job
+        )
+    return ledgers[entry_id]
+
+
+def _command_ledger_path(hass: HomeAssistant, entry_id: str) -> str:
+    return hass.config.path(READINGS_DB_SUBDIR, f"started_commands_{entry_id}.json")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -1194,6 +1224,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     settings_reports = SettingsReports()
     command_task = None
     mqtt_wake_task = None
+    direct_commands: DirectCommands | None = None
     ocpp_host = None
     tuya_host = None
     matter_host = None
@@ -1434,12 +1465,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     run_history_upload(uploader, should_stop=lambda: hass.is_stopping),
                     name="svitgrid_history_upload",
                 )
+        if api_client is not None and api_key:
+
+            async def _direct_allowed() -> bool:
+                """Whether a command may come over MQTT now (svitgrid P-159).
+                Asked again for each one: a phone can pair for an island, or
+                the device can be stopped, without a reload."""
+                return (
+                    bool(cloud_ingest_enabled)
+                    and not hass.is_stopping
+                    and lifecycle.active
+                    and not await keystore.async_get_island_keys()
+                )
+
+            direct_commands = DirectCommands(
+                ledger=_command_ledger(hass, entry.entry_id),
+                api_client=api_client,
+                api_key=api_key,
+                allowed=_direct_allowed,
+            )
         # The OCPP central system for chargers on the LAN (svitgrid D-3732).
         # A cloud entry only: a true island runs no OCPP (owner, 2026-12-17).
         if api_client is not None and api_key:
             try:
                 ocpp_host = await async_start_ocpp_host(
-                    hass, entry.entry_id, api_client, api_key, integration_version
+                    hass, entry.entry_id, direct_commands.route, api_key, integration_version
                 )
             except Exception:  # noqa: BLE001 - OCPP never blocks setup
                 _LOGGER.exception("OCPP host did not start")
@@ -1472,6 +1522,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 tuya_host=tuya_host,
                 matter_host=matter_host,
                 lan_ip=lan_ip_source(hass) if ocpp_host is not None else None,
+                direct=direct_commands,
             ),
             name="svitgrid_command_poller",
         )
@@ -1489,6 +1540,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 # set by this point; the None annotation covers that hoisted
                 # default for type-checking only).
                 control=control,
+                direct=direct_commands,
             ),
             name="svitgrid_mqtt_wake",
         )
@@ -1803,6 +1855,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "sticks": sticks,
         "command_task": command_task,
         "mqtt_wake_task": mqtt_wake_task,
+        "direct_commands": direct_commands,
         "ocpp_host": ocpp_host,
         "tuya_host": tuya_host,
         "matter_host": matter_host,
@@ -1885,6 +1938,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         task = state.get(key)
         if task and not task.done():
             task.cancel()
+    direct_commands = state.get("direct_commands")
+    if direct_commands is not None:
+        await direct_commands.stop()
     ocpp_host = state.get("ocpp_host")
     if ocpp_host is not None:
         with contextlib.suppress(Exception):
@@ -2289,3 +2345,5 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await _untrust_entry_signing_keys(hass, entry)
     await _clear_telegram_if_last(hass, entry)
     await _clear_entry_island_state(hass, entry)
+    hass.data.get(DOMAIN, {}).get("command_ledgers", {}).pop(entry.entry_id, None)
+    await hass.async_add_executor_job(LedgerFile(_command_ledger_path(hass, entry.entry_id)).remove)
