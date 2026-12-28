@@ -157,6 +157,30 @@ async def test_undelivered_for_120s_returns_to_pending_once_then_expires(tmp_pat
     assert await q.async_pending_count("EC-1") == 0
 
 
+async def test_failed_reply_preparation_does_not_consume_a_claim_or_an_expiry(tmp_path, clock):
+    q = _queue(tmp_path)
+    old = await q.async_enqueue(
+        "EC-1", "old", {}, signing=None, inverter_id=None, source="test", ttl_s=1
+    )
+    current = await q.async_enqueue(
+        "EC-1", "read", {}, signing=None, inverter_id=None, source="test"
+    )
+    clock(2)
+
+    def fail(row, more):
+        assert row["id"] == current
+        assert not more
+        raise ValueError("cannot serialize")
+
+    with pytest.raises(ValueError, match="cannot serialize"):
+        await q.async_next_pending("EC-1", prepare=fail)
+
+    assert (await q.async_get(current))["deliveries"] == 0
+    assert (await q.async_get(old))["state"] == "pending"
+    assert (await q.async_next_pending("EC-1"))["id"] == current
+    assert (await q.async_get(old))["state"] == "expired"
+
+
 async def test_ttl_expires_pending(tmp_path, clock):
     q = _queue(tmp_path)
     cid = await q.async_enqueue(
