@@ -106,7 +106,11 @@ def _solarman_reader_for(sm, fc: str):
 
 
 def _read_solarman(
-    cfg: dict, ranges: list[tuple[int, int, int, str]], *, pause_s: float = 0.0
+    cfg: dict,
+    ranges: list[tuple[int, int, int, str]],
+    *,
+    pause_s: float = 0.0,
+    read_chunks: list[list[int]] | None = None,
 ) -> RawRegisters:
     """Open one Solarman V5 connection and read all *ranges*.
 
@@ -223,6 +227,8 @@ def _read_solarman(
                     )
                     continue
 
+            if read_chunks is not None and len(words) == count:
+                read_chunks.append([start + count - 1, time.time_ns() // 1_000_000])
             slot = out.setdefault(unit_id, {})
             for i, w in enumerate(words):
                 slot[start + i] = w
@@ -304,6 +310,7 @@ def _read_modbus(
     unit_probes: tuple[tuple[int, int], ...] = (),
     *,
     pause_s: float = 0.0,
+    read_chunks: list[list[int]] | None = None,
 ) -> RawRegisters:
     """Open one Modbus TCP connection and read all *ranges*.
 
@@ -341,6 +348,8 @@ def _read_modbus(
             if rr.isError():
                 _LOGGER.debug("modbus read error unit=%s addr=%s: %s", device_id, start, rr)
                 continue
+            if read_chunks is not None and len(rr.registers) == count:
+                read_chunks.append([start + count - 1, time.time_ns() // 1_000_000])
             slot = out.setdefault(unit_id, {})
             for i, w in enumerate(rr.registers):
                 slot[start + i] = w

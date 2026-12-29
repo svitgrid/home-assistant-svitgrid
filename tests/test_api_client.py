@@ -647,6 +647,13 @@ class TestSyncSettings:
         assert session.post.call_args.kwargs["json"]["batteryModeRegister"] == 0
         await client.sync_settings(**common)
         assert "batteryModeRegister" not in session.post.call_args.kwargs["json"]
+        assert "readAt" not in session.post.call_args.kwargs["json"]
+        assert "readChunks" not in session.post.call_args.kwargs["json"]
+        chunks = [[116, 1798410000123], [117, 1798410000126]]
+        await client.sync_settings(**common, read_at="2026-12-27T22:20:00.126Z", read_chunks=chunks)
+        body = session.post.call_args.kwargs["json"]
+        assert body["readAt"] == "2026-12-27T22:20:00.126Z"
+        assert body["readChunks"] == chunks
 
     async def test_5xx_returns_false(self):
         session, _ = _mock_session_with_response(503, {"error": "overloaded"})

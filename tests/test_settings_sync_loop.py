@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from custom_components.svitgrid.api_client import SettingsSyncRejected
 from custom_components.svitgrid.harvest import transport
+from custom_components.svitgrid.settings_reports import SettingsReports
 from custom_components.svitgrid.settings_sync import (
     SETTINGS_SYNC_BACKOFF_S,
     settings_sync_tick,
@@ -44,10 +45,14 @@ class _FakeApiClient:
         start_register: int,
         registers: list[int],
         battery_mode_register: int | None = None,
+        read_at: str | None = None,
+        read_chunks: list | None = None,
     ) -> bool:
         self.calls.append(
             {
                 "battery_mode_register": battery_mode_register,
+                "read_at": read_at,
+                "read_chunks": read_chunks,
                 "api_key": api_key,
                 "inverter_id": inverter_id,
                 "model_id": model_id,
@@ -84,7 +89,7 @@ def _preset_inv(inverter_id: str = "inv-preset") -> dict:
 
 
 def _stub_transport_read(monkeypatch, fail: bool = False) -> None:
-    def fake_read_solarman(cfg, ranges):
+    def fake_read_solarman(cfg, ranges, *, read_chunks=None):
         if fail:
             raise OSError("connection refused")
         # Item 6 (2026-07-25 final review): read_config_registers batches
@@ -102,6 +107,71 @@ def _stub_transport_read(monkeypatch, fail: bool = False) -> None:
         return out
 
     monkeypatch.setattr(transport, "_read_solarman", fake_read_solarman)
+
+
+async def test_cloud_copy_keeps_each_reply_and_retries_only_inside_a_check(monkeypatch):
+    base = 1798410000123
+    now = base
+    value = 20
+    reads = []
+
+    def read(cfg, ranges, *, read_chunks=None):
+        reads.append(ranges)
+        out = {}
+        for i, (_unit, start, count, _fc) in enumerate(ranges):
+            for address in range(start, start + count):
+                out[address] = value if address == 128 else 0
+            if read_chunks is not None:
+                read_chunks.append([start + count - 1, now + i])
+        return {1: out}
+
+    monkeypatch.setattr(transport, "_read_solarman", read)
+    reports = SettingsReports(now_ms=lambda: now)
+    hass, api, cache = _FakeHass(), _FakeApiClient(), {}
+
+    async def sweep(after_s, *, cloud=True):
+        nonlocal now
+        now = base + after_s * 1000
+        await settings_sync_tick(
+            hass,
+            api,
+            "key",
+            [_harvest_inv()],
+            cache,
+            reports=reports,
+            cloud_ingest_enabled=cloud,
+            now_monotonic_fn=lambda: now / 1000,
+        )
+
+    await sweep(0)
+    reports.note_write("inv-1", "set_grid_charge_current")
+    reports.note_write("inv-2", "set_work_mode")
+    assert len(reads) == 1
+    assert api.calls[0]["read_at"] == "2026-12-27T22:20:00.126Z"
+    assert api.calls[0]["read_chunks"] == [
+        [139, base],
+        [164, base + 1],
+        [189, base + 2],
+        [191, base + 3],
+    ]
+    await sweep(59)
+    await sweep(60, cloud=False)
+    assert len(api.calls) == 1
+    api.ok = False
+    await sweep(60)
+    api.ok = True
+    await sweep(61)
+    await sweep(62)
+    await sweep(300)
+    await sweep(599)
+    assert len(api.calls) == 3
+    await sweep(600)
+    assert len(api.calls) == 4
+    assert api.calls[-1]["read_chunks"][0] == [139, base + 600000]
+    value = 12
+    await sweep(601)
+    assert [c["registers"][13] for c in api.calls] == [20, 20, 20, 20, 12]
+    assert len(reads) == 10
 
 
 async def test_posts_on_first_cycle_and_skips_unchanged_second(monkeypatch):
@@ -466,7 +536,7 @@ def _stub_transport_with_mode(monkeypatch, mode_reg: int, mode_value: int | None
     """Every config word answers its address; the mode register answers
     ``state["mode"]`` (or is missing when None)."""
 
-    def fake_read_solarman(cfg, ranges):
+    def fake_read_solarman(cfg, ranges, *, read_chunks=None):
         out: dict = {}
         for unit_id, start, count, _fc in ranges:
             slot = out.setdefault(unit_id, {})

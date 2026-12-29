@@ -27,6 +27,25 @@ pytestmark = pytest.mark.usefixtures("socket_enabled")
 CONFIG = {"protocol": "eybond_at", "collector_pn": PN, "model_id": MODEL}
 
 
+def test_passive_checks_are_scoped_and_tolerate_a_late_sweep():
+    clock = [1000]
+    reports = SettingsReports(now_ms=lambda: clock[0])
+    reports.note_write("one", "set_work_mode")
+    clock[0] = 11000
+    reports.note_write("one", "restore_work_mode")
+    reports.note_write("two", "set_battery_charge_current")
+    assert not reports.check_due("one", [[164, 61000]])
+    assert not reports.check_due("two", [[164, 71000]])
+    assert reports.check_due("one", [[164, 71000]])
+    assert reports.check_due("one", [[164, 101000]])
+    assert not reports.check_due("one", [[164, 101001]])
+    reports.uploaded("one", 101001)
+    assert not reports.check_due("one", [[164, 71000]])
+    assert reports.check_due("one", [[164, 611000]])
+    reports.uploaded("one", 611000)
+    assert not reports.check_due("one", [[164, 611001]])
+
+
 class Api:
     def __init__(self, ok=True):
         self.ok, self.bodies = ok, []

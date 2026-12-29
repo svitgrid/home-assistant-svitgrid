@@ -500,6 +500,7 @@ async def read_config_registers(
     *,
     errors_out: list[str] | None = None,
     mode_out: dict[int, int] | None = None,
+    read_chunks: list[list[int]] | None = None,
 ) -> list[int] | None:
     """Read a model's config-register block in small chunks and stitch them.
 
@@ -579,11 +580,17 @@ async def read_config_registers(
         optional=(mode_reg,) if mode_reg is not None else (),
         chunk_size=chunk_size,
         errors_out=errors_out,
+        read_chunks=read_chunks,
     )
     if words is None:
         return None
     if mode_out is not None and mode_reg is not None and mode_reg in words:
         mode_out[mode_reg] = words[mode_reg]
+    if read_chunks is not None:
+        # The optional mode is outside the range. Its reply may arrive later.
+        read_chunks[:] = [pair for pair in read_chunks if start <= pair[0] < start + count]
+        if len(read_chunks) != (count + chunk_size - 1) // chunk_size:
+            read_chunks.clear()
     return [words[addr] for addr in range(start, start + count)]
 
 
@@ -598,6 +605,7 @@ async def read_holding_blocks(
     chunk_size: int = 25,
     pause_s: float = 0.0,
     errors_out: list[str] | None = None,
+    read_chunks: list[list[int]] | None = None,
 ) -> dict[int, int] | None:
     """Read ``(start, count)`` holding-register blocks, all or nothing.
 
@@ -651,6 +659,8 @@ async def read_holding_blocks(
 
     if pause_s:
         read_fn = functools.partial(read_fn, pause_s=pause_s)
+    if read_chunks is not None:
+        read_fn = functools.partial(read_fn, read_chunks=read_chunks)
     try:
         async with logger_lock(cfg):
             raw = await hass.async_add_executor_job(read_fn, cfg, ranges)
@@ -886,6 +896,7 @@ async def sync_inverter_once(
     failing: set[str] | None = None,
     eybond_hub=None,
     entry=None,
+    reports: SettingsReports | None = None,
 ) -> bool:
     """One settings-sync cycle for a single already-eligible inverter.
 
@@ -1040,8 +1051,14 @@ async def sync_inverter_once(
 
     errors: list[str] = []
     mode_words: dict[int, int] = {}
+    read_chunks: list[list[int]] = []
     registers = await read_config_registers(
-        hass, cfg, model_id, errors_out=errors, mode_out=mode_words
+        hass,
+        cfg,
+        model_id,
+        errors_out=errors,
+        mode_out=mode_words,
+        read_chunks=read_chunks if cloud_ingest_enabled else None,
     )
     if registers is None:
         _note_read_failure(inverter_id, model_id, cfg, errors, failing)
@@ -1078,7 +1095,11 @@ async def sync_inverter_once(
     data = {"start_register": start, "registers": registers}
     if mode_word is not None:
         data["battery_mode_register"] = mode_word
-    return await _upload_if_due(
+    if read_chunks:
+        measured = datetime.fromtimestamp(read_chunks[-1][1] / 1000, UTC)
+        data["read_at"] = measured.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        data["read_chunks"] = read_chunks
+    ok = await _upload_if_due(
         api_client.sync_settings,
         api_key,
         inverter_id,
@@ -1089,7 +1110,11 @@ async def sync_inverter_once(
         now,
         heartbeat_s,
         backoff_until,
+        force=reports is not None and reports.check_due(inverter_id, read_chunks),
     )
+    if ok and reports is not None and read_chunks:
+        reports.uploaded(inverter_id, read_chunks[0][1])
+    return ok
 
 
 async def _upload_srne(
@@ -1147,10 +1172,21 @@ async def _upload_body(
 
 
 async def _upload_if_due(
-    post, api_key, inverter_id, model_id, data, new_hash, cache, now, heartbeat_s, backoff_until
+    post,
+    api_key,
+    inverter_id,
+    model_id,
+    data,
+    new_hash,
+    cache,
+    now,
+    heartbeat_s,
+    backoff_until,
+    *,
+    force=False,
 ) -> bool:
     cached_hash, last_uploaded = cache.get(inverter_id, (0, 0))
-    if not should_upload(new_hash, cached_hash, last_uploaded, now, heartbeat_s):
+    if not force and not should_upload(new_hash, cached_hash, last_uploaded, now, heartbeat_s):
         return False
     try:
         ok = await post(api_key=api_key, inverter_id=inverter_id, model_id=model_id, **data)
@@ -1191,6 +1227,7 @@ async def settings_sync_tick(
     failing: set[str] | None = None,
     eybond_hub=None,
     entry=None,
+    reports: SettingsReports | None = None,
 ) -> None:
     """One pass over every inverter on an entry: sync each eligible one.
 
@@ -1231,6 +1268,7 @@ async def settings_sync_tick(
                 failing=failing,
                 eybond_hub=eybond_hub,
                 entry=entry,
+                reports=reports,
             )
         except Exception:  # noqa: BLE001 — one inverter's failure must not block others
             _LOGGER.exception("settings_sync: tick failed for inverter %s", inverter_id)
@@ -1361,6 +1399,7 @@ async def settings_sync_loop(
             failing=failing,
             eybond_hub=_eybond_hub_of(hass, entry),
             entry=entry,
+            reports=reports,
         )
         for inv_id, snapshot in snapshots.items():
             if before.get(inv_id) is snapshot:

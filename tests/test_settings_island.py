@@ -103,7 +103,7 @@ def _stub_read(monkeypatch, fail_ips=lambda ip, n: False) -> list[str]:
     """
     calls: list[str] = []
 
-    def fake_read_solarman(cfg, ranges):
+    def fake_read_solarman(cfg, ranges, *, read_chunks=None):
         calls.append(cfg["ip"])
         if fail_ips(cfg["ip"], len(calls) - 1):
             raise OSError("connection refused")
@@ -648,7 +648,7 @@ _CBAA = {7: ord("c") | ord("B") << 8, 8: ord("a") | ord("a") << 8}
 
 
 def _stub_modbus(monkeypatch, overrides: dict | None = None) -> None:
-    def fake_read_modbus(cfg, ranges):
+    def fake_read_modbus(cfg, ranges, *, read_chunks=None):
         out: dict = {}
         for unit_id, start, count, _fc in ranges:
             slot = out.setdefault(unit_id, {})

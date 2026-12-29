@@ -580,6 +580,8 @@ class SvitgridApiClient:
         start_register: int,
         registers: list[int],
         battery_mode_register: int | None = None,
+        read_at: str | None = None,
+        read_chunks: list[list[int]] | None = None,
     ) -> bool:
         """POST one inverter's config-register block (TOU/work-mode mirror).
 
@@ -598,6 +600,9 @@ class SvitgridApiClient:
         }
         if battery_mode_register is not None:
             body["batteryModeRegister"] = battery_mode_register
+        if read_at is not None and read_chunks:
+            body["readAt"] = read_at
+            body["readChunks"] = read_chunks
         return await self._post_settings(api_key, body)
 
     async def sync_smg_settings(

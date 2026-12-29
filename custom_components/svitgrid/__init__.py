@@ -1329,6 +1329,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     cfg=harvest_config,
                     guard=charge_cap_guard,
                     inverter_id=inverter_id,
+                    on_setting_written=(
+                        None
+                        if true_island
+                        else functools.partial(settings_reports.note_write, inverter_id)
+                    ),
                 )
             else:
                 entity_map = dict(inv.get("entity_map") or {})

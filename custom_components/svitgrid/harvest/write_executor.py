@@ -226,6 +226,7 @@ class WriteExecutor(BaseExecutor):
         *,
         guard: Any = None,
         inverter_id: str | None = None,
+        on_setting_written: Callable[[str], None] | None = None,
         sleep_fn: Callable[[float], Awaitable[Any]] | None = None,
     ) -> None:
         self._hass = hass
@@ -236,6 +237,7 @@ class WriteExecutor(BaseExecutor):
         # them the two battery charge current commands are not run.
         self._guard = guard
         self._inverter_id = inverter_id
+        self._on_setting_written = on_setting_written
         self._bcc_lock = asyncio.Lock()
         # The wait before a battery charge current readback. Tests pass a
         # fake so they do not sleep.
@@ -450,6 +452,8 @@ class WriteExecutor(BaseExecutor):
 
         # 5. Write
         await write_registers(self._hass, spec, self._cfg, writes)
+        if writes and self._on_setting_written is not None:
+            self._on_setting_written(cmd.command)
 
         # 6. Verify read-back, one connection per unit
         by_unit: dict[int, list[int]] = {}

@@ -118,7 +118,10 @@ def test_read_solarman_assembles_raw_registers(monkeypatch):
     with patch.dict(sys.modules, {"pysolarmanv5": fake_mod}):
         cfg = {"ip": "192.168.1.1", "logger_serial": "123456789", "port": "8899", "slave_id": "1"}
         ranges = [(1, 100, 2, "FC03")]
-        result = _read_solarman(cfg, ranges)
+        chunks = []
+        with patch("time.time_ns", return_value=1798410000123456789):
+            result = _read_solarman(cfg, ranges, read_chunks=chunks)
+        assert chunks == [[101, 1798410000123]]
 
     # Constructor called with ip + serial as positionals. auto_reconnect is
     # off, as for writes: the per-range retry on a fresh client does the
@@ -285,7 +288,10 @@ def test_read_modbus_assembles_raw_registers(monkeypatch):
     ):
         cfg = {"ip": "10.0.0.1", "port": "502", "slave_id": "1"}
         ranges = [(247, 784, 2, "FC03")]
-        result = _read_modbus(cfg, ranges)
+        chunks = []
+        with patch("time.time_ns", return_value=1798410000123456789):
+            result = _read_modbus(cfg, ranges, read_chunks=chunks)
+        assert chunks == [[785, 1798410000123]]
 
     FakeClientClass.assert_called_once_with("10.0.0.1", port=502, timeout=8)
     fake_client.connect.assert_called_once()

@@ -160,7 +160,11 @@ def _words_via(read_word):
 
 
 def _make_executor(
-    spec: RegisterSpec | None, read_word_side_effect=None, write_registers_side_effect=None
+    spec: RegisterSpec | None,
+    read_word_side_effect=None,
+    write_registers_side_effect=None,
+    *,
+    on_setting_written=None,
 ):
     """Build a WriteExecutor with mocked transport functions.
 
@@ -170,7 +174,7 @@ def _make_executor(
 
     hass = object()  # not used directly; transport is patched
     spec_holder = SimpleNamespace(spec=spec)
-    executor = WriteExecutor(hass, spec_holder, _CFG)
+    executor = WriteExecutor(hass, spec_holder, _CFG, on_setting_written=on_setting_written)
 
     mock_read = AsyncMock()
     mock_write = AsyncMock()
@@ -192,7 +196,8 @@ def _make_executor(
 async def test_dispatch_full_word_happy_path():
     """work_mode full_word: write + verify both succeed → correct result dict."""
     spec = _spec_work_mode()
-    executor, mock_read, mock_write = _make_executor(spec)
+    recorded = []
+    executor, mock_read, mock_write = _make_executor(spec, on_setting_written=recorded.append)
 
     # prior read returns the owner's mode (2), the verify read the written 3
     mock_read.side_effect = [2, 3]
@@ -209,6 +214,7 @@ async def test_dispatch_full_word_happy_path():
     mock_write.assert_awaited_once_with(executor._hass, spec, _CFG, [(1, 142, 3)])
     # prior read + verify read
     assert mock_read.await_count == 2
+    assert recorded == ["set_work_mode"]
 
 
 # ---------------------------------------------------------------------------
