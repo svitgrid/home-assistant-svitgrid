@@ -11,6 +11,7 @@ box sees no change.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -1683,6 +1684,232 @@ def test_poll_and_ack_use_the_cloud_paths_and_are_registered():
     for view_cls, _method, _match in TASK4_VIEWS:
         assert view_cls.requires_auth is False
         assert view_cls in registered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [4095, 4096])
+async def test_board_poll_http_boundary(hass, hass_client_no_auth, tmp_path, size):
+    """Measure the uncompressed body the board reads, including escaped signing fields."""
+    from homeassistant.setup import async_setup_component
+
+    from custom_components.svitgrid.edge_command_queue import EdgeCommandQueue
+    from custom_components.svitgrid.reading_store import ReadingStore
+
+    assert await async_setup_component(hass, "http", {})
+    box = _box()
+    keystore = SvitgridKeystore(hass)
+    await keystore.save(
+        api_key="test",
+        public_key_hex="04ff",
+        private_key_pem="pem",
+        signing_key_id="ha-1",
+        trusted_key_ids=[],
+    )
+    await keystore.async_add_edge_box(box)
+    queue = EdgeCommandQueue(str(tmp_path / "commands.db"), hass)
+    store = ReadingStore(hass, str(tmp_path / "readings.db"))
+    hass.data[DOMAIN] = {
+        "keystore": keystore,
+        ENTRY_ID: {"store": store, "edge_queue": queue, "true_island": True},
+    }
+    hass.http.register_view(edge_api.EdgeCommandsPollView)
+    hass.http.register_view(edge_api.EdgeCommandAckView)
+    client = await hass_client_no_auth()
+    path = edge_api.EdgeCommandsPollView.url
+    headers = {"X-API-Key": BOX_KEY, "Accept-Encoding": "identity"}
+
+    async def poll(params=None):
+        async with client.get(path, headers=headers, params=params) as response:
+            assert response.status == 200
+            raw = await response.read()
+            assert len(raw) <= 4095
+            return json.loads(raw), len(raw)
+
+    idle, _ = await poll()
+    assert (await store.get_edge_box_state("EC-1"))["lastContactAt"]
+    assert idle.pop("config") == edge_api.build_edge_config(box)
+    assert idle["pollIntervalMs"] == 30000
+    signing = {"signedEventData": '{"label":"Світло"}', "signature": "MEUC", "signingKeyId": "k"}
+    payload = {"note": 'ї"\n'}
+    command = {
+        "id": "0" * 36,
+        "command": "read_inverter_settings",
+        "inverterId": "inv-1",
+        "payload": payload,
+        **signing,
+    }
+    sample = {**idle, "commands": [command]}
+    overhead = len(json.dumps(sample, separators=(",", ":"), ensure_ascii=False).encode())
+    payload["note"] += "x" * (size - overhead)
+    cid = await queue.async_enqueue(
+        "EC-1", command["command"], payload, signing=signing, inverter_id="inv-1", source="t"
+    )
+    (first, n1), (second, n2) = await asyncio.gather(poll(), poll())
+    row = await queue.async_get(cid)
+    if size == 4096:
+        assert first["commands"] == second["commands"] == []
+        assert (row["state"], row["deliveries"], row["delivered_at"]) == ("pending", 0, None)
+        return
+    delivered, other = (first, second) if first["commands"] else (second, first)
+    assert max(n1, n2) == 4095
+    assert delivered["commands"] == [{**command, "id": cid}]
+    assert "config" not in delivered
+    assert other["commands"] == []
+    assert (row["state"], row["deliveries"]) == ("delivered", 1)
+    async with client.post(f"{path}/{cid}/ack", headers=headers, json={"success": True}) as ack:
+        assert ack.status == 200
+        assert (await ack.json())["success"]
+    assert (await queue.async_get(cid))["state"] == "success"
+    current, _ = await poll()
+    assert current["config"] == edge_api.build_edge_config(box)
+    echoed, _ = await poll({"configHash": current["config"]["configHash"]})
+    assert "config" not in echoed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["inverter", "switch", "board"])
+async def test_board_poll_keeps_writes_in_order_when_one_cannot_fit(tmp_path, caplog, kind):
+    queue = _real_queue(tmp_path)
+    hass = _hass_with_queue(_keystore(_box()), queue)
+
+    async def write(name, large=False):
+        target = None
+        if kind == "switch":
+            target = {"smartDeviceId": name, "zigbeeAddr": 42, "zigbeeEndpoint": 1}
+        return await queue.async_enqueue(
+            "EC-1",
+            {"inverter": "set_work_mode", "switch": "set_state", "board": "pause"}[kind],
+            {"value": 1},
+            signing={"signedEventData": "private-label" * 350} if large else None,
+            inverter_id=name if kind == "inverter" else None,
+            source="t",
+            target=target,
+        )
+
+    first = await write("a", large=True)
+    later = await write("a")
+    if kind == "board":
+        independent = await queue.async_enqueue(
+            "EC-1", "list_inverters", {}, signing=None, inverter_id=None, source="t"
+        )
+    else:
+        independent = await write("b")
+
+    reply = _json(await _poll(hass))
+    assert [c["id"] for c in reply["commands"]] == [independent]
+    assert reply["pollIntervalMs"] == edge_api.POLL_INTERVAL_PENDING_MS
+    assert (await queue.async_get(first))["deliveries"] == 0
+    assert (await queue.async_get(later))["deliveries"] == 0
+    assert _json(await _poll(hass))["commands"] == []
+    assert caplog.text.count(first) == 1
+    assert "private-label" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_board_poll_retry_must_fit_the_current_interval(tmp_path, monkeypatch):
+    """The same read fits at 2000 ms and takes one extra byte at 30000 ms."""
+    from custom_components.svitgrid import edge_command_queue
+
+    clock = datetime(2026, 12, 28, tzinfo=UTC)
+    monkeypatch.setattr(edge_command_queue, "_utcnow", lambda: clock)
+    queue = _real_queue(tmp_path)
+    hass = _hass_with_queue(_keystore(_box()), queue)
+    body = _json(await _poll(hass))
+    del body["config"]
+    payload = {"note": ""}
+    body["commands"] = [
+        {"command": "list_inverters", "id": "0" * 36, "inverterId": None, "payload": payload}
+    ]
+    payload["note"] = "a" * (4095 - len(json.dumps(body, separators=(",", ":"))))
+    cid = await queue.async_enqueue(
+        "EC-1", "list_inverters", payload, signing=None, inverter_id=None, source="t"
+    )
+    assert len((await _poll(hass)).body) == 4095
+    clock += timedelta(seconds=edge_command_queue.REDELIVER_AFTER_S + 1)
+    hass.data[DOMAIN][ENTRY_ID]["true_island"] = True
+    assert _json(await _poll(hass))["commands"] == []
+    row = await queue.async_get(cid)
+    assert (row["state"], row["deliveries"]) == ("pending", 1)
+    hass.data[DOMAIN][ENTRY_ID]["true_island"] = False
+    assert _json(await _poll(hass))["commands"][0]["id"] == cid
+    assert (await queue.async_get(cid))["deliveries"] == 2
+
+
+@pytest.mark.asyncio
+async def test_board_poll_defers_the_whole_config_when_only_the_command_fits(tmp_path):
+    queue = _real_queue(tmp_path)
+    box = _box(inverters={f"inv-{i}": _INV_1 for i in range(4)})
+    hass = _hass_with_queue(_keystore(box), queue)
+    payload = {"note": 'ї"' * 775}
+    cid = await queue.async_enqueue(
+        "EC-1", "list_inverters", payload, signing=None, inverter_id=None, source="t"
+    )
+
+    first = await _poll(hass)
+    assert first.status == 200
+    assert len(first.body) <= 4095
+    assert "config" not in _json(first)
+    assert _json(first)["commands"][0]["payload"] == payload
+    assert (await queue.async_get(cid))["deliveries"] == 1
+    second = await _poll(hass)
+    assert len(second.body) <= 4095
+    assert _json(second)["config"] == edge_api.build_edge_config(box)
+    current = _json(second)["config"]["configHash"]
+    assert "config" not in _json(await _poll(hass, query={"configHash": current}))
+
+
+@pytest.mark.asyncio
+async def test_board_poll_leaves_an_oversized_command_pending(tmp_path):
+    queue = _real_queue(tmp_path)
+    hass = _hass_with_queue(_keystore(_box(inverters={})), queue)
+    big = await queue.async_enqueue(
+        "EC-1", "list_inverters", {"note": "ї" * 2048}, signing=None, inverter_id=None, source="t"
+    )
+    small = await queue.async_enqueue(
+        "EC-1", "list_inverters", {}, signing=None, inverter_id=None, source="t"
+    )
+
+    response = await _poll(hass)
+    row = await queue.async_get(big)
+    assert (row["state"], row["deliveries"], row["delivered_at"]) == ("pending", 0, None)
+    assert response.status == 200
+    assert len(response.body) <= 4095
+    assert [c["id"] for c in _json(response)["commands"]] == [small]
+    assert (await queue.async_get(small))["deliveries"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [4095, 4096])
+async def test_board_poll_counts_the_config_hash_and_logs_once(tmp_path, caplog, size):
+    queue = _real_queue(tmp_path)
+    inverter = {"modelId": "ї"}
+    box = _box(inverters={"inv-1": inverter})
+    base = await _poll(_hass_with_queue(_keystore(box), queue))
+    inverter["modelId"] += "x" * (size - len(base.body))
+    hass = _hass_with_queue(_keystore(box), queue)
+    for _ in range(2):
+        response = await _poll(hass)
+        if size == 4095:
+            assert len(response.body) == size
+            assert _json(response)["config"] == edge_api.build_edge_config(box)
+        else:
+            assert "config" not in _json(response)
+    assert caplog.text.count("4096 bytes") == (1 if size == 4096 else 0)
+
+
+@pytest.mark.asyncio
+async def test_board_poll_omits_a_config_too_large_to_send_alone(tmp_path, caplog):
+    queue = _real_queue(tmp_path)
+    box = _box(inverters={f"inv-{i}": _INV_1 for i in range(25)})
+    hass = _hass_with_queue(_keystore(box), queue)
+
+    response = await _poll(hass)
+    assert response.status == 200
+    assert len(response.body) <= 4095
+    assert "config" not in _json(response)
+    assert _json(response)["commands"] == []
+    assert "config" in caplog.text.lower() and "4095" in caplog.text
+    assert "inv-24" not in caplog.text
 
 
 @pytest.mark.asyncio

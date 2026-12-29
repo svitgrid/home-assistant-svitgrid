@@ -32,6 +32,7 @@ import time
 import zlib
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import lru_cache
 
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
@@ -73,6 +74,9 @@ def _server_time() -> str:
 # The largest body an edge view inflates from gzip. A settings body is a few
 # kilobytes; anything past this is refused rather than held in memory.
 MAX_INFLATED_BODY_BYTES = 256 * 1024
+
+# An ED-1 keeps the last byte of its 4 KiB poll buffer for the terminating zero.
+BOARD_POLL_BYTES = 4095
 
 # How often the box polls for commands: soon while one waits for it, else
 # at the idle cadence (both inside the firmware's 500-600,000 ms clamp).
@@ -621,6 +625,10 @@ async def _poll_interval_ms(hass, entry_state: dict, box: EdgeBoxEntry) -> int:
     queue = entry_state.get("edge_queue")
     if queue is not None and await queue.async_pending_count(box.device_id) > 0:
         return POLL_INTERVAL_PENDING_MS
+    return _idle_poll_interval_ms(hass, entry_state)
+
+
+def _idle_poll_interval_ms(hass, entry_state: dict) -> int:
     if entry_state.get("true_island") is True and not app_seen_within(hass, APP_IN_USE_WINDOW_S):
         return POLL_INTERVAL_UNWATCHED_MS
     return POLL_INTERVAL_IDLE_MS
@@ -941,6 +949,29 @@ def _command_for_box(row: dict) -> dict:
     return command
 
 
+@lru_cache(maxsize=128)
+def _warn_large_poll(item: str, identifier: str, size: int) -> None:
+    """Log a size problem once per item and size, even on one-second polls."""
+    _LOGGER.warning(
+        "%s %s would make the board poll %d bytes (limit %d)",
+        item,
+        identifier,
+        size,
+        BOARD_POLL_BYTES,
+    )
+
+
+def _poll_body(commands: list[dict], interval_ms: int) -> dict:
+    return {
+        "commands": commands,
+        "serverTime": _server_time(),
+        "executorType": "edge",
+        "pollIntervalMs": interval_ms,
+        "ingestMode": "batch",
+        "periodicPollDisabled": False,
+    }
+
+
 class EdgeCommandsPollView(_EdgeView):
     """The box's command poll: one command at a time, as the box runs one per
     poll. `wait` is ignored (the box sends `wait=0`). Nothing pending is a 200
@@ -954,20 +985,38 @@ class EdgeCommandsPollView(_EdgeView):
         box = await self._box(request)
         if isinstance(box, web.Response):
             return box
-        entry_state = _entry_state(request.app["hass"]) or {}
+        hass = request.app["hass"]
+        entry_state = _entry_state(hass) or {}
         queue = entry_state.get("edge_queue")
-        row = await queue.async_next_pending(box.device_id) if queue is not None else None
-        body = {
-            "commands": [_command_for_box(row)] if row is not None else [],
-            "serverTime": _server_time(),
-            "executorType": "edge",
-            "pollIntervalMs": await _poll_interval_ms(request.app["hass"], entry_state, box),
-            "ingestMode": "batch",
-            "periodicPollDisabled": False,
-        }
         config = build_edge_config(box)
+        idle_ms = _idle_poll_interval_ms(hass, entry_state)
+
+        def prepare(row: dict, more: bool) -> dict | None:
+            # Keep the measured fields, including the time left on a switch tap.
+            interval = POLL_INTERVAL_PENDING_MS if more else idle_ms
+            reply = _poll_body([_command_for_box(row)], interval)
+            size = len(self.json(reply).body)
+            if size <= BOARD_POLL_BYTES:
+                return reply
+            _warn_large_poll("Command", row["id"], size)
+            return None
+
+        body = None
+        if queue is not None:
+            body = await queue.async_next_pending(box.device_id, prepare=prepare)
+        if body is None:
+            body = _poll_body([], await _poll_interval_ms(hass, entry_state, box))
         if request.query.get("configHash") != config["configHash"]:
-            body["config"] = config
+            # The board removes inverters absent from a configuration. Send
+            # the whole list and its hash together, even if both must wait.
+            full = self.json({**body, "config": config})
+            if len(full.body) <= BOARD_POLL_BYTES:
+                return full
+            alone = (
+                self.json({**body, "commands": [], "config": config}) if body["commands"] else full
+            )
+            if len(alone.body) > BOARD_POLL_BYTES:
+                _warn_large_poll("Configuration for", box.device_id, len(alone.body))
         return self.json(body)
 
 

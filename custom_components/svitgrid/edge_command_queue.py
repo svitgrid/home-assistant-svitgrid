@@ -28,6 +28,7 @@ import logging
 import sqlite3
 import threading
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -144,6 +145,23 @@ def _get_sync(conn: sqlite3.Connection, command_id: str) -> dict[str, Any] | Non
     return _row_to_dict(row) if row is not None else None
 
 
+# A poll can prepare the reply before the queue commits the delivery.
+# The second argument says whether another command would still be pending.
+PrepareReply = Callable[[dict[str, Any], bool], dict[str, Any] | None]
+
+
+def _order_key(row: dict) -> tuple[str, str] | None:
+    """Keep a skipped command ahead of later commands for the same target."""
+    smart_id = (row["target"] or {}).get("smartDeviceId")
+    if smart_id:
+        return "smart", smart_id
+    if row["inverter_id"]:
+        return "inverter", row["inverter_id"]
+    if row["command"] == "list_inverters":
+        return None  # Independent read of the box's inventory.
+    return "box", row["device_id"]
+
+
 class EdgeCommandQueue:
     """SQLite-backed command queue for adopted edge boxes, keyed by device id.
 
@@ -228,7 +246,6 @@ class EdgeCommandQueue:
             "WHERE device_id = ? AND state = 'pending' AND expires_at <= ?",
             (device_id, now_iso),
         )
-        conn.commit()
         return expired
 
     def _enqueue_sync(
@@ -268,27 +285,42 @@ class EdgeCommandQueue:
             conn.close()
         return command_id
 
-    def _next_pending_sync(self, device_id: str) -> tuple[dict[str, Any] | None, list[str]]:
-        now = _utcnow()
-        conn = _connect(self._db_path)
-        try:
+    def _next_pending_sync(
+        self, device_id: str, prepare: PrepareReply | None
+    ) -> tuple[dict[str, Any] | None, str | None, list[str]]:
+        # Another poll must see the delivery before it chooses a candidate.
+        # Roll back both the sweep and the claim if preparation fails.
+        with contextlib.closing(_connect(self._db_path)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            now = _utcnow()
             expired = self._sweep_sync(conn, device_id, now)
-            row = conn.execute(
+            pending = conn.execute(
                 "SELECT id FROM edge_commands WHERE device_id = ? AND state = 'pending' "
-                "ORDER BY created_at ASC, rowid ASC LIMIT 1",
+                "ORDER BY created_at ASC, rowid ASC",
                 (device_id,),
-            ).fetchone()
-            if row is None:
-                return None, expired
-            conn.execute(
-                "UPDATE edge_commands SET state = 'delivered', delivered_at = ?, "
-                "deliveries = deliveries + 1 WHERE id = ?",
-                (_iso(now), row["id"]),
-            )
-            conn.commit()
-            return _get_sync(conn, row["id"]), expired
-        finally:
-            conn.close()
+            ).fetchall()
+            blocked = set()
+            for item in pending:
+                command_id = item["id"]
+                if prepare is not None:
+                    row = _get_sync(conn, command_id)
+                    key = _order_key(row)
+                    if key in blocked:
+                        continue
+                    reply = prepare(row, len(pending) > 1)
+                    if reply is None:
+                        if key is not None:
+                            blocked.add(key)
+                        continue
+                conn.execute(
+                    "UPDATE edge_commands SET state = 'delivered', delivered_at = ?, "
+                    "deliveries = deliveries + 1 WHERE id = ?",
+                    (_iso(now), command_id),
+                )
+                if prepare is None:
+                    reply = _get_sync(conn, command_id)
+                return reply, command_id, expired
+            return None, None, expired
 
     def _ack_sync(
         self,
@@ -484,13 +516,19 @@ class EdgeCommandQueue:
         await self._run(self._mirror_sync, [command_id])
         return command_id
 
-    async def async_next_pending(self, device_id: str) -> dict[str, Any] | None:
-        """The box's oldest pending command, now marked `delivered`."""
-        row, expired = await self._run(self._next_pending_sync, device_id)
-        await self._run(self._mirror_sync, [*expired, *([row["id"]] if row else [])])
+    async def async_next_pending(
+        self, device_id: str, *, prepare: PrepareReply | None = None
+    ) -> dict[str, Any] | None:
+        """Return the delivered row, or its prepared reply when requested.
+
+        A synchronous prepare function can skip a row by returning None.
+        Only the selected command spends a delivery attempt.
+        """
+        reply, delivered, expired = await self._run(self._next_pending_sync, device_id, prepare)
+        await self._run(self._mirror_sync, [*expired, *([delivered] if delivered else [])])
         for command_id in expired:
             self._wake(command_id)
-        return row
+        return reply
 
     async def async_ack(
         self,
