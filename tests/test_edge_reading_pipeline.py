@@ -53,7 +53,7 @@ def _run(case: dict) -> pipeline.PipelineResult:
 
 def test_fixture_has_every_case_and_unique_names():
     names = [c["name"] for c in _CASES]
-    assert len(names) == 62
+    assert len(names) == 68
     assert len(set(names)) == len(names)
     assert any(c.get("edgeOnly") for c in _CASES)
 

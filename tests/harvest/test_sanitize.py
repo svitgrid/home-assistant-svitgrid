@@ -1,5 +1,8 @@
 # tests/harvest/test_sanitize.py
-from custom_components.svitgrid.harvest.decoder import sanitize
+import json
+from pathlib import Path
+
+from custom_components.svitgrid.harvest.decoder import decode, sanitize
 from custom_components.svitgrid.harvest.register_spec import RegisterSpec
 
 
@@ -94,3 +97,18 @@ def test_daily_pv_zero_filled_when_a_per_string_register_exists():
     spec = _spec_with([{"field": "dailyPv1Energy", "address": 200}])
     out = sanitize({"gridPower": 500.0}, spec)
     assert out["dailyPvEnergy"] == 0.0
+
+
+def test_zero_must_battery_temperature_is_no_figure():
+    """Register 111 of a PV19 reads 0 without a BMS (svitgrid D-4322)."""
+    path = (
+        Path(__file__).parents[2] / "custom_components/svitgrid/register_specs/must_pv19_6048.json"
+    )
+    spec = RegisterSpec.from_dict(json.loads(path.read_text()))
+
+    def decoded(word):
+        return decode(spec, {4: {111: word, 25233: 0}})
+
+    assert decoded(0)["batteryTemperature"] is None
+    assert decoded(20)["batteryTemperature"] == 20.0
+    assert decoded(0)["inverterTemperature"] == 0.0

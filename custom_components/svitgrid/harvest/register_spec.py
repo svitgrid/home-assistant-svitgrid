@@ -153,6 +153,8 @@ class SpecFlags:
     grid_positive_is_export: bool = False
     daily_grid_unavailable: bool = False
     uses_input_registers: bool = False
+    # A raw 0 battery temperature is no figure, not 0 °C (svitgrid D-4322).
+    zero_battery_temperature_is_absent: bool = False
     grid_relay_address: int | None = None
     grid_relay_mask: int | None = None
 
@@ -166,6 +168,7 @@ class SpecFlags:
             grid_positive_is_export=bool(d.get("gridPositiveIsExport", False)),
             daily_grid_unavailable=bool(d.get("dailyGridUnavailable", False)),
             uses_input_registers=bool(d.get("usesInputRegisters", False)),
+            zero_battery_temperature_is_absent=bool(d.get("zeroBatteryTemperatureIsAbsent", False)),
             grid_relay_address=d.get("gridRelayAddress"),
             grid_relay_mask=d.get("gridRelayMask"),
         )
