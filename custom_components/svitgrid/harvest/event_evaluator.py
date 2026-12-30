@@ -726,9 +726,12 @@ def _decide_custom_event(
     # active
     if conditions_hold:
         return {"action": "none", "reason": "conditions_still_met"}
-    # Release hysteresis
+    # Release hysteresis. A rule can have its own wait before the end, which
+    # lets it start at once without ending at once (svitgrid D-2700).
+    own = ((event or {}).get("config") or {}).get("releaseSustainMinutes")
+    release_ms = sustain_ms if own is None else max(0.0, float(own)) * 60_000.0
     lost_ms = _iso_to_ms(state.get("conditionLostSince")) or now_ms
-    if now_ms - lost_ms >= sustain_ms:
+    if now_ms - lost_ms >= release_ms:
         return {"action": "deactivate", "reason": "conditions_released"}
     return {"action": "none", "reason": "release_sustaining"}
 

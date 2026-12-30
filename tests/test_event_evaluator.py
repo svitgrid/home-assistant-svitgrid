@@ -856,6 +856,31 @@ def test_custom_deactivates_after_release_sustain():
     assert result.action == "deactivate"
 
 
+@pytest.mark.parametrize(
+    ("lost", "release", "action"),
+    [
+        (None, 1, "hold"),
+        (0.5, 1, "hold"),
+        (1, 1, "deactivate"),
+        # A rule with no release wait of its own ends at once, as before.
+        (None, None, "deactivate"),
+    ],
+)
+def test_custom_own_release_wait(lost, release, action):
+    """A start with no wait still waits before the end (svitgrid D-2700)."""
+    config = {
+        "customConditions": [{"type": "battery_soc", "op": "lte", "threshold": 30}],
+        "customActions": [{"type": "work_mode", "value": 2}],
+        "sustainMinutes": 0,
+    }
+    if release is not None:
+        config["releaseSustainMinutes"] = release
+    event = {"mode": "custom", "schedule": _in_window_schedule(), "config": config}
+    reading = {"batterySoc": 80, "pvPower": 0, "loadPower": 500, "gridPower": 0}
+    state = _active(conditionLostSince=None if lost is None else _ago(lost))
+    assert evaluate_event(event, reading, state, _NOW, TZ).action == action
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # Review-fix wave tests
 # ══════════════════════════════════════════════════════════════════════════════
