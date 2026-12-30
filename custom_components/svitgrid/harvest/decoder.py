@@ -203,7 +203,13 @@ def _apply_builtin(
     b = d.builtin
     if b == "battery_temp_clamp":
         t = out.get(d.inputs[0])
-        out[d.field] = t if (t is not None and -20 <= t <= 80) else None
+        # The inverter's own temperature shares this builtin; its 0 is a figure.
+        no_figure = (
+            t == 0
+            and d.field == "batteryTemperature"
+            and spec.flags.zero_battery_temperature_is_absent
+        )
+        out[d.field] = t if (t is not None and -20 <= t <= 80 and not no_figure) else None
     elif b == "battery_sign_normalize":
         raw = out.get(d.inputs[0])
         if raw is None:

@@ -135,6 +135,13 @@ def _grid_cases():
     and `keepSuspect` is an option of a phone station."""
     for line in _PIPELINE_CASES.read_text().splitlines():
         case = json.loads(line)
+        # Only a box reads a MUST's relay, and its rows keep the stored state.
+        must_relay = (
+            case["inverter"].get("modelId", "").startswith("must_")
+            and case["payload"].get("gridRelayClosed") is False
+        )
+        if must_relay:
+            continue
         if case.get("storeData") and not (case.get("edgeOnly") or case.get("keepSuspect")):
             yield case
 

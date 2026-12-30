@@ -1762,6 +1762,19 @@ def derive_grid_present(r: dict) -> bool | None:
     return not (freq_down and power_near_zero)
 
 
+def is_live_grid_behind_open_relay(model_id: str | None, reading: dict, relay: bool | None) -> bool:
+    """`isLiveGridBehindOpenRelay` in derive-grid-present.ts: a MUST runs the
+    house from the battery with its relay open on a grid it still measures."""
+    if relay is not False or not (model_id or "").startswith("must_"):
+        return False
+    phases = reading.get("phaseVoltages")
+    volts = [v for v in phases if _finite(v) and v > 0] if isinstance(phases, list) else []
+    scalar = reading.get("gridVoltage")
+    if not volts and _finite(scalar) and scalar > 0:
+        volts = [scalar]
+    return bool(volts) and all(180 <= v < 260 for v in volts)
+
+
 def carry_grid_relay(reading: dict, last_known) -> bool | None:
     """The relay state `reading` is judged by (`gridRelayLastKnown`, #1089):
     its own `gridRelayClosed`, else an open relay `last_known` carried
@@ -2234,8 +2247,23 @@ def process(
         {"gridRelayClosed": prev_doc.get("gridRelayLastKnown")}, prev_doc.get("gridRelayClosed")
     )
     relay_last_known = carry_grid_relay(store, prev_relay)
-    raw_grid_present = derive_grid_present_with_relay(store, relay_last_known)
     prev_present = prev_doc.get("gridPresent") if prev is not None else None
+    # A MUST in battery mode never starts an outage, and ends a recorded one
+    # on the second live reading in a row.
+    live_behind_relay = is_live_grid_behind_open_relay(ctx.model_id, store, relay_last_known)
+    return_pending = (
+        live_behind_relay
+        and prev_present is False
+        and prev_doc.get("gridReturnPending") is not True
+    )
+    if return_pending:
+        store["gridReturnPending"] = True
+        raw_grid_present = None
+    elif live_behind_relay:
+        store["gridLiveRelayOpen"] = True
+        raw_grid_present = True
+    else:
+        raw_grid_present = derive_grid_present_with_relay(store, relay_last_known)
     prev_raw = (
         (
             prev_doc.get("gridPresentRaw")
@@ -2245,7 +2273,11 @@ def process(
         if prev is not None
         else None
     )
-    grid_present = _debounce_grid_present(raw_grid_present, prev_raw, prev_present)
+    grid_present = (
+        False
+        if return_pending
+        else _debounce_grid_present(raw_grid_present, prev_raw, prev_present)
+    )
 
     # process-reading.ts, after deriveStoredReading.
     estimate = _maybe_estimate_battery_soc(

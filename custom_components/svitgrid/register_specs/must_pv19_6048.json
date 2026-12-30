@@ -8,7 +8,8 @@
   "defaultSlaveId": 4,
   "flags": {
     "batteryPositiveIsDischarge": true,
-    "gridPositiveIsExport": true
+    "gridPositiveIsExport": true,
+    "zeroBatteryTemperatureIsAbsent": true
   },
   "reads": [
     {
