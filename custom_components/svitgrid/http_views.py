@@ -46,6 +46,7 @@ from .const import (
 from .edge_api import EDGE_VIEWS
 from .entry_reload import update_entry_skipping_listener_reload
 from .eybond_at.smg_settings import WINDOW_BASE
+from .eybond_at.spi import SPI_MODEL
 from .harvest.event_evaluator import is_event_in_window, is_quick_override
 from .harvest.event_scheduler_loop import (
     REMOVAL_DELETE,
@@ -78,7 +79,9 @@ from .operations_journal import (
 from .settings_sync import (
     SMG_IDENTITY_CONFLICT,
     find_edge_settings_snapshot,
+    find_known_inverter,
     find_settings_snapshot,
+    known_inverter_model_id,
     missing_snapshot_error,
     seed_onboarding_settings,
     settings_snapshot_response,
@@ -240,6 +243,15 @@ class SvitgridTodayView(_BaseView):
         return self.json({"day": day, "inverters": await self._store.today_summary(day, tz_name)})
 
 
+def _unmeasured(hass, inverter_id: str) -> dict[str, bool]:
+    """`{"gaps": True}` for an inverter that measures no grid power and no load,
+    an Anern SPI (svitgrid D-3743). The panel then draws no 0 for them. It can't
+    tell by the values: other charts count a missing one as 0."""
+    known = find_known_inverter(hass, inverter_id)
+    is_spi = known is not None and known_inverter_model_id(known) == SPI_MODEL
+    return {"gaps": True} if is_spi else {}
+
+
 class SvitgridHistoryView(_BaseView):
     url = "/api/svitgrid/history"
     name = "api:svitgrid:history"
@@ -250,6 +262,7 @@ class SvitgridHistoryView(_BaseView):
         q = request.query
         inverter_id = q.get("inverter_id", "")
         tz_name = _hass_tz(request)
+        gaps = _unmeasured(request.app["hass"], inverter_id)
 
         # The intraday `day=` window is OPT-IN local (`local_day=1`).
         #
@@ -280,6 +293,7 @@ class SvitgridHistoryView(_BaseView):
                 {
                     "inverter_id": inverter_id,
                     "hours": _with_local_hour(rows, tz_name),
+                    **gaps,
                 }
             )
         if q.get("granularity") == "5min":
@@ -291,6 +305,7 @@ class SvitgridHistoryView(_BaseView):
                 {
                     "inverter_id": inverter_id,
                     "hours": _with_local_hour(rows, tz_name),
+                    **gaps,
                 }
             )
         # The daily branch needs no gate: `readings_daily` is local-keyed at
@@ -303,6 +318,7 @@ class SvitgridHistoryView(_BaseView):
             {
                 "inverter_id": inverter_id,
                 "days": await self._store.history_range_live(inverter_id, start, end, tz_name),
+                **gaps,
             }
         )
 

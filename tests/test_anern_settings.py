@@ -199,7 +199,7 @@ def station(executor=None, config=CONFIG, **data):
     return SimpleNamespace(data={DOMAIN: {"e": state}}), entry
 
 
-async def tick(hass, entry, api, *, cloud=True, cache=None, inverters=None):
+async def tick(hass, entry, api, *, cloud=True, cache=None, inverters=None, backoff_until=None):
     snapshots = hass.data[DOMAIN]["e"]["settings_snapshots"]
     await settings_sync_tick(
         hass,
@@ -208,6 +208,7 @@ async def tick(hass, entry, api, *, cloud=True, cache=None, inverters=None):
         inverters or entry.data["inverters"],
         {} if cache is None else cache,
         now_monotonic_fn=lambda: 1000,
+        backoff_until=backoff_until,
         cloud_ingest_enabled=cloud,
         snapshots=snapshots,
         eybond_hub=hass.data[DOMAIN]["e"]["eybond_hub"],
@@ -218,7 +219,10 @@ async def tick(hass, entry, api, *, cloud=True, cache=None, inverters=None):
 
 def test_the_models_are_those_of_the_catalogue():
     assert ANERN_MODELS == pi30_settings.ANERN_MODELS
-    assert {settings_snapshot_kind_for(m) for m in ANERN_MODELS} == {"pi30"}
+    models = ANERN_MODELS | pi30_settings.READ_ONLY_MODELS
+    cable = {"anern_fgi_du4200", "anern_fgi_du4200_12v"}
+    assert models == {f"anern_evo_{n}" for n in (2000, 3200, 4200, 6200, 7200, 8200, 10200)} | cable
+    assert {settings_snapshot_kind_for(m) for m in models} == {"pi30"}
 
 
 @pytest.mark.parametrize(

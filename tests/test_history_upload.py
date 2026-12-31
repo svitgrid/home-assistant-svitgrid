@@ -641,6 +641,55 @@ async def test_a_second_island_before_the_upload_ends_uploads_its_own_readings(t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fraction", ["", ".000001", ".300000"])
+@pytest.mark.parametrize("resumed", [False, True], ids=["at the start", "resumed"])
+async def test_a_reading_in_the_first_second_goes_up_when_it_is_alone(tmp_path, resumed, fraction):
+    """The rows before that second are not of this span: they are in the cloud,
+    or too old for a bucket."""
+    store = _store(tmp_path)
+    # The first whole hour of the cloud's 7 days, or a cursor inside them.
+    first = datetime(2026, 11, 12, 13, 0, tzinfo=UTC)
+    if resumed:
+        first = UNTIL - timedelta(hours=20)
+    second, before = _iso(first)[:-1], _iso(first - timedelta(seconds=1))[:-1]
+    _returned(store)
+    for ts in (f"{before}.900000Z", f"{second}{fraction}Z"):
+        store._append_sync({"inverterId": INV, "timestamp": ts})
+    if resumed:
+        state = store._history_state_sync(DEVICE)
+        state["inverters"] = {INV: {"bucketCursor": _iso(first)}}
+        store._set_history_state_sync(DEVICE, state)
+    clock = _Clock(RETURN_AT)
+    cloud = _Cloud()
+
+    await _run_until_idle(_uploader(store, cloud, clock), clock)
+
+    assert [(_parse(b["ts"]), b["sampleCount"]) for b in cloud.buckets] == [(first, 1)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fraction", ["", ".000001", ".300000"])
+async def test_a_reading_at_the_return_goes_up_one_way(tmp_path, fraction):
+    """The history upload ends where the bucket of the return begins, and the
+    live sender has the rest, from the first second on."""
+    store = _store(tmp_path)
+    store._note_cloud_copy_sync(DEVICE, False, {INV}, _iso(RETURN_AT - timedelta(days=3)))
+    before = _iso(UNTIL - timedelta(seconds=1))[:-1] + ".900000Z"
+    first = _iso(UNTIL)[:-1] + f"{fraction}Z"
+    for ts in (before, first):
+        store._append_sync({"inverterId": INV, "timestamp": ts})
+    store._note_cloud_copy_sync(DEVICE, True, {INV}, _iso(RETURN_AT))
+    clock = _Clock(RETURN_AT)
+    cloud = _Cloud()
+
+    live = [r["ts"] for r in store._get_sendable_sync(_iso(RETURN_AT), 86400, 50)]
+    await _run_until_idle(_uploader(store, cloud, clock), clock)
+
+    assert live == [first]
+    assert [b["lastSampleTimestamp"] for b in cloud.buckets] == [before[:-4] + "Z"]
+
+
+@pytest.mark.asyncio
 async def test_once_done_it_stops_for_good(tmp_path):
     store = _store(tmp_path)
     _seed(store)
@@ -1080,7 +1129,7 @@ async def test_the_own_inverter_refused_by_key_still_holds_and_retries(tmp_path)
 REMOVED_AT = RETURN_AT + timedelta(minutes=4)
 
 
-def _removed(store: ReadingStore, *, own=(INV,)) -> None:
+def _removed(store: ReadingStore, *, own=(INV,), at: str | None = None) -> None:
     """The return at RETURN_AT with the cloud unreachable, a live row after
     it that never went, then the entry's removal at REMOVED_AT."""
     _returned(store)
@@ -1092,7 +1141,7 @@ def _removed(store: ReadingStore, *, own=(INV,)) -> None:
             "apiBase": "https://api.example.test",
             "householdId": "hh-1",
             "inverterIds": list(own),
-            "ownUntil": _iso(REMOVED_AT),
+            "ownUntil": at or _iso(REMOVED_AT),
         },
     )
 
@@ -1141,6 +1190,81 @@ async def test_a_removed_entrys_upload_sends_its_rows_and_then_drops_them(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("last", ["", ".200000"], ids=["whole second", "with a fraction"])
+@pytest.mark.parametrize("minute", [5, 7], ids=["alone in its bucket", "beside other rows"])
+async def test_the_rows_of_the_removals_second_go_to_the_station_they_are_of(
+    tmp_path, minute, last
+):
+    """Removed half a second into a second. A station that is added again may
+    get the same inverter, with a row later in that second or in the next one."""
+    store = _store(tmp_path)
+    _seed(store, raw_hours=2)
+    second = _iso(UNTIL + timedelta(minutes=minute))[:-1]
+    after = _iso(UNTIL + timedelta(minutes=minute, seconds=1))[:-1]
+    _removed(store, at=f"{second}.500000Z")
+    if minute == 7:
+        store._append_sync({"inverterId": INV, "timestamp": _iso(UNTIL + timedelta(minutes=6))})
+    ours, theirs = f"{second}{last}Z", [f"{second}.900000Z", f"{after}Z", f"{after}.300000Z"]
+    for ts in (ours, *theirs):
+        store._append_sync({"inverterId": INV, "timestamp": ts})
+    clock = _Clock(REMOVED_AT + timedelta(minutes=5))
+    cloud = _AnyCloud()
+
+    results = await _run_until_idle(_uploader(store, cloud, clock), clock)
+
+    assert results[-1] == "done"
+    sent = cloud.by_inverter[INV]
+    assert len({b["ts"] for b in sent}) == len(sent), "a bucket went up twice"
+    assert _parse(sent[-1]["lastSampleTimestamp"]) == _parse(ours)
+    assert sent[-1]["sampleCount"] == (1 if minute == 5 else 2)
+    # The rows after the removal stay for their own live sender.
+    assert store._history_state_sync(DEVICE) is None
+    conn = store._connect_for_test()
+    left = [tuple(r) for r in conn.execute("SELECT ts, sync_state FROM readings_raw")]
+    conn.close()
+    assert sorted(left) == sorted((ts, "pending") for ts in theirs)
+
+
+@pytest.mark.asyncio
+async def test_the_only_row_of_a_removed_entry_is_found_in_the_removals_second(tmp_path):
+    store = _store(tmp_path)
+    _removed(store, at=_iso(REMOVED_AT)[:-1] + ".500000Z")
+    conn = store._connect_for_test()
+    conn.execute("DELETE FROM readings_raw")
+    conn.commit()
+    conn.close()
+    store._append_sync({"inverterId": INV, "timestamp": _iso(REMOVED_AT)})
+    clock = _Clock(REMOVED_AT + timedelta(minutes=5))
+    cloud = _AnyCloud()
+
+    await _run_until_idle(_uploader(store, cloud, clock), clock)
+
+    assert [b["sampleCount"] for b in cloud.by_inverter[INV]] == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_removal_that_an_older_version_noted_ends_at_its_whole_second(tmp_path):
+    """It cut the time, so nobody knows whose a later row of that second is.
+    The row is not sent as the old entry's, and it is not deleted."""
+    store = _store(tmp_path)
+    _removed(store, at=_iso(REMOVED_AT))
+    later = _iso(REMOVED_AT)[:-1] + ".300000Z"
+    store._append_sync({"inverterId": INV, "timestamp": later})
+    clock = _Clock(REMOVED_AT + timedelta(minutes=5))
+    cloud = _AnyCloud()
+
+    await _run_until_idle(_uploader(store, cloud, clock), clock)
+
+    # The row of `_removed` alone.
+    assert [b["sampleCount"] for b in cloud.by_inverter[INV]] == [1]
+    assert store._history_state_sync(DEVICE) is None
+    conn = store._connect_for_test()
+    left = [tuple(r) for r in conn.execute("SELECT ts, sync_state FROM readings_raw")]
+    conn.close()
+    assert left == [(later, "pending")]
+
+
+@pytest.mark.asyncio
 async def test_a_removed_entrys_key_refused_ends_its_upload(tmp_path):
     """No entry is left to be handed a new key, so a 401 never clears."""
     store = _store(tmp_path)
@@ -1164,3 +1288,24 @@ async def test_a_removed_entrys_upload_given_up_after_30_days_drops_its_rows(tmp
 
     assert (await _uploader(store, _AnyCloud(), clock).step())[0] == "done"
     assert store._history_state_sync(DEVICE) is None
+
+
+def test_an_spi_without_a_bms_goes_up_with_nothing_it_does_not_measure():
+    """An Anern SPI has no grid power, load or battery power (svitgrid D-3743)."""
+    rows = [
+        {
+            "timestamp": f"2026-10-07T10:0{minute}:00.000Z",
+            "pvPower": 1200,
+            "batteryVoltage": 52.1,
+            "gridVoltage": volts,
+            "mainsPresent": volts > 0,
+        }
+        for minute, volts in enumerate((230, 0, 0))
+    ]
+    start = datetime(2026, 10, 7, 10, tzinfo=UTC)
+    (bucket,) = fold_buckets(rows, start, start + timedelta(minutes=5))
+    assert (bucket["pvPower"], bucket["lastSampleGridPresent"]) == (1200, False)
+    assert not {"batteryPower", "gridPower", "loadPower"} & set(bucket)
+    hour = cloud_hour({"hour_start": "2026-10-07T10:00:00Z", "avgs": {"pvPower": 1200}})
+    assert hour["pvEnergy"] == 1.2
+    assert not [f for f in hour if "attery" in f or "oad" in f or "port" in f]

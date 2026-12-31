@@ -27,6 +27,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 
+from .eybond_at.pi30_settings import ANERN_MODELS as ANERN_MODELS  # imported from here
+from .eybond_at.pi30_settings import CABLE_ONLY_MODELS, READABLE_MODELS
 from .harvest.srne_settings import CATALOGUE as SRNE_CATALOGUE
 from .harvest.srne_settings import PAUSE_S as SRNE_PAUSE_S
 from .harvest.srne_settings import SRNE_MODELS
@@ -131,13 +133,11 @@ SUMRY_GES_MODELS = frozenset({"anenji_ges_12kw"})
 # The catalogue's `InverterBrand.edecoa` models.
 EDECOA_MODELS = frozenset({"edecoa_em_624a"})
 
-# The Anern EVO (svitgrid D-3743). PI30 as the Edecoa, with settings of its own
-# (`eybond_at/pi30_settings.py`), and no rule, calendar or priority profile.
-ANERN_MODELS = frozenset({"anern_evo_4200", "anern_evo_6200"})
-
 # The models that `POST /ha/inverters` takes as `modelId` (`isStickModel` in
-# services/api smg-identity.ts). It answers 400 to any other.
-CLOUD_STICK_MODELS = ANENJI_MODELS | ANERN_MODELS
+# services/api smg-identity.ts). It answers 400 to any other. An Anern EVO
+# (svitgrid D-3743) is PI30 as the Edecoa, with settings of its own, and no rule,
+# calendar or priority profile. One that is not open yet is not in the list.
+CLOUD_STICK_MODELS = ANENJI_MODELS | READABLE_MODELS
 
 # `isSolisHybridModel`: the catalogue's Solis models with a `modbusTcpPort`.
 SOLIS_HYBRID_MODELS = frozenset(
@@ -170,7 +170,7 @@ def settings_snapshot_kind_for(model_id: str | None) -> SnapshotKind | None:
         return "deye"
     if model_id in ANENJI_MODELS:
         return "smg"
-    if model_id in EDECOA_MODELS or model_id in ANERN_MODELS:
+    if model_id in EDECOA_MODELS | READABLE_MODELS | CABLE_ONLY_MODELS:
         return "pi30"
     if _is_must_model(model_id):
         return "must"
@@ -318,7 +318,7 @@ def settings_read_plan_for(
         return None
     if kind == "pi30":
         on_stick = eybond and bool((harvest_config or {}).get("collector_pn"))
-        if model_id in ANERN_MODELS and on_stick:
+        if model_id in READABLE_MODELS and on_stick:
             return SettingsReadPlan(kind="pi30", blocks=())
         return None
     if eybond:

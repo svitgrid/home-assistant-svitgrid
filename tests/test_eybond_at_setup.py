@@ -348,7 +348,7 @@ class StubHub:
     sessions: list
     identifying: bool = False
     now: float = 0.0
-    pi30_sessions: tuple = ()
+    stick_sessions: tuple = ()
     advertised_ip: str | None = None
 
     def search(self, **_):

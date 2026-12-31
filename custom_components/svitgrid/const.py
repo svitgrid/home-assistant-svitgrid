@@ -61,6 +61,9 @@ REQUIRED_FIELDS = frozenset(
 # required here it could only upload nothing, or a fake 0 W that priced its
 # unmeasured days as self-consumed solar. Removed 2026-10-02 (svitgrid#649).
 CORE_PAYLOAD_FIELDS = frozenset({"batteryPower", "batteryVoltage"})
+# False in a reading whose battery power nobody measured (an Anern SPI without a
+# BMS, svitgrid D-3743). The row then has no `batteryPower`.
+BATTERY_POWER_MEASURED = "batteryPowerMeasured"
 
 # All recognized canonical fields (required + optional)
 ALL_FIELDS = REQUIRED_FIELDS | frozenset(

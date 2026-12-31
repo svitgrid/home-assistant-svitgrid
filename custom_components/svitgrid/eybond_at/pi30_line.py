@@ -97,6 +97,17 @@ def printable(text: str, limit: int = 32) -> str | None:
     return text
 
 
+def is_zero_qid(reply: str | None) -> bool:
+    """Whether a `QID` is only zeros, as of an inverter that is still starting.
+    It names no inverter."""
+    return bool(reply) and not reply.strip().strip("0")
+
+
+def qid_of(reply: str | None) -> str | None:
+    """The number of the inverter, or None when the reply names none."""
+    return None if is_zero_qid(reply) else printable(reply or "")
+
+
 # ── the binary header ─────────────────────────────────────────────────────
 
 
@@ -107,7 +118,7 @@ class BinaryFrame:
     payload: bytes
 
 
-def _build(tid: int, devcode: int, function: int, payload: bytes) -> bytes:
+def build_binary(tid: int, devcode: int, function: int, payload: bytes) -> bytes:
     if HEADER_LEN + len(payload) > MAX_FRAME:
         raise ValueError(f"payload too large: {len(payload)} bytes")
     return struct.pack(">HHHBB", tid, devcode, len(payload) + 2, _DEVADDR, function) + payload
@@ -115,11 +126,11 @@ def _build(tid: int, devcode: int, function: int, payload: bytes) -> bytes:
 
 def build_forward(tid: int, payload: bytes) -> bytes:
     """Bytes for the inverter: a framed PI30 command, or a Modbus RTU frame."""
-    return _build(tid, _FORWARD_DEVCODE, FC_FORWARD, payload)
+    return build_binary(tid, _FORWARD_DEVCODE, FC_FORWARD, payload)
 
 
 def build_heartbeat(tid: int) -> bytes:
-    return _build(tid, _HEARTBEAT_DEVCODE, FC_HEARTBEAT, b"")
+    return build_binary(tid, _HEARTBEAT_DEVCODE, FC_HEARTBEAT, b"")
 
 
 def take_binary_frame(buf: bytes) -> tuple[BinaryFrame | None, bytes]:
@@ -162,6 +173,7 @@ __all__ = [
     "Heartbeat",
     "Pi30NakError",
     "Pi30ProtocolError",
+    "build_binary",
     "build_forward",
     "build_heartbeat",
     "crc_xmodem",

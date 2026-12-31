@@ -9,6 +9,7 @@ import {
   periodLabel,
   hourIndexOf,
   collapseHourBuckets,
+  addMeasured,
 } from "../../custom_components/svitgrid/panel_assets/history_periods.js";
 
 test("PERIODS order", () => {
@@ -179,4 +180,24 @@ test("collapseHourBuckets ignores non-numeric metric values", () => {
     { localHour: 8, avgs: { pvPower: 1900, batterySoc: null } },
   ]);
   assert.deepEqual(out, [{ hourIndex: 8, avgs: { pvPower: 1900 } }]);
+});
+
+test("addMeasured counts a value that is not measured as 0, as ever", () => {
+  const byHour = new Map();
+  addMeasured(byHour, 3, undefined);
+  addMeasured(byHour, 3, 700);
+  addMeasured(byHour, 4, null);
+  assert.deepEqual([...byHour], [[3, 700], [4, 0]]);
+});
+
+test("addMeasured leaves a gap for an inverter that does not measure the value", () => {
+  // An Anern SPI has no grid power and no load.
+  const byHour = new Map();
+  addMeasured(byHour, 3, undefined, true);
+  addMeasured(byHour, 4, 0, true);
+  assert.deepEqual([...byHour], [[4, 0]]);
+  // Another inverter of the station does measure it.
+  addMeasured(byHour, 3, 500);
+  addMeasured(byHour, 3, undefined, true);
+  assert.deepEqual([...byHour], [[4, 0], [3, 500]]);
 });

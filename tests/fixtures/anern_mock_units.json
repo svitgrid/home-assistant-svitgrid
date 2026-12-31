@@ -1,0 +1,122 @@
+{
+  "comment": "The larger EVO units that both mocks play (D-3743): MockAnernEvo in mock_anern_stick.dart (the Wi-Fi stick) and pi30_serial_mock.py (the cable). \"evidence\" is about qpiri, qflag, qpigs and qmod: \"capture\" when one real unit gave all four, \"derived\" for published replies with a changed field or with a reply borrowed from another unit, \"paper\" when qpiri is from a manual or a data sheet, and \"invented\" when a value in it has no source. The note names every borrowed reply. qmchgcr and qmuchgcr are the lists of daxtromn_10200 in anern_evo_captures.json, and every unit here answers with them. modbusExceptionCode is a guess: nobody published the code. bmsBatteryTypes: 6 is Pylon by one source, 5 is a guess. pv2 is how the unit answers a read of input 2 unless an option says otherwise, null for a unit that must never be asked: see input2 in anern_evo_captures.json.",
+  "modbusExceptionCode": 2,
+  "bmsBatteryTypes": [
+    5,
+    6
+  ],
+  "qmchgcr": "010 020 030 040 050 060 070 080",
+  "qmuchgcr": "002 010 020 030 040 050 060",
+  "units": [
+    {
+      "id": "evo10200",
+      "model": "anern_evo_10200",
+      "evidence": "capture",
+      "note": "anern_10200 of anern_evo_captures.json, as published.",
+      "qpiri": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 48.0 44.5 56.4 54.0 2 010 120 0 2 1 1 01 0 0 53.0 0 1 48.0 10 44.0",
+      "qflag": "EkxyzlDabjuvgd",
+      "qpigs": "213.0 50.0 229.7 50.0 0183 0068 001 462 54.10 000 094 0038 01.0 422.1 00.00 00000 00010110 00 00 00453 110",
+      "qmod": "B",
+      "pv2": "sun"
+    },
+    {
+      "id": "evo10200-220v",
+      "model": "anern_evo_10200",
+      "evidence": "derived",
+      "note": "QPIRI and QPIGS of dual_mppt_10200_220v, as published. Its QFLAG and QMOD were not published: they are those of anern_10200.",
+      "qpiri": "220.0 46.3 220.0 50.0 46.3 0200 0200 48.0 51.0 48.0 55.4 55.4 2 120 140 1 2 1 1 01 0 0 54.0 0 1 51.0 10 44.0",
+      "qflag": "EkxyzlDabjuvgd",
+      "qpigs": "246.3 49.9 219.3 49.9 2324 2268 025 436 53.90 051 057 0047 09.1 368.7 00.00 00000 00010110 00 00 03312 010",
+      "qmod": "B",
+      "pv2": "sun"
+    },
+    {
+      "id": "evo10200-bms5",
+      "model": "anern_evo_10200",
+      "evidence": "derived",
+      "note": "anern_10200 with battery type 5 in field 13, which the PowMr reply shows.",
+      "qpiri": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 48.0 44.5 56.4 54.0 5 010 120 0 2 1 1 01 0 0 53.0 0 1 48.0 10 44.0",
+      "qflag": "EkxyzlDabjuvgd",
+      "qpigs": "213.0 50.0 229.7 50.0 0183 0068 001 462 54.10 000 094 0038 01.0 422.1 00.00 00000 00010110 00 00 00453 110",
+      "qmod": "B",
+      "pv2": "sun"
+    },
+    {
+      "id": "evo10200-bms6",
+      "model": "anern_evo_10200",
+      "evidence": "derived",
+      "note": "anern_10200 with battery type 6 in field 13, which the Fronus reply shows.",
+      "qpiri": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 48.0 44.5 56.4 54.0 6 010 120 0 2 1 1 01 0 0 53.0 0 1 48.0 10 44.0",
+      "qflag": "EkxyzlDabjuvgd",
+      "qpigs": "213.0 50.0 229.7 50.0 0183 0068 001 462 54.10 000 094 0038 01.0 422.1 00.00 00000 00010110 00 00 00453 110",
+      "qmod": "B",
+      "pv2": "sun"
+    },
+    {
+      "id": "evo10200-solar-first",
+      "model": "anern_evo_10200",
+      "evidence": "derived",
+      "note": "anern_10200 with charger code 3 in field 18: solar first, set by the owner.",
+      "qpiri": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 48.0 44.5 56.4 54.0 2 010 120 0 2 3 1 01 0 0 53.0 0 1 48.0 10 44.0",
+      "qflag": "EkxyzlDabjuvgd",
+      "qpigs": "213.0 50.0 229.7 50.0 0183 0068 001 462 54.10 000 094 0038 01.0 422.1 00.00 00000 00010110 00 00 00453 110",
+      "qmod": "B",
+      "pv2": "sun"
+    },
+    {
+      "id": "evo10200-unknown-output",
+      "model": "anern_evo_10200",
+      "evidence": "invented",
+      "note": "anern_10200 with output code 3 in field 17. INVENTED: it stands for MKS, whose code nobody has published.",
+      "qpiri": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 48.0 44.5 56.4 54.0 2 010 120 0 3 1 1 01 0 0 53.0 0 1 48.0 10 44.0",
+      "qflag": "EkxyzlDabjuvgd",
+      "qpigs": "213.0 50.0 229.7 50.0 0183 0068 001 462 54.10 000 094 0038 01.0 422.1 00.00 00000 00010110 00 00 00453 110",
+      "qmod": "B",
+      "pv2": "sun"
+    },
+    {
+      "id": "evo10200-odd-order",
+      "model": "anern_evo_10200",
+      "evidence": "derived",
+      "note": "QPIRI of powmr_10200_type5, with cut-off 46.0 above back to grid 45.0, on the battery type USE instead of 5. QFLAG and QPIGS are its own. Its QMOD was not published: it is that of anern_10200.",
+      "qpiri": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 45.0 46.0 57.5 57.5 2 070 070 1 1 1 1 01 0 0 57.0 0 1 45.0 10 46.0",
+      "qflag": "EabxyzlDjkuvgd",
+      "qpigs": "000.0 00.0 230.5 50.0 0968 0933 010 426 53.20 000 000 0041 01.5 319.3 00.00 00011 00010110 00 00 00485 010",
+      "qmod": "B",
+      "pv2": "sun"
+    },
+    {
+      "id": "evo8200",
+      "model": "anern_evo_8200",
+      "evidence": "paper",
+      "note": "PAPER: QPIRI is paper_8200 of anern_identity.json. No reply of this model is public. QFLAG, QPIGS and QMOD are those of anern_10200.",
+      "qpiri": "230.0 35.6 230.0 50.0 35.6 8200 8200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "qflag": "EkxyzlDabjuvgd",
+      "qpigs": "213.0 50.0 229.7 50.0 0183 0068 001 462 54.10 000 094 0038 01.0 422.1 00.00 00000 00010110 00 00 00453 110",
+      "qmod": "B",
+      "pv2": "sun"
+    },
+    {
+      "id": "evo8200-one-input",
+      "model": "anern_evo_8200",
+      "evidence": "paper",
+      "note": "PAPER: as evo8200, on a unit without a second PV input. That it answers the read with an exception is a guess. QFLAG, QPIGS and QMOD are those of anern_10200.",
+      "qpiri": "230.0 35.6 230.0 50.0 35.6 8200 8200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "qflag": "EkxyzlDabjuvgd",
+      "qpigs": "213.0 50.0 229.7 50.0 0183 0068 001 462 54.10 000 094 0038 01.0 422.1 00.00 00000 00010110 00 00 00453 110",
+      "qmod": "B",
+      "pv2": "exception"
+    },
+    {
+      "id": "evo7200",
+      "model": "anern_evo_7200",
+      "evidence": "paper",
+      "note": "PAPER: QPIRI is paper_7200 of anern_identity.json. It has one PV input. A host that sends it any Modbus byte is wrong, so the mocks count the frames. QFLAG, QPIGS and QMOD are those of anern_10200.",
+      "qpiri": "230.0 31.3 230.0 50.0 31.3 7200 7200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "qflag": "EkxyzlDabjuvgd",
+      "qpigs": "213.0 50.0 229.7 50.0 0183 0068 001 462 54.10 000 094 0038 01.0 422.1 00.00 00000 00010110 00 00 00453 110",
+      "qmod": "B",
+      "pv2": null
+    }
+  ]
+}

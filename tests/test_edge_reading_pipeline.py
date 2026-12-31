@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from custom_components.svitgrid import edge_reading_pipeline as pipeline
+from custom_components.svitgrid.harvest import event_evaluator
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 _CASES = [
@@ -53,7 +54,7 @@ def _run(case: dict) -> pipeline.PipelineResult:
 
 def test_fixture_has_every_case_and_unique_names():
     names = [c["name"] for c in _CASES]
-    assert len(names) == 68
+    assert len(names) == 71
     assert len(set(names)) == len(names)
     assert any(c.get("edgeOnly") for c in _CASES)
 
@@ -106,12 +107,25 @@ def _ts_body(name: str) -> str:
     raise AssertionError(f"{name} has no closing bracket")
 
 
+# Models of reading-core that this integration does not have yet.
+_NOT_HERE_YET = {
+    "anern_fgi_s5000",
+    "anern_fgi_s6500",
+    "anern_fgi_p6500",
+    "anern_fgi_s12000",
+    "anern_fgi_du4200",
+    "anern_fgi_du4200_12v",
+}
+
+
 def test_model_tables_match_reading_core():
     entry = re.compile(
         r"(\w+):\s*(?:limitsFromRated\((\d+)\)|\{\s*\.\.\.limitsFromRated\((\d+)\)\s*,?([^}]*)\})"
     )
     limits = {}
     for m in entry.finditer(_ts_body("MODEL_LIMITS")):
+        if m.group(1) in _NOT_HERE_YET:
+            continue
         rated = int(m.group(2) or m.group(3))
         overrides = dict(re.findall(r"(\w+):\s*([\w.]+)", m.group(4) or ""))
         assert set(overrides) <= {
@@ -140,6 +154,7 @@ def test_model_tables_match_reading_core():
 
     lv = {k: int(v) for k, v in re.findall(r"(\w+):\s*(\d+)", _ts_body("LV_PACK_NOMINAL_V"))}
     assert lv
+    lv = {k: v for k, v in lv.items() if k not in _NOT_HERE_YET}
     assert lv == pipeline.LV_PACK_NOMINAL_V
 
     bounds = re.findall(r"(\w+): \{ min: (-?\d+), max: (\d+) \}", _ts_body("TEMPERATURE_BOUNDS_C"))
@@ -147,13 +162,82 @@ def test_model_tables_match_reading_core():
 
 
 def test_an_anern_keeps_the_datasheets_limits():
-    """D-3743: the largest PV input, and a 24 V pack on the EVO-4200 alone."""
+    """D-3743: 1.1 x the largest PV input, and a 24 V pack on the EVO-4200 alone."""
     small = pipeline.limits_for_model("anern_evo_4200")
     large = pipeline.limits_for_model("anern_evo_6200")
-    assert (small.rated_power_w, small.max_pv_power_w) == (4200, 6200)
-    assert (large.rated_power_w, large.max_pv_power_w) == (6200, 6500)
+    assert (small.rated_power_w, small.max_pv_power_w) == (4200, 6820)
+    assert (large.rated_power_w, large.max_pv_power_w) == (6200, 7150)
     assert pipeline.LV_PACK_NOMINAL_V["anern_evo_4200"] == 24
     assert "anern_evo_6200" not in pipeline.LV_PACK_NOMINAL_V
+
+
+@pytest.mark.parametrize(
+    ("model", "rated", "pv"),
+    [
+        ("anern_evo_7200", 7200, 8250),
+        ("anern_evo_8200", 8200, 11880),
+        ("anern_evo_10200", 10200, 11880),
+    ],
+)
+def test_a_larger_anern_may_make_what_both_its_inputs_can(model, rated, pv):
+    limits = pipeline.limits_for_model(model)
+    assert (limits.rated_power_w, limits.max_pv_power_w) == (rated, pv)
+    assert model not in pipeline.LV_PACK_NOMINAL_V
+
+
+@pytest.mark.parametrize(
+    ("model", "rated", "pv", "pack_v"),
+    [("anern_evo_2000", 1600, 2200, 12), ("anern_evo_3200", 3000, 3300, 24)],
+)
+def test_a_small_anern_has_the_limits_and_the_battery_of_its_data_sheet(model, rated, pv, pack_v):
+    limits = pipeline.limits_for_model(model)
+    assert (limits.rated_power_w, limits.max_pv_power_w) == (rated, pv)
+    assert pipeline.LV_PACK_NOMINAL_V[model] == pack_v
+
+
+@pytest.mark.parametrize(
+    ("model", "inputs", "sheet_w", "daily_kwh"),
+    [
+        ("anern_evo_2000", 1, 2000, 16),
+        ("anern_evo_3200", 1, 3000, 30),
+        ("anern_evo_4200", 1, 6200, 42),
+        ("anern_evo_6200", 1, 6500, 62),
+        ("anern_evo_7200", 1, 7500, 72),
+        ("anern_evo_8200", 2, 10800, 82),
+        ("anern_evo_10200", 2, 10800, 102),
+        ("daxtromn_agh_6_2kw_pro", 2, 6500, 62),
+        ("axioma_isgrid_15000", 2, 22500, 150),
+    ],
+)
+def test_a_solar_reading_just_above_the_data_sheet_is_stored(model, inputs, sheet_w, daily_kwh):
+    """A real unit can read a little above its data sheet. Twice as much is wrong."""
+
+    def stored(pv, **more):
+        # The load and the battery share the solar power, so the balance holds.
+        reading = {
+            "inverterId": "i",
+            "timestamp": "2026-10-07T12:00:00Z",
+            "batterySoc": 50,
+            "batteryVoltage": pipeline.LV_PACK_NOMINAL_V.get(model, 48) * 13 / 12,
+            "pvPower": pv,
+            "batteryPower": round(pv * 0.4),
+            "loadPower": pv - round(pv * 0.4),
+            "gridPower": 0,
+            **more,
+        }
+        return pipeline.process(reading, {"modelId": model}, None, now=_RECEIVED_AT)
+
+    pv = round(sheet_w * 1.05)
+    half = pv // 2
+    each = {"pvPower1": half, "pvPower2": pv - half} if inputs == 2 else {"pvPower1": pv}
+    kept = stored(pv, **each)
+    assert kept.warnings == []
+    assert {k: kept.store_data[k] for k in ("pvPower", *each)} == {"pvPower": pv, **each}
+
+    wrong = stored(1000, pvPower=2 * sheet_w)
+    assert any("exceeds max" in w for w in wrong.warnings)
+    assert wrong.store_data is None or wrong.store_data["pvPower"] == 0
+    assert pipeline.limits_for_model(model).max_daily_energy_kwh == daily_kwh
 
 
 # ── Task 7: grid events and the edge-confirmed precedence (svitgrid#1208) ──
@@ -573,3 +657,115 @@ def test_only_the_wired_inputs_are_stored(ctx, stored, warning):
     kept = tuple(result.store_data[k] for k in ("pvPower1", "pvPower2", "pvPower3", "pvPower"))
     assert kept == stored
     assert (result.warnings or [None])[0] == warning
+
+
+def test_the_night_reading_of_a_board_keeps_what_tells_input_2_from_the_sun():
+    """`_sun_is_up` of the evaluator reads both from the stored form (D-3743)."""
+    night = {
+        "inverterId": "i",
+        "timestamp": "2026-10-07T12:00:00Z",
+        "batterySoc": 100,
+        "batteryVoltage": 54.0,
+        "batteryPower": 0,
+        "loadPower": 300,
+        "pvPower": 0,
+        "pvPower1": 0,
+        "pvPower2": 0,
+        "pvChargePower": 0,
+        "pvVoltage2": 54.0,
+        "pi30Mode": "B",
+    }
+    inverter = {"inverterId": "i", "modelId": "anern_evo_10200"}
+    stored = pipeline.process(night, inverter, None, now=_RECEIVED_AT).store_data
+    assert (stored["pvVoltage2"], stored["pvChargePower"]) == (54.0, 0)
+
+
+@pytest.mark.parametrize(
+    ("sent", "kept"),
+    [
+        ("not_asked", "not_asked"),
+        ("no_answer", "no_answer"),
+        ("zeros", "zeros"),
+        ("Zeros", None),
+        ("", None),
+        (0, None),
+        (None, None),
+        (["zeros"], None),
+    ],
+)
+def test_a_boards_reason_for_no_input_2_is_kept_and_an_unknown_one_is_no_field(sent, kept):
+    """An unknown value must not cost the reading (`anern_input_2.json`)."""
+    reading = {
+        "inverterId": "i",
+        "timestamp": "2026-10-07T12:00:00Z",
+        "batterySoc": 90,
+        "batteryVoltage": 54.0,
+        "batteryPower": 0,
+        "loadPower": 300,
+        "pvPower": 453,
+        "pvPower1": 453,
+        "pi30Mode": "B",
+    }
+    inverter = {"inverterId": "i", "modelId": "anern_evo_8200"}
+    plain = pipeline.process(reading, inverter, None, now=_RECEIVED_AT).store_data
+    got = pipeline.process(
+        {**reading, "pvInput2Missing": sent}, inverter, None, now=_RECEIVED_AT
+    ).store_data
+    assert got == plain | ({"pvInput2Missing": kept} if kept else {})
+    assert "pvPower2" not in got
+
+
+# ── the Anern SPI (svitgrid D-3743) ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "derive", [pipeline.derive_grid_present, event_evaluator._derive_grid_present]
+)
+@pytest.mark.parametrize(
+    ("volts", "mains", "present"),
+    [
+        (0, False, False),
+        # One sign alone is no outage.
+        (0, True, True),
+        (0, None, True),
+        (231, False, True),
+        (231, True, True),
+    ],
+)
+def test_its_outage_needs_both_the_voltage_and_the_mains_flag(derive, volts, mains, present):
+    reading = {"gridVoltage": volts} | ({} if mains is None else {"mainsPresent": mains})
+    assert derive(reading) is present
+
+
+@pytest.mark.parametrize("field", ["mainsPresent", "batteryPowerMeasured"])
+@pytest.mark.parametrize("junk", ["true", 1, None])
+def test_a_mark_that_is_no_boolean_is_dropped(field, junk):
+    case = next(c for c in _CASES if c["name"].startswith("an Anern SPI without a BMS"))
+    result = _run({**case, "payload": case["payload"] | {field: junk}})
+    assert result.rejected is None
+    assert field not in result.store_data
+
+
+def test_a_battery_power_that_somebody_measured_stays():
+    case = next(c for c in _CASES if c["name"].startswith("an Anern SPI without a BMS"))
+    for mark in ({}, {"batteryPowerMeasured": True}):
+        payload = {k: v for k, v in case["payload"].items() if k != "batteryPowerMeasured"}
+        stored = _run({**case, "payload": payload | mark}).store_data
+        assert stored["batteryPower"] == 0
+        assert "batteryPowerMeasured" not in stored
+
+
+def test_its_night_without_a_bms_is_stored_and_the_zeros_of_an_evo_are_not():
+    """The SPI sends no grid power and no load, so its zeros are no silence."""
+    case = next(c for c in _CASES if c["name"].startswith("an Anern SPI without a BMS"))
+    night = {"pvPower": 0, "gridVoltage": 0, "mainsPresent": False}
+    assert _run({**case, "payload": case["payload"] | night}).store_data["pvPower"] == 0
+    zeros = {f: 0 for f in ("pvPower", "batteryPower", "gridPower", "loadPower", "gridVoltage")}
+    payload = {k: case["payload"][k] for k in ("inverterId", "timestamp")} | zeros
+    payload |= {"batteryVoltage": 0, "batterySoc": 0}
+    evo = {
+        **case,
+        "payload": payload,
+        "inverter": {"modelId": "anern_evo_6200", "hasBattery": True},
+    }
+    assert _run(evo).rejected

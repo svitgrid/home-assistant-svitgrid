@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ..bms_roster import parse_semver
+from ..eybond_at.pi30_settings import CLOSED_MODELS, LOCKED
 from ..eybond_at.smg_settings import (
     BATTERY_A11,
     BATTERY_ROWS_MIN_S3,
@@ -135,7 +136,10 @@ class EdgeBoxExecutor(BaseExecutor):
         self._inverter = inverter
         # An Anern has settings of its own under the names of SMG II ones, and
         # no rule or calendar event writes to it (svitgrid D-3743).
-        self.manual_only = (inverter or {}).get("modelId") in ANERN_MODELS
+        model_id = (inverter or {}).get("modelId")
+        self._locked = model_id in CLOSED_MODELS
+        # `dispatch` tells why a locked model takes nothing.
+        self.manual_only = model_id in ANERN_MODELS and not self._locked
         self._settings_for = settings_for
         self._store = store
         self._queue = queue
@@ -162,7 +166,11 @@ class EdgeBoxExecutor(BaseExecutor):
         so it is never queued), `NotImplementedError(reason)` when the box
         rejects it as unsupported, `RuntimeError(reason)` on any other failure
         and `TimeoutError("edge_ack_timeout")` when no ack comes in time.
+        For a model that takes no write it raises what the box would answer,
+        `RuntimeError("pi30_locked")`, and queues nothing.
         """
+        if self._locked and command_name in EDGE_SIGNED_COMMANDS:
+            raise RuntimeError(LOCKED)
         if signing is None and command_name in EDGE_SIGNED_COMMANDS:
             raise PermissionError("unsigned_write")
         # Cancelling an event restores the priorities without running the

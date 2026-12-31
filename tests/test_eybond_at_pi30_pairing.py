@@ -9,6 +9,7 @@ import pytest
 
 from custom_components.svitgrid.eybond_at import setup
 from custom_components.svitgrid.eybond_at.hub import RefusedStick
+from custom_components.svitgrid.eybond_at.pi30_reader import PI30_MODELS
 from custom_components.svitgrid.eybond_at.setup import (
     EYBOND_PROTOCOL,
     announce_targets,
@@ -19,7 +20,7 @@ from custom_components.svitgrid.eybond_at.setup import (
 )
 
 from .eybond_bench import BROADCAST, SERIAL, AnenjiStick, Bench, run_bench
-from .eybond_pi30_stick import PN, Pi30Stick
+from .eybond_pi30_stick import PN, SPI_PN, Pi30Stick, SpiStick
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")
 
@@ -33,6 +34,25 @@ OTHER_PN = "E50000200000000002"
 def anern(name="anern", address="10.0.0.9", *, volts="48.0", **kw):
     stick = Pi30Stick(name, address, **kw)
     stick.replies["QPIRI"] = QPIRI.format(w=6200, v=volts)
+    return stick
+
+
+# Published by owners, and in anern_identity.json: 10.2 kW prints 0200.
+RATINGS = {
+    # Nobody published these two: the figures are of the data sheet.
+    "anern_evo_2000": "230.0 6.9 230.0 50.0 6.9 2000 1600 12.0 12.5 11.5 14.0 13.5",
+    "anern_evo_3200": "230.0 13.0 230.0 50.0 13.0 3200 3000 24.0 25.0 23.0 28.0 27.0",
+    "anern_evo_4200": "230.0 18.2 230.0 50.0 18.2 4200 4200 24.0 23.0 21.0 29.2 28.6",
+    "anern_evo_6200": "230.0 26.9 230.0 50.0 26.9 6200 6200 48.0 46.0 42.0 58.4 57.2",
+    "anern_evo_7200": "230.0 31.3 230.0 50.0 31.3 7200 7200 48.0 46.0 40.0 56.4 54.0",
+    "anern_evo_8200": "230.0 35.6 230.0 50.0 35.6 8200 8200 48.0 46.0 40.0 56.4 54.0",
+    "anern_evo_10200": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 48.0 44.5 56.4 54.0",
+}
+
+
+def sized(model, *a, **kw):
+    stick = Pi30Stick(*a, **kw)
+    stick.replies["QPIRI"] = RATINGS[model]
     return stick
 
 
@@ -142,6 +162,28 @@ class TestWhatDoesNotFit:
         assert self.misfit(anern(volts="24.0"), EVO_6200) == ("battery", PN, 24)
         assert self.misfit(anern(volts="48.0"), EVO_4200) == ("battery", PN, 48)
 
+    @pytest.mark.parametrize("model", RATINGS)
+    @pytest.mark.parametrize("behind", RATINGS)
+    def test_a_stick_of_another_model_is_told_by_what_differs(self, model, behind):
+        found, misfits, _ = search([sized(behind)], model)
+        if model == behind:
+            assert ([s.pn for s in found], misfits) == ([PN], [])
+        else:
+            volts = PI30_MODELS[behind]
+            reason = "size" if volts == PI30_MODELS[model] else "battery"
+            assert (found, misfits) == ([], [setup.Misfit(reason, PN, volts, behind)])
+
+    def test_another_voltage_is_told_as_ever(self):
+        """The larger one has another size too."""
+        assert self.misfit(sized("anern_evo_10200"), EVO_4200) == ("battery", PN, 48)
+
+    @pytest.mark.parametrize("rating", ["5500 5500 48.0", "0200 0200 48.0"])
+    def test_a_size_nobody_knows_is_offered_as_ever(self, rating):
+        stick = anern()
+        stick.replies["QPIRI"] = f"230.0 24.0 230.0 50.0 24.0 {rating} 46.0 40.0"
+        found, misfits, _ = search([stick], EVO_6200)
+        assert ([s.pn for s in found], misfits) == ([PN], [])
+
     def test_an_unread_rating_is_no_reason_to_hide_a_stick(self):
         stick = anern()
         del stick.replies["QPIRI"]
@@ -247,6 +289,11 @@ class TestAStickThatIsNotTheOne:
         other, right = anern(volts=volts), anern("right", "10.0.0.8", pn=OTHER_PN)
         exclude = {PN} if volts == "48.0" else ()
         found, _, _ = search([other, right], EVO_6200, exclude=exclude, before=wakes(right))
+        assert [s.pn for s in found] == [OTHER_PN]
+
+    def test_one_of_another_size(self):
+        other, right = sized("anern_evo_10200"), anern("right", "10.0.0.8", pn=OTHER_PN)
+        found, _, _ = search([other, right], EVO_6200, before=wakes(right))
         assert [s.pn for s in found] == [OTHER_PN]
 
     def test_on_a_running_station(self):
@@ -393,3 +440,52 @@ class TestTheStoredConfig:
     def test_the_first_inverter_keeps_its_own_listener(self):
         config = {"protocol": EYBOND_PROTOCOL, "advertised_ip": "10.0.0.2"}
         assert with_shared_listener(config, []) == config
+
+
+class TestAnSpi:
+    """It speaks another protocol than an EVO, and its stick has a PN too."""
+
+    SPI = "anern_spi"
+
+    @pytest.mark.parametrize("running", [None, ONE_ANENJI], ids=["first", "running"])
+    @pytest.mark.parametrize("greets", [True, False])
+    def test_it_is_offered_by_its_stick(self, greets, running):
+        sticks = [SpiStick(address="10.0.0.8", greets=greets)]
+        if running:
+            sticks.append(AnenjiStick(address="10.0.0.7"))
+        found, misfits, took = search(sticks, self.SPI, running=running, exclude={SERIAL})
+        assert [(s.pn, s.battery_volts, s.model) for s in found] == [(SPI_PN, 48, self.SPI)]
+        assert (misfits, took < 46) == ([], True)
+
+    @pytest.mark.parametrize("chosen", [EVO_6200, EVO_4200])
+    def test_it_is_another_kind_of_inverter_than_an_evo(self, chosen):
+        found, misfits, _ = search([SpiStick()], chosen)
+        assert found == []
+        assert [(m.reason, m.stick) for m in misfits] == [("family", SPI_PN)]
+
+    @pytest.mark.parametrize("qpiri", ["told", None])
+    def test_an_evo_is_another_kind_of_inverter_than_an_spi(self, qpiri):
+        stick = anern()
+        if qpiri is None:
+            stick.replies["QPIRI"] = None
+        found, misfits, _ = search([stick], self.SPI)
+        assert found == []
+        assert [(m.reason, m.stick) for m in misfits] == [("family", PN)]
+
+    def test_so_is_an_anenji(self):
+        found, misfits, _ = search([AnenjiStick()], self.SPI)
+        assert (found, [(m.reason, m.stick) for m in misfits]) == ([], [("family", SERIAL)])
+
+    def test_each_is_offered_for_its_own_model_when_both_are_there(self):
+        sticks = [anern(), SpiStick("spi", "10.0.0.8")]
+        assert [s.pn for s in search(sticks, self.SPI)[0]] == [SPI_PN]
+        sticks = [anern(), SpiStick("spi", "10.0.0.8")]
+        assert [s.pn for s in search(sticks, EVO_6200)[0]] == [PN]
+
+    def test_a_found_one_is_not_called_again(self):
+        """Each call makes a stick redial, also while the hub asks another one."""
+        spi, silent = SpiStick(), anern("silent", "10.0.0.8", pn=OTHER_PN)
+        silent.replies["QPI"] = None
+        found, _, _ = search([spi, silent], self.SPI)
+        assert [s.pn for s in found] == [SPI_PN]
+        assert spi.dials == 1

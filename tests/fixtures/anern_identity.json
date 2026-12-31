@@ -1,0 +1,292 @@
+{
+  "comment": "Which Anern EVO a QPIRI reply belongs to (D-3743). \"model\" is the answer every host must give, or null for no answer. An EVO-4200 and an EVO-6200 are named by QPIRI fields 7 (watts) and 8 (battery volts) alone. The larger units print four digits of their watts, so a 10200 says 0200: they are named by field 8 = 48, field 3 x field 5 within 4 % of the rated watts, and field 7 equal to the rated watts or to their last four digits. Nobody published a reply of an EVO-2000 or an EVO-3200: they are named by field 8 = 12 or 24 and by any size in field 7 from the watts to the VA of the data sheet, 1600 to 2000 and 3000 to 3200. Fields 3 and 5 do not decide. No host writes these two, so a wrong name opens nothing. \"evidence\" is \"capture\" for a published reply, \"paper\" for values from a manual or a data sheet, and \"invented\" for a reply no unit is known to give. The brand cannot be read. The Dart package, the app's Find, the API and the S3 firmware give these answers.",
+  "rows": [
+    {
+      "name": "anern_10200",
+      "evidence": "capture",
+      "qpiri": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 48.0 44.5 56.4 54.0 2 010 120 0 2 1 1 01 0 0 53.0 0 1 48.0 10 44.0",
+      "model": "anern_evo_10200"
+    },
+    {
+      "name": "daxtromn_10200",
+      "evidence": "capture",
+      "qpiri": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 50.0 48.0 56.5 54.4 2 002 100 1 2 2 1 01 0 0 52.0 0 1 50.0 10 44.0",
+      "model": "anern_evo_10200"
+    },
+    {
+      "name": "powmr_10200_type5",
+      "evidence": "capture",
+      "qpiri": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 45.0 46.0 57.5 57.5 5 070 070 1 1 1 1 01 0 0 57.0 0 1 45.0 10 46.0",
+      "model": "anern_evo_10200"
+    },
+    {
+      "name": "dual_mppt_10200_220v",
+      "evidence": "capture",
+      "qpiri": "220.0 46.3 220.0 50.0 46.3 0200 0200 48.0 51.0 48.0 55.4 55.4 2 120 140 1 2 1 1 01 0 0 54.0 0 1 51.0 10 44.0",
+      "model": "anern_evo_10200"
+    },
+    {
+      "name": "daxtromn_10200_type3",
+      "evidence": "capture",
+      "qpiri": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 44.0 41.0 58.4 58.0 3 100 160 1 2 2 1 01 0 0 52.0 0 1 44.0 30 44.0",
+      "model": "anern_evo_10200"
+    },
+    {
+      "name": "fronus_6200_type6",
+      "evidence": "capture",
+      "qpiri": "230.0 26.9 230.0 50.0 26.9 6200 6200 48.0 46.0 42.0 58.4 57.2 6 010 120 0 2 2 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": "anern_evo_6200"
+    },
+    {
+      "name": "anern_4200",
+      "evidence": "capture",
+      "qpiri": "220.0 19.0 220.0 50.0 19.0 4200 4200 24.0 25.0 23.0 28.0 27.5 2 002 060 0 2 2 1 01 0 0 26.0 0 1 25.0 10 22.0",
+      "model": "anern_evo_4200"
+    },
+    {
+      "name": "m_defaults_24",
+      "evidence": "paper",
+      "note": "From anern_held_values.json. Its rated current is that of a 6.2 kW unit: fields 7 and 8 decide for an EVO-4200 and an EVO-6200, never the current.",
+      "qpiri": "230.0 27.0 230.0 50.0 27.0 4200 4200 24.0 23.0 20.0 28.2 27.0 2 30 060 0 1 1 1 01 0 0 27.0 0 1 23.0 10 22.0",
+      "model": "anern_evo_4200"
+    },
+    {
+      "name": "paper_8200",
+      "evidence": "paper",
+      "note": "Field 5 from the data sheet, field 7 a guess. No reply of this unit is public.",
+      "qpiri": "230.0 35.6 230.0 50.0 35.6 8200 8200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": "anern_evo_8200"
+    },
+    {
+      "name": "paper_7200",
+      "evidence": "paper",
+      "note": "Field 5 from the data sheet, field 7 a guess. No reply of this unit is public.",
+      "qpiri": "230.0 31.3 230.0 50.0 31.3 7200 7200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": "anern_evo_7200"
+    },
+    {
+      "name": "current_of_a_10200_watts_of_an_8200",
+      "evidence": "invented",
+      "note": "Current and watts disagree: name no model.",
+      "qpiri": "230.0 44.3 230.0 50.0 44.3 8200 8200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": null
+    },
+    {
+      "name": "current_of_an_8200_watts_of_a_10200",
+      "evidence": "invented",
+      "note": "Current and watts disagree: name no model.",
+      "qpiri": "230.0 35.6 230.0 50.0 35.6 0200 0200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": null
+    },
+    {
+      "name": "size_we_do_not_know",
+      "evidence": "invented",
+      "note": "No EVO has this size: name no model.",
+      "qpiri": "230.0 24.0 230.0 50.0 24.0 5500 5500 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": null
+    },
+    {
+      "name": "a_10200_on_24_volts",
+      "evidence": "invented",
+      "note": "Every EVO of 7.2 kW and more has a 48 V battery: name no model.",
+      "qpiri": "230.0 44.3 230.0 50.0 44.3 0200 0200 24.0 48.0 44.5 56.4 54.0 2 010 120 0 2 1 1 01 0 0 53.0 0 1 48.0 10 44.0",
+      "model": null
+    },
+    {
+      "name": "edge_7200_low_inside",
+      "evidence": "invented",
+      "note": "3.8 % below the rated watts: still this model.",
+      "qpiri": "230.0 30.1 230.0 50.0 30.1 7200 7200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": "anern_evo_7200"
+    },
+    {
+      "name": "edge_7200_low_outside",
+      "evidence": "invented",
+      "note": "4.2 % below the rated watts: name no model.",
+      "qpiri": "230.0 30.0 230.0 50.0 30.0 7200 7200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": null
+    },
+    {
+      "name": "edge_7200_high_inside",
+      "evidence": "invented",
+      "note": "3.8 % above the rated watts: still this model.",
+      "qpiri": "230.0 32.5 230.0 50.0 32.5 7200 7200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": "anern_evo_7200"
+    },
+    {
+      "name": "edge_7200_high_outside",
+      "evidence": "invented",
+      "note": "4.1 % above the rated watts: name no model.",
+      "qpiri": "230.0 32.6 230.0 50.0 32.6 7200 7200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": null
+    },
+    {
+      "name": "edge_8200_low_inside",
+      "evidence": "invented",
+      "note": "3.8 % below the rated watts: still this model.",
+      "qpiri": "230.0 34.3 230.0 50.0 34.3 8200 8200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": "anern_evo_8200"
+    },
+    {
+      "name": "edge_8200_low_outside",
+      "evidence": "invented",
+      "note": "4.1 % below the rated watts: name no model.",
+      "qpiri": "230.0 34.2 230.0 50.0 34.2 8200 8200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": null
+    },
+    {
+      "name": "edge_8200_high_inside",
+      "evidence": "invented",
+      "note": "3.8 % above the rated watts: still this model.",
+      "qpiri": "230.0 37.0 230.0 50.0 37.0 8200 8200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": "anern_evo_8200"
+    },
+    {
+      "name": "edge_8200_high_outside",
+      "evidence": "invented",
+      "note": "4.1 % above the rated watts: name no model.",
+      "qpiri": "230.0 37.1 230.0 50.0 37.1 8200 8200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": null
+    },
+    {
+      "name": "edge_10200_low_inside",
+      "evidence": "invented",
+      "note": "3.9 % below the rated watts: still this model.",
+      "qpiri": "230.0 42.6 230.0 50.0 42.6 0200 0200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": "anern_evo_10200"
+    },
+    {
+      "name": "edge_10200_low_outside",
+      "evidence": "invented",
+      "note": "4.2 % below the rated watts: name no model.",
+      "qpiri": "230.0 42.5 230.0 50.0 42.5 0200 0200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": null
+    },
+    {
+      "name": "edge_10200_high_inside",
+      "evidence": "invented",
+      "note": "4.0 % above the rated watts: still this model.",
+      "qpiri": "230.0 46.1 230.0 50.0 46.1 0200 0200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": "anern_evo_10200"
+    },
+    {
+      "name": "edge_10200_high_outside",
+      "evidence": "invented",
+      "note": "4.2 % above the rated watts: name no model.",
+      "qpiri": "230.0 46.2 230.0 50.0 46.2 0200 0200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": null
+    },
+    {
+      "name": "watts_10200_in_full",
+      "evidence": "invented",
+      "note": "Field 7 with all five digits. Every known unit prints 0200. The watts are right, so it is this model.",
+      "qpiri": "230.0 44.3 230.0 50.0 44.3 10200 10200 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": "anern_evo_10200"
+    },
+    {
+      "name": "paper_3200",
+      "evidence": "paper",
+      "note": "VA and watts from the data sheet. No reply of this unit is public.",
+      "qpiri": "230.0 13.0 230.0 50.0 13.0 3200 3000 24.0 25.0 23.0 28.0 27.0 2 030 060 0 1 1 1 01 0 0 27.0 0 1 25.0 10 22.0",
+      "model": "anern_evo_3200"
+    },
+    {
+      "name": "size_3200_as_watts",
+      "evidence": "invented",
+      "note": "The VA of the data sheet as watts.",
+      "qpiri": "230.0 13.9 230.0 50.0 13.9 3200 3200 24.0 25.0 23.0 28.0 27.0 2 030 060 0 1 1 1 01 0 0 27.0 0 1 25.0 10 22.0",
+      "model": "anern_evo_3200"
+    },
+    {
+      "name": "size_3000_as_va",
+      "evidence": "invented",
+      "note": "The watts of the data sheet as VA.",
+      "qpiri": "230.0 13.0 230.0 50.0 13.0 3000 3000 24.0 25.0 23.0 28.0 27.0 2 030 060 0 1 1 1 01 0 0 27.0 0 1 25.0 10 22.0",
+      "model": "anern_evo_3200"
+    },
+    {
+      "name": "size_3200_with_another_current",
+      "evidence": "invented",
+      "note": "Volts times amperes is not its size. Nobody knows what field 5 of this unit says, so it does not decide.",
+      "qpiri": "230.0 27.0 230.0 50.0 27.0 3200 3000 24.0 25.0 23.0 28.0 27.0 2 030 060 0 1 1 1 01 0 0 27.0 0 1 25.0 10 22.0",
+      "model": "anern_evo_3200"
+    },
+    {
+      "name": "below_3200",
+      "evidence": "invented",
+      "note": "No EVO on 24 V has this size: name no model.",
+      "qpiri": "230.0 13.0 230.0 50.0 13.0 2999 2999 24.0 25.0 23.0 28.0 27.0 2 030 060 0 1 1 1 01 0 0 27.0 0 1 25.0 10 22.0",
+      "model": null
+    },
+    {
+      "name": "above_3200",
+      "evidence": "invented",
+      "note": "No EVO on 24 V has this size: name no model.",
+      "qpiri": "230.0 13.9 230.0 50.0 13.9 3201 3201 24.0 25.0 23.0 28.0 27.0 2 030 060 0 1 1 1 01 0 0 27.0 0 1 25.0 10 22.0",
+      "model": null
+    },
+    {
+      "name": "size_3600_on_24_volts",
+      "evidence": "invented",
+      "note": "An EVO-3600 is sold, and no catalogue model is it: name no model.",
+      "qpiri": "230.0 15.6 230.0 50.0 15.6 3600 3600 24.0 25.0 23.0 28.0 27.0 2 030 060 0 1 1 1 01 0 0 27.0 0 1 25.0 10 22.0",
+      "model": null
+    },
+    {
+      "name": "size_3000_on_48_volts",
+      "evidence": "invented",
+      "note": "The EVO-3200 has a 24 V battery: name no model.",
+      "qpiri": "230.0 13.0 230.0 50.0 13.0 3200 3000 48.0 46.0 40.0 56.4 54.0 2 080 100 0 1 1 1 01 0 0 54.0 0 1 46.0 10 44.0",
+      "model": null
+    },
+    {
+      "name": "paper_2000",
+      "evidence": "paper",
+      "note": "VA and watts from the data sheet. No reply of this unit is public.",
+      "qpiri": "230.0 6.9 230.0 50.0 6.9 2000 1600 12.0 12.5 11.5 14.0 13.5 2 030 060 0 1 1 1 01 0 0 13.5 0 1 12.5 10 11.0",
+      "model": "anern_evo_2000"
+    },
+    {
+      "name": "size_2000_as_watts",
+      "evidence": "invented",
+      "note": "The VA of the data sheet as watts.",
+      "qpiri": "230.0 8.7 230.0 50.0 8.7 2000 2000 12.0 12.5 11.5 14.0 13.5 2 030 060 0 1 1 1 01 0 0 13.5 0 1 12.5 10 11.0",
+      "model": "anern_evo_2000"
+    },
+    {
+      "name": "size_1600_as_va",
+      "evidence": "invented",
+      "note": "The watts of the data sheet as VA.",
+      "qpiri": "230.0 6.9 230.0 50.0 6.9 1600 1600 12.0 12.5 11.5 14.0 13.5 2 030 060 0 1 1 1 01 0 0 13.5 0 1 12.5 10 11.0",
+      "model": "anern_evo_2000"
+    },
+    {
+      "name": "below_2000",
+      "evidence": "invented",
+      "note": "No EVO on 12 V has this size: name no model.",
+      "qpiri": "230.0 6.9 230.0 50.0 6.9 1599 1599 12.0 12.5 11.5 14.0 13.5 2 030 060 0 1 1 1 01 0 0 13.5 0 1 12.5 10 11.0",
+      "model": null
+    },
+    {
+      "name": "above_2000",
+      "evidence": "invented",
+      "note": "No EVO on 12 V has this size: name no model.",
+      "qpiri": "230.0 8.7 230.0 50.0 8.7 2001 2001 12.0 12.5 11.5 14.0 13.5 2 030 060 0 1 1 1 01 0 0 13.5 0 1 12.5 10 11.0",
+      "model": null
+    },
+    {
+      "name": "size_1600_on_24_volts",
+      "evidence": "invented",
+      "note": "The EVO-2000 has a 12 V battery: name no model.",
+      "qpiri": "230.0 6.9 230.0 50.0 6.9 2000 1600 24.0 25.0 23.0 28.0 27.0 2 030 060 0 1 1 1 01 0 0 27.0 0 1 25.0 10 22.0",
+      "model": null
+    },
+    {
+      "name": "size_3000_on_12_volts",
+      "evidence": "invented",
+      "note": "The EVO-3200 has a 24 V battery: name no model.",
+      "qpiri": "230.0 13.0 230.0 50.0 13.0 3200 3000 12.0 12.5 11.5 14.0 13.5 2 030 060 0 1 1 1 01 0 0 13.5 0 1 12.5 10 11.0",
+      "model": null
+    }
+  ]
+}

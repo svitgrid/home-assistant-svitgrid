@@ -53,6 +53,7 @@ from .battery_sign import restore_battery_current
 from .edge_reading_pipeline import _debounce_grid_present, derive_grid_present
 from .local_time import local_day_of
 from .reading_store import HISTORY_GIVE_UP_AFTER, history_box_inverters
+from .rollup import counters_of
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -175,6 +176,11 @@ def _iso_ms(dt: datetime) -> str:
 def _iso_s(dt: datetime) -> str:
     """The store's key shape, `YYYY-MM-DDTHH:MM:SSZ`."""
     return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _iso_exact(dt: datetime) -> str:
+    """The same with the fraction, when there is one: a removal has one."""
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _floor(dt: datetime, step: timedelta) -> datetime:
@@ -446,7 +452,8 @@ def cloud_day(day: str, row: dict[str, Any]) -> dict[str, Any] | None:
     battery counters are the inverter's own day totals, so they stand in for
     the cloud's integrated battery energy. None when the day has no energy: a
     day the add-on holds no counters for is skipped, never sent as 0."""
-    energy = row.get("energy") or {}
+    # What was computed here is no counter. The cloud computes it from the hours.
+    energy = counters_of(row.get("energy") or {})
     peaks = row.get("peaks") or {}
     names = {
         "dailyPvEnergy": "dailyPvEnergy",
@@ -572,7 +579,7 @@ class HistoryUploader:
         if self._removed:
             # Nothing of the removed station is left to send: its state and
             # its rows go, so nothing can ever send them for another one.
-            bounds = {inv: _iso_s(self._until(state, inv)) for inv in self._inverter_ids}
+            bounds = {inv: _iso_exact(self._until(state, inv)) for inv in self._inverter_ids}
             for inv in history_box_inverters(state):
                 bounds.setdefault(inv, _iso_s(_parse(state["until"])))
             deleted = await self._store.drop_removed_history(self._device_id, bounds)
@@ -611,7 +618,11 @@ class HistoryUploader:
             progress["buckets"] = "done"
             await self._save(state)
             return None
-        first = await self._store.first_raw_ts(inv, _iso_s(lo), _iso_s(until))
+        # From `lo` without its "Z", which sorts after a fraction: the row
+        # "10.3Z" would be before "10Z". To one second later, as below.
+        first = await self._store.first_raw_ts(
+            inv, _iso_s(lo).removesuffix("Z"), _iso_s(until + timedelta(seconds=1))
+        )
         if first is None:
             progress["buckets"] = "done"
             await self._save(state)
@@ -632,7 +643,7 @@ class HistoryUploader:
             )  # fmt: skip
             if outcome is not None:
                 return outcome
-        progress["bucketCursor"] = _iso_s(hi)
+        progress["bucketCursor"] = _iso_exact(hi)
         await self._save(state)
         return ("sent", PACE_S) if buckets else None
 

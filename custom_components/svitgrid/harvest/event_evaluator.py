@@ -263,6 +263,9 @@ def _derive_grid_present(reading: dict) -> bool | None:
         return False
     if volts_down and power_near_zero:
         return False
+    # An Anern SPI (D-3743) reports no grid power. It has a flag for the mains.
+    if volts_down and reading.get("mainsPresent") is False:
+        return False
     return not (freq_down and power_near_zero)
 
 
@@ -2274,6 +2277,10 @@ def _eval_consume_from_sun(
 # does not curtail, unlike PV power.
 _PV_VOLTAGE_FLOOR_V = 50.0
 _PV_VOLTAGE_KEYS = ("pvVoltage1", "pvVoltage2", "pvVoltage3", "pvVoltage4")
+# Input 2 of an Anern EVO-8200 or EVO-10200 is posted at night too, when it
+# floats at 40 to 54 V, and its hosts take 90 V as sun. `pvChargePower` is only
+# in a PI30 reading, and no other PI30 inverter posts `pvVoltage2`.
+_ANERN_INPUT_2_FLOOR_V = 90.0
 
 
 def _socket_ids(event: dict) -> list:
@@ -2309,10 +2316,14 @@ def _eval_lower_consumption_sockets(
 def _sun_is_up(reading: dict, solar_floor: float) -> bool:
     """The cloud's ON gate reads the panels' voltage. A reading that carries
     none falls back to PV power, as the island did before."""
-    voltages = [_finite_or_none(reading.get(k)) for k in _PV_VOLTAGE_KEYS]
-    voltages = [v for v in voltages if v is not None]
-    if voltages:
-        return max(voltages) >= _PV_VOLTAGE_FLOOR_V
+    volts = {k: _finite_or_none(reading.get(k)) for k in _PV_VOLTAGE_KEYS}
+    is_pi30 = _finite_or_none(reading.get("pvChargePower")) is not None
+    if is_pi30 and (volts["pvVoltage2"] or 0) < _ANERN_INPUT_2_FLOOR_V:
+        # Dark, and not unknown, when it was read.
+        volts["pvVoltage2"] = volts["pvVoltage2"] and 0.0
+    known = [v for v in volts.values() if v is not None]
+    if known:
+        return max(known) >= _PV_VOLTAGE_FLOOR_V
     return float(_finite_or_none(reading.get("pvPower")) or 0) >= solar_floor
 
 

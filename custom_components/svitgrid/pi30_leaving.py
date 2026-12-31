@@ -96,6 +96,9 @@ def rule_executor(
         why = "another inverter answers now"
         _tell(hass, inverter_id, name, {family.name: hold}, why, earlier=True)
 
+    def bms(hold: Hold, keys: list[str]) -> None:
+        stick_issues.async_bms_noted(hass, inverter_id, hold.cmd_id, hold.rows, keys)
+
     return Pi30RuleExecutor(
         hub=hub,
         pn=harvest_config["collector_pn"],
@@ -108,12 +111,13 @@ def rule_executor(
         on_deadline=on_deadline,
         on_back=back,
         on_lost=lost,
+        on_bms=bms,
     )
 
 
 def note_places(hass: HomeAssistant, entry: ConfigEntry, inverters: Iterable[dict]) -> None:
     """How to reach each Anern of this setup, for when it has left it."""
-    known = _by_id(entry)
+    known, store = _by_id(entry), pi30_hold_store(hass)
     for inv in inverters:
         if _pn(inv["harvest_config"]):
             place = {
@@ -121,7 +125,9 @@ def note_places(hass: HomeAssistant, entry: ConfigEntry, inverters: Iterable[dic
                 "name": _name(known.get(inv["inverter_id"], inv)),
                 "harvestConfig": dict(inv["harvest_config"]),
             }
-            pi30_hold_store(hass).set_place(inv["inverter_id"], place)
+            if on_bms := (store.place(inv["inverter_id"]) or {}).get("onBms"):
+                place["onBms"] = on_bms
+            store.set_place(inv["inverter_id"], place)
 
 
 def _note_left(hass: HomeAssistant, inverter_id: str, *, called_ms: int = 0) -> None:
@@ -252,11 +258,14 @@ async def after_removal(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """The entry was deleted, and its hub is gone. Never raises."""
     try:
         store = pi30_hold_store(hass)
+        await store.forget_refused(
+            lambda i: (store.place(i) or {}).get("entryId") == entry.entry_id
+        )
         held = await store.open_holds()
         ours = {
             i: place["harvestConfig"]
             for i in held
-            if (place := store.place(i)) and (place["entryId"] == entry.entry_id)
+            if (place := store.place(i)) and (place.get("entryId") == entry.entry_id)
         }
         if not ours:
             return
@@ -335,7 +344,8 @@ def _tell(
     hass, inverter_id: str, name: str, holds: dict[str, Hold], why: str, *, earlier: bool = False
 ) -> None:
     """`earlier`: the values are those of an inverter that was here before."""
-    for hold in holds.values():
+    store = pi30_hold_store(hass)
+    for family, hold in holds.items():
         for key, row in hold.rows.items():
             program, owners = on_screen(key, row.prior)
             events = " / ".join(on_screen(key, v)[1] for v in row.written) or "?"
@@ -357,6 +367,7 @@ def _tell(
                 key,
                 {"inverter": name, "program": program, "owners": owners, "events": events},
                 earlier=earlier,
+                bms=key in store.bms_keys(inverter_id, family, hold.cmd_id),
             )
 
 
@@ -390,9 +401,13 @@ async def _holds_to_keep(hass, entry, read, on_board, closed) -> list[dict]:
     keep: list[dict] = []
     reload_for: set[str] = set()
     open_holds = await store.open_holds()
-    store.forget_ends(
-        lambda i: i not in here and (store.place(i) or {}).get("entryId") not in living
-    )
+
+    def gone(inverter_id: str) -> bool:
+        place = store.place(inverter_id) or {}
+        return inverter_id not in here and place.get("entryId") not in living
+
+    store.forget_ends(gone)
+    await store.forget_refused(gone)
     for inverter_id, holds in open_holds.items():
         if inverter_id in here:
             continue

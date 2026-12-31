@@ -99,6 +99,21 @@ def _create_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _from_second(second_iso: str) -> str:
+    """A bound in whole seconds for a comparison with `readings_raw.ts`.
+
+    SQLite compares the times as text, and most have a fraction: "10.3Z" is
+    before "10Z". Without its "Z" the bound is before each time of its own
+    second and after each earlier one, for both `ts >=` and `ts <`.
+    """
+    return second_iso.removesuffix("Z")
+
+
+def _hours_from(second_iso: str, hours: int) -> str:
+    at = datetime.fromisoformat(second_iso) + timedelta(hours=hours)
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _median_gap_seconds(ts_list: list[str]) -> float | None:
     """Return the median gap in seconds between consecutive timestamps.
 
@@ -374,19 +389,18 @@ class ReadingStore:
         hours = days = 0
         try:
             # COMPLETED hours: group raw rows whose hour < current hour
-            cur = conn.execute(
-                "SELECT inverter_id, ts, payload FROM readings_raw ORDER BY inverter_id, ts"
-            )
             buckets: dict[tuple[str, str], list[dict]] = {}
-            for r in cur.fetchall():
-                hour = self._hour_of(r["ts"])
-                if hour >= cur_hour:
-                    continue
-                buckets.setdefault((r["inverter_id"], hour), []).append(
-                    {"payload": json.loads(r["payload"])}
-                )
+            of_cut_days: dict[tuple[str, str], dict] = {}
+            for inv, start, rows_of_day in self._rows_by_local_day(conn, tz_name):
+                stored = self._stored_of_cut_day(conn, inv, start, rows_of_day)
+                of_cut_days |= {(inv, hour): energy for hour, energy in stored.items()}
+                for ts, payload in rows_of_day:
+                    if (hour := self._hour_of(ts)) < cur_hour:
+                        buckets.setdefault((inv, hour), []).append({"payload": payload})
             for (inv, hour), rows in buckets.items():
-                agg = _r.aggregate(rows)
+                agg = _r.aggregate_hour(rows)
+                self._keep_energy_of_whole_hour(conn, inv, hour, agg)
+                _r.keep_counters(agg["energy"], of_cut_days.get((inv, hour), {}))
                 conn.execute(
                     "INSERT OR REPLACE INTO readings_hourly "
                     "(inverter_id, hour_start, sample_count, avgs, peaks, energy) "
@@ -407,7 +421,14 @@ class ReadingStore:
                 "FROM readings_hourly"
             )
             dbuckets: dict[tuple[str, str], list[dict]] = {}
+            # The first hour with each daily counter of each inverter.
+            counted_from: dict[tuple[str, str], str] = {}
             for r in cur.fetchall():
+                for counter in _r.INTEGRALS:
+                    if f'"{counter}"' in r["energy"]:
+                        key = (r["inverter_id"], counter)
+                        first = counted_from.get(key, r["hour_start"])
+                        counted_from[key] = min(first, r["hour_start"])
                 day = self._day_of(r["hour_start"], tz_name)
                 if day >= cur_day:
                     continue
@@ -420,7 +441,9 @@ class ReadingStore:
                     }
                 )
             for (inv, day), hrows in dbuckets.items():
-                agg = _r.merge_hourly(hrows)
+                day_start, _ = local_day_window(day, tz_name)
+                told = {c for (i, c), at in counted_from.items() if i == inv and at < day_start}
+                agg = _r.merge_day(hrows, told=told)
                 conn.execute(
                     "INSERT OR REPLACE INTO readings_daily "
                     "(inverter_id, day, sample_count, avgs, peaks, energy) "
@@ -439,6 +462,150 @@ class ReadingStore:
             return {"hours": hours, "days": days}
         finally:
             conn.close()
+
+    def _rows_by_local_day(self, conn, tz_name: str | None):
+        """All raw rows as `(inverter, start, [(ts, payload)])` of each local day,
+        without the totals of the day before."""
+        inv, start, end = None, "", ""
+        day: list[tuple[str, dict]] = []
+        for r in conn.execute(
+            "SELECT inverter_id, ts, payload FROM readings_raw ORDER BY inverter_id, ts"
+        ).fetchall():
+            if r["inverter_id"] != inv or r["ts"] >= _from_second(end):
+                if day:
+                    yield inv, start, self._without_yesterday(conn, inv, start, day)
+                inv, day = r["inverter_id"], []
+                start, end = local_day_window(local_day_of(r["ts"], tz_name), tz_name)
+            day.append((r["ts"], json.loads(r["payload"])))
+        if day:
+            yield inv, start, self._without_yesterday(conn, inv, start, day)
+
+    def _rows_of_day(self, conn, inverter_id: str, start: str, end: str) -> list[tuple[str, dict]]:
+        """The raw rows of the local day from `start` to `end`, as above."""
+        cur = conn.execute(
+            "SELECT ts, payload FROM readings_raw "
+            "WHERE inverter_id = ? AND ts >= ? AND ts < ? ORDER BY ts",
+            (inverter_id, _from_second(start), _from_second(end)),
+        )
+        day = [(r["ts"], json.loads(r["payload"])) for r in cur.fetchall()]
+        return self._without_yesterday(conn, inverter_id, start, day)
+
+    @staticmethod
+    def _without_yesterday(
+        conn, inverter_id: str, start: str, day: list[tuple[str, dict]]
+    ) -> list[tuple[str, dict]]:
+        """`rollup.drop_totals_of_yesterday` of the local day that begins at `start`."""
+        from . import rollup as _r
+
+        a_day_ago = _hours_from(start, -24)
+        # A stored hour serves when the raw rows before `start` are pruned.
+        totals: dict[str, float] = {}
+        for r in conn.execute(
+            "SELECT energy FROM readings_hourly "
+            "WHERE inverter_id = ? AND hour_start >= ? AND hour_start < ? ORDER BY hour_start",
+            (inverter_id, a_day_ago, start),
+        ):
+            totals |= json.loads(r["energy"])
+        last = conn.execute(
+            "SELECT payload FROM readings_raw "
+            "WHERE inverter_id = ? AND ts >= ? AND ts < ? ORDER BY ts DESC LIMIT 100",
+            (inverter_id, _from_second(a_day_ago), _from_second(start)),
+        ).fetchall()
+        totals |= _r.last_totals([json.loads(r["payload"]) for r in reversed(last)])
+        until = _from_second(_hours_from(start, _r.RESET_WINDOW_HOURS))
+        _r.drop_totals_of_yesterday(day, totals, until)
+        return day
+
+    def _stored_of_cut_day(
+        self, conn, inverter_id: str, start: str, day: list[tuple[str, dict]]
+    ) -> dict[str, dict]:
+        """The stored energy, by hour, of the local day that begins at `start`,
+        when the prune has taken its first raw rows. What is left may look like
+        another day: a counter that started again at night has lost its first low
+        readings. So a day keeps the counters that whole hours gave it."""
+        if not day:
+            return {}
+        first = self._hour_of(start)
+        # A cut hour is stored again with the readings that are left, so its count
+        # alone shows the cut only once. The hour before the day has none left.
+        cut = conn.execute(
+            "SELECT 1 FROM (SELECT hour_start, sample_count, "
+            "(SELECT COUNT(*) FROM readings_raw r WHERE r.inverter_id = h.inverter_id "
+            "AND r.ts >= substr(h.hour_start, 1, 14) "
+            "AND r.ts < substr(h.hour_start, 1, 14) || '~') AS n "
+            "FROM readings_hourly h WHERE inverter_id = ? AND hour_start <= ? AND hour_start >= "
+            "COALESCE((SELECT MAX(hour_start) FROM readings_hourly "
+            "WHERE inverter_id = ? AND hour_start < ? AND hour_start >= ?), ?)) "
+            "WHERE n = 0 OR (hour_start >= ? AND sample_count > n) LIMIT 1",
+            (
+                inverter_id,
+                self._hour_of(day[0][0]),
+                inverter_id,
+                first,
+                _hours_from(start, -24),
+                first,
+                first,
+            ),
+        ).fetchone()
+        if cut is None:
+            return {}
+        rows = conn.execute(
+            "SELECT hour_start, energy FROM readings_hourly "
+            "WHERE inverter_id = ? AND hour_start >= ? AND hour_start <= ?",
+            (inverter_id, first, self._hour_of(day[-1][0])),
+        )
+        return {r["hour_start"]: json.loads(r["energy"]) for r in rows}
+
+    @staticmethod
+    def _told_counters(conn, inverter_id: str, before: str) -> set[str]:
+        """The daily counters that the inverter told in an hour before `before`.
+        An hour never has a computed one."""
+        from . import rollup as _r
+
+        return {
+            counter
+            for counter in _r.INTEGRALS
+            if conn.execute(
+                "SELECT 1 FROM readings_hourly WHERE inverter_id = ? AND hour_start < ? "
+                "AND instr(energy, ?) LIMIT 1",
+                (inverter_id, before, f'"{counter}"'),
+            ).fetchone()
+        }
+
+    @staticmethod
+    def _keep_energy_of_whole_hour(conn, inverter_id: str, hour: str, agg: dict) -> None:
+        """The prune cuts an hour of raw rows in two, and the next roll-up folds
+        what is left of it. The computed energy stays that of the whole hour."""
+        from . import rollup as _r
+
+        computed = [i for i in _r.INTEGRALS.values() if i.name in agg["energy"]]
+        if not computed:
+            return
+        stored = conn.execute(
+            "SELECT avgs, energy FROM readings_hourly "
+            "WHERE inverter_id = ? AND hour_start = ? AND sample_count > ?",
+            (inverter_id, hour, agg["sample_count"]),
+        ).fetchone()
+        if stored is None:
+            return
+        whole = {"avgs": json.loads(stored["avgs"]), "energy": json.loads(stored["energy"])}
+        for integral in computed:
+            if (kwh := _r.hour_kwh(whole, integral)) is not None:
+                agg["energy"][integral.name] = kwh
+
+    def _merge_running_day(
+        self, conn, inverter_id: str, buckets: dict[str, list[dict]], start: str, now_iso: str
+    ) -> dict:
+        """The local day that begins at `start`, from the raw rows of its hours."""
+        from . import rollup as _r
+
+        hours = {hour: _r.aggregate_hour(rows) for hour, rows in sorted(buckets.items())}
+        running = self._hour_of(now_iso)
+        return _r.merge_day(
+            list(hours.values()),
+            told=self._told_counters(conn, inverter_id, start),
+            whole=[agg for hour, agg in hours.items() if hour < running],
+        )
 
     def _next_day(self, day: str) -> str:
         from datetime import timedelta
@@ -494,10 +661,17 @@ class ReadingStore:
                 "FROM readings_hourly"
             )
             dbuckets: dict[tuple[str, str], list[dict]] = {}
+            # The first hour with each daily counter of each inverter.
+            counted_from: dict[tuple[str, str], str] = {}
             earliest_hour: str | None = None
             for r in cur.fetchall():
                 if earliest_hour is None or r["hour_start"] < earliest_hour:
                     earliest_hour = r["hour_start"]
+                for counter in _r.INTEGRALS:
+                    if f'"{counter}"' in r["energy"]:
+                        key = (r["inverter_id"], counter)
+                        first = counted_from.get(key, r["hour_start"])
+                        counted_from[key] = min(first, r["hour_start"])
                 day = self._day_of(r["hour_start"], tz_name)
                 if day >= cur_day:
                     continue
@@ -542,7 +716,9 @@ class ReadingStore:
                     (floor_day, cur_day),
                 )
                 for (inv, day), hrows in dbuckets.items():
-                    agg = _r.merge_hourly(hrows)
+                    day_start, _ = local_day_window(day, tz_name)
+                    told = {c for (i, c), at in counted_from.items() if i == inv and at < day_start}
+                    agg = _r.merge_day(hrows, told=told)
                     conn.execute(
                         "INSERT OR REPLACE INTO readings_daily "
                         "(inverter_id, day, sample_count, avgs, peaks, energy) "
@@ -628,21 +804,20 @@ class ReadingStore:
             if rows:
                 return rows
             # Fallback: aggregate today's raw (daily row not rolled up yet).
-            from . import rollup as _r
-
             day_start, next_day_start = local_day_window(day, tz_name)
-            cur = conn.execute(
-                "SELECT inverter_id, payload FROM readings_raw WHERE ts >= ? AND ts < ?",
-                (day_start, next_day_start),
-            )
-            buckets: dict[str, list[dict]] = {}
-            for r in cur.fetchall():
-                buckets.setdefault(r["inverter_id"], []).append(
-                    {"payload": json.loads(r["payload"])}
-                )
+            inverters = conn.execute(
+                "SELECT DISTINCT inverter_id FROM readings_raw WHERE ts >= ? AND ts < ?",
+                (_from_second(day_start), _from_second(next_day_start)),
+            ).fetchall()
+            buckets: dict[str, dict[str, list[dict]]] = {}
+            for (inv,) in inverters:
+                hours = buckets.setdefault(inv, {})
+                for ts, payload in self._rows_of_day(conn, inv, day_start, next_day_start):
+                    hours.setdefault(self._hour_of(ts), []).append({"payload": payload})
+            now_iso = datetime.now(UTC).isoformat()
             out = []
-            for inv, rws in buckets.items():
-                agg = _r.aggregate(rws)
+            for inv, hours in buckets.items():
+                agg = self._merge_running_day(conn, inv, hours, day_start, now_iso)
                 out.append(
                     {
                         "inverterId": inv,
@@ -708,19 +883,16 @@ class ReadingStore:
         day_start, next_day_start = local_day_window(day, tz_name)
         conn = _connect(self._db_path)
         try:
-            cur = conn.execute(
-                "SELECT ts, payload FROM readings_raw "
-                "WHERE inverter_id = ? AND ts >= ? AND ts < ? ORDER BY ts",
-                (inverter_id, day_start, next_day_start),
-            )
             # Mirror _rollup_sync's bucket construction so the numbers match.
             buckets: dict[str, list[dict]] = {}
-            for r in cur.fetchall():
-                hour = self._hour_of(r["ts"])
-                buckets.setdefault(hour, []).append({"payload": json.loads(r["payload"])})
+            rows = self._rows_of_day(conn, inverter_id, day_start, next_day_start)
+            stored = self._stored_of_cut_day(conn, inverter_id, day_start, rows)
+            for ts, payload in rows:
+                buckets.setdefault(self._hour_of(ts), []).append({"payload": payload})
             result = []
             for hour in sorted(buckets):
                 agg = _r.aggregate(buckets[hour])
+                _r.keep_counters(agg["energy"], stored.get(hour, {}))
                 result.append(
                     {
                         "hour": hour,
@@ -759,15 +931,9 @@ class ReadingStore:
         day_start, next_day_start = local_day_window(day, tz_name)
         conn = _connect(self._db_path)
         try:
-            cur = conn.execute(
-                "SELECT ts, payload FROM readings_raw "
-                "WHERE inverter_id = ? AND ts >= ? AND ts < ? ORDER BY ts",
-                (inverter_id, day_start, next_day_start),
-            )
             buckets: dict[str, list[dict]] = {}
-            for r in cur.fetchall():
-                bucket = self._five_min_of(r["ts"])
-                buckets.setdefault(bucket, []).append({"payload": json.loads(r["payload"])})
+            for ts, payload in self._rows_of_day(conn, inverter_id, day_start, next_day_start):
+                buckets.setdefault(self._five_min_of(ts), []).append({"payload": payload})
             result = []
             for bucket in sorted(buckets):
                 agg = _r.aggregate(buckets[bucket])
@@ -845,8 +1011,6 @@ class ReadingStore:
         """
         from datetime import datetime, timedelta
 
-        from . import rollup as _r
-
         if now_iso is None:
             now_iso = datetime.now(UTC).isoformat()
         today = self._day_of(now_iso, tz_name)
@@ -889,18 +1053,13 @@ class ReadingStore:
                 # sub-second ts (e.g. "...T23:59:59.743Z"), so an inclusive
                 # "<= T23:59:59Z" bound would drop the day's last second.
                 day_start, next_day_start = local_day_window(today, tz_name)
-                cur = conn.execute(
-                    "SELECT ts, payload FROM readings_raw "
-                    "WHERE inverter_id = ? AND ts >= ? AND ts < ? ORDER BY ts",
-                    (inverter_id, day_start, next_day_start),
-                )
                 buckets: dict[str, list[dict]] = {}
-                for r in cur.fetchall():
-                    hour = self._hour_of(r["ts"])
-                    buckets.setdefault(hour, []).append({"payload": json.loads(r["payload"])})
+                for ts, payload in self._rows_of_day(conn, inverter_id, day_start, next_day_start):
+                    buckets.setdefault(self._hour_of(ts), []).append({"payload": payload})
                 if buckets:
-                    hour_aggs = [_r.aggregate(buckets[h]) for h in sorted(buckets)]
-                    daily_agg = _r.merge_hourly(hour_aggs)
+                    daily_agg = self._merge_running_day(
+                        conn, inverter_id, buckets, day_start, now_iso
+                    )
                     result.append({"day": today, **daily_agg})
 
             result.sort(key=lambda r: r["day"])
@@ -1477,7 +1636,7 @@ class ReadingStore:
             conn.executemany(
                 "UPDATE readings_raw SET sync_state='skipped' "
                 "WHERE inverter_id = ? AND ts < ? AND sync_state IN ('pending','failed')",
-                [(inv, until) for inv in sorted(set(inverter_ids) | set(boxes))],
+                [(inv, _from_second(until)) for inv in sorted(set(inverter_ids) | set(boxes))],
             )
             conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
@@ -1538,13 +1697,18 @@ class ReadingStore:
     def _drop_removed_history_sync(self, device_id: str, bounds: dict[str, str]) -> int:
         """Delete a removed entry's finished upload: its state, and the raw rows
         of each inverter in `bounds` from before its bound. Rows from the bound
-        on were never the removed station's to send. Returns the rows deleted."""
+        on were never the removed station's to send. Returns the rows deleted.
+
+        Compared without the "Z", which sorts after a fraction: "10.5Z" would be
+        before "10Z". `_from_second` is not enough here: the bound of a removal
+        has a fraction, and the row "10Z" would be after the bound "10.5"."""
         conn = _connect(self._db_path)
         try:
             deleted = 0
             for inv, bound in sorted(bounds.items()):
                 cur = conn.execute(
-                    "DELETE FROM readings_raw WHERE inverter_id = ? AND ts < ?", (inv, bound)
+                    "DELETE FROM readings_raw WHERE inverter_id = ? AND rtrim(ts, 'Z') < ?",
+                    (inv, bound.rstrip("Z")),
                 )
                 deleted += cur.rowcount
             conn.execute("DELETE FROM meta WHERE key = ?", (self._history_key(device_id),))

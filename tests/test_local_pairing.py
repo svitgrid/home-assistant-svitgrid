@@ -35,12 +35,14 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.svitgrid import stick_issues
 from custom_components.svitgrid.const import (
     DOMAIN,
     LOCAL_PAIRING_GRANT,
     MAX_INVERTERS,
     PAIRING_CODE_ALPHABET,
 )
+from custom_components.svitgrid.eybond_at.setup import DiscoveredStick, Misfit
 from custom_components.svitgrid.http_views import (
     SvitgridHelloView,
     SvitgridLocalPresetsView,
@@ -403,6 +405,56 @@ async def test_the_entry_carries_the_grant_and_the_inverters_by_app_id(
     assert relay["preset_id"] == "deye-sg04lp3-solarman-v1"
     assert relay["brand"] == "Deye"
     assert relay["name"] == "Second"
+
+
+@pytest.mark.parametrize(("size", "inputs"), [(7200, 1), (8200, 1), (10200, 2)])
+@pytest.mark.parametrize("fits", [True, False], ids=["the chosen size", "another size"])
+async def test_a_larger_anern_of_an_island_is_judged_by_its_stick(
+    hass: HomeAssistant, enable_custom_integrations, size, inputs, fits
+) -> None:
+    """Without the cloud, the preset is the bundled one. The stick is chosen
+    after the pairing (svitgrid D-3743)."""
+    pn, model_id = "E50000200000000001", f"anern_evo_{size}"
+    asked = []
+
+    async def search(_hass, *, misfits_out, model_id, **_kw):
+        asked.append(model_id)
+        if fits:
+            return [DiscoveredStick(pn, "10.0.0.9", 48)]
+        misfits_out.append(Misfit("size", pn, 48.0, "anern_evo_6200"))
+        return []
+
+    flow = "custom_components.svitgrid.config_flow."
+    preset = f"anern-evo-{size}-smartess-v1"
+    claimed = [{"inverterId": "local-anern", "name": "Anern", "presetId": preset}]
+    with (
+        _cloud(reachable=False),
+        patch(flow + "discover_collectors", search),
+        patch(flow + "default_local_ip", return_value="10.0.0.2"),
+    ):
+        result = await _start_flow(hass)
+        body = _pair_body(_code(hass), presetId=preset, inverters=claimed)
+        answer = _body(await _pair(hass, result["flow_id"], body))
+        assert [i["modelId"] for i in answer["inverters"]] == [model_id]
+        entry = hass.config_entries.async_entries(DOMAIN)[0]
+        (saved,) = entry.data["inverters"]
+        assert entry.data["local_only"] is True
+        assert (saved["model"], saved["pv_strings"]) == (f"EVO-{size}", inputs)
+        assert stick_issues.without_stick([saved]) == [saved]
+
+        options = hass.config_entries.options
+        form = await options.async_init(entry.entry_id)
+        for step in ({"next_step_id": "edit_inverter"}, {"inverter_id": "local-anern"}):
+            form = await options.async_configure(form["flow_id"], step)
+            await hass.async_block_till_done()
+        assert asked == [model_id]
+        assert form["step_id"] == ("eybond_collector" if fits else "eybond_wrong_size")
+        if fits:
+            await options.async_configure(form["flow_id"], {"collector_pn": pn})
+            await hass.async_block_till_done()
+    config = entry.data["inverters"][0].get("harvest_config") or {}
+    want = (model_id, pn) if fits else (None, None)
+    assert (config.get("model_id"), config.get("collector_pn")) == want
 
 
 async def test_the_code_stops_being_published_after_an_approved_claim(

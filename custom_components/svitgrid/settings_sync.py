@@ -735,6 +735,7 @@ async def read_settings_snapshot(
     *,
     eybond_hub=None,
     errors_out: list[str] | None = None,
+    refused_out: list[str] | None = None,
 ) -> dict | None:
     """Read one non-Deye inverter's settings into a snapshot, or None.
 
@@ -746,6 +747,9 @@ async def read_settings_snapshot(
     An SMG II inverter is read through the EyBond collector that reports its
     serial on ``eybond_hub``, an Anern through the executor that also writes to
     it, and every other kind over the harvest transport.
+
+    ``refused_out`` gets the charge list that showed another inverter than the
+    stored Anern.
     """
 
     def fail(reason: str) -> None:
@@ -761,6 +765,8 @@ async def read_settings_snapshot(
             body = await read()
         except Exception as exc:  # noqa: BLE001 — nothing partial is kept
             fail(str(exc) or type(exc).__name__)
+            if refused_out is not None and (reply := getattr(exc, "charge_list", None)):
+                refused_out.append(reply)
             return None
     elif plan.kind == "smg":
         if eybond_hub is None:
@@ -950,11 +956,41 @@ async def sync_inverter_once(
             else None
         )
         read_errors: list[str] = []
+        refused: list[str] = []
         snapshot = await read_settings_snapshot(
-            hass, plan, inverter_id, model_id, cfg, eybond_hub=eybond_hub, errors_out=read_errors
+            hass,
+            plan,
+            inverter_id,
+            model_id,
+            cfg,
+            eybond_hub=eybond_hub,
+            errors_out=read_errors,
+            refused_out=refused,
         )
         if snapshot is None:
             _note_read_failure(inverter_id, model_id, cfg, read_errors, failing)
+            if (
+                refused
+                and cloud_ingest_enabled
+                and api_key
+                and (
+                    entry is None
+                    or _still_bound(
+                        entry, api_key, inverter_id, model_id, cfg["collector_pn"], "collector_pn"
+                    )
+                )
+            ):
+                await _upload_refused_list(
+                    api_client,
+                    api_key,
+                    inverter_id,
+                    model_id,
+                    refused[0],
+                    cache,
+                    now,
+                    heartbeat_s,
+                    backoff_until,
+                )
             return False
         _note_read_success(inverter_id, failing)
         # For the cloud alone: it is neither stored nor served here.
@@ -1147,6 +1183,31 @@ async def _upload_srne(
         now,
         heartbeat_s,
         backoff_until,
+    )
+
+
+async def _upload_refused_list(
+    api_client, api_key, inverter_id, model_id, reply, cache, now, heartbeat_s, backoff_until
+) -> None:
+    """Tell the API the charge list that refused the inverter, so that no event
+    and no other host opens the settings of an EVO-4200 on it (svitgrid D-3743).
+
+    The body has no ``qpiri``, so an API without the rule stores nothing. The
+    API keeps the list and answers 409, which must not hold back the next copy
+    of the settings.
+    """
+
+    async def post(**kw) -> bool:
+        try:
+            return await api_client.sync_pi30_settings(**kw)
+        except SettingsSyncRejected as exc:
+            if exc.status != 409:
+                raise
+            return True
+
+    body = {"protocol": "pi30", "qmuchgcr": reply}
+    await _upload_body(
+        post, api_key, inverter_id, model_id, body, cache, now, heartbeat_s, backoff_until
     )
 
 

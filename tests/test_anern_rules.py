@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -137,7 +138,12 @@ class FakeRules(Pi30RuleExecutor):
 
     def __init__(self, answer=(True, {"settings": {}})):
         super().__init__(
-            hub=None, pn=PN, model_id=MODEL, inverter_id="i", holds=None, now_ms=lambda: NOW
+            hub=None,
+            pn=PN,
+            model_id=MODEL,
+            inverter_id="i",
+            holds=Pi30HoldStore(""),
+            now_ms=lambda: NOW,
         )
         self.answer, self.ran = answer, []
 
@@ -545,6 +551,91 @@ def test_a_choice_on_another_unit_leaves_the_record_of_the_old_one(tmp_path):
     assert stick.setters == ["MCHGC080", "MCHGC070"]
 
 
+ZERO_QID, OTHER_QID, REAL_QID = "0" * 14, "11111111111111", "96332309100452"
+# During a hold of cmd-1. None is the deadline.
+DURING_A_HOLD = {
+    "deadline": None,
+    "restore": ("cmd-9", *current_back("cmd-1")),
+    "set": ("cmd-2", *current(70)),
+}
+
+
+async def in_a_hold(executor, clock, command):
+    if command is not None:
+        return await executor.run_rule(*command)
+    clock.now_ms += HOUR
+    return await executor.check_deadline(CURRENT)
+
+
+@pytest.mark.parametrize("command", DURING_A_HOLD.values(), ids=DURING_A_HOLD)
+def test_max_charge_current_zero_qid_is_not_read_and_keeps_the_hold(tmp_path, command):
+    """An inverter that is still starting can give it with a good QPIRI."""
+
+    async def scenario(_bench, stick, start, clock):
+        await start().dispatch_rule("cmd-1", *current(80))
+        stick.replies["QID"] = ZERO_QID
+        parts = await in_a_hold(start(), clock, command)
+        assert parts == {"ok": False, "error": "pi30_not_read"}
+        hold, ended = await saved(tmp_path)
+        assert (hold.cmd_id, hold.qid, ended) == ("cmd-1", REAL_QID, ())
+        assert hold.rows["maxChargeCurrent"].prior == 60
+        assert stick.setters == ["MCHGC080"]
+        stick.replies["QID"] = REAL_QID
+        assert (await in_a_hold(start(), clock, command))["ok"]
+
+    station(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("name", ["deadline", "restore"])
+def test_max_charge_current_other_qid_still_ends_the_hold(tmp_path, name):
+    async def scenario(_bench, stick, start, clock):
+        await start().dispatch_rule("cmd-1", *current(80))
+        stick.replies["QID"] = OTHER_QID
+        parts = await in_a_hold(start(), clock, DURING_A_HOLD[name])
+        assert parts["error"] == "pi30_identity_changed"
+        assert await saved(tmp_path) == (None, ("cmd-1",))
+
+    assert station(tmp_path, scenario).setters == ["MCHGC080"]
+
+
+@pytest.mark.parametrize("from_file", [False, True])
+def test_max_charge_current_set_zero_qid_does_not_name_the_unit(tmp_path, from_file):
+    """Else the real QID would later look like another inverter. `from_file`: an
+    earlier version saved the zeros."""
+
+    async def scenario(_bench, stick, start, clock):
+        stick.replies["QID"] = ZERO_QID
+        await start().dispatch_rule("cmd-1", *current(80))
+        if from_file:
+            hold, ended = await saved(tmp_path)
+            store = store_at(tmp_path / "holds.db")
+            await store.save(INVERTER, CURRENT, replace(hold, qid=ZERO_QID), ended)
+        assert (await saved(tmp_path))[0].qid is None
+        stick.replies["QID"] = REAL_QID
+        clock.now_ms += HOUR
+        assert (await start().check_deadline(CURRENT))["ok"]
+
+    assert station(tmp_path, scenario).setters == ["MCHGC080", "MCHGC060"]
+
+
+def test_a_choice_after_a_zero_qid_still_moves_the_saved_value(tmp_path):
+    async def scenario(_bench, stick, start, clock):
+        await start().dispatch_rule("cmd-1", *current(80))
+        stick.replies["QID"] = ZERO_QID
+        executor = start()
+        assert (await executor.write("maxChargeCurrent", 70))["windowCmdId"] == "cmd-1"
+        stick.replies["QID"] = REAL_QID
+        assert (await executor.write("buzzer", 0))["ok"], "the real QID is not another one"
+        stick.replies["QID"] = ZERO_QID
+        result = await executor.write("buzzer", 1)
+        assert result["error"] == "pi30_not_read"
+        stick.replies["QID"] = REAL_QID
+        clock.now_ms += HOUR
+        await executor.check_deadline(CURRENT)
+
+    assert "MCHGC060" not in station(tmp_path, scenario).setters
+
+
 def test_a_write_of_another_setting_says_nothing_about_a_hold(tmp_path):
     async def scenario(_bench, _stick, start, _clock):
         executor = start()
@@ -631,6 +722,48 @@ def test_no_restore_writes_solar_only_or_full(tmp_path):
             assert (await executor.check_deadline(family))["skipped"] == "superseded"
 
     assert station(tmp_path, scenario).setters == []
+
+
+@pytest.mark.parametrize("held", ["0", "3"])
+@pytest.mark.parametrize("name", ["battery_first", "grid_charge"])
+def test_no_profile_replaces_solar_as_the_charger(tmp_path, held, name):
+    """Some units read 3 for solar first. Nobody knows a way back to it."""
+
+    async def scenario(_bench, _stick, start, _clock):
+        ok, answer = await start().dispatch_rule("cmd-1", *profile(name))
+        assert (ok, answer["error"]) == (False, "pi30_cso_unavailable")
+        assert (answer["key"], answer["held"]) == ("chargerPriority", int(held))
+        assert await saved(tmp_path, PRIORITY) == (None, ())
+
+    stick = AnernStick()
+    stick.fields[17] = held
+    assert station(tmp_path, scenario, stick).setters == []
+
+
+@pytest.mark.parametrize("by_the_cloud", [False, True])
+def test_a_saved_3_is_not_written_back_and_is_named(tmp_path, by_the_cloud):
+    """A record of a version that let a profile replace it."""
+
+    async def scenario(_bench, stick, start, clock):
+        rows = {"outputPriority": Row(1, (2,)), "chargerPriority": Row(3, (2,))}
+        store = store_at(tmp_path / "holds.db")
+        await store.save(INVERTER, PRIORITY, Hold("cmd-1", NOW + HOUR, rows), ())
+        stick.fields[16], stick.fields[17] = "2", "2"
+        clock.now_ms += HOUR
+        if by_the_cloud:
+            prev = {"protocol": "pi30_vmii", "outputPriority": 1, "chargerPriority": 3}
+            payload = {"inverterId": INVERTER, "profile": "battery_first", "prev": prev}
+            ok, parts = await start().dispatch_rule(
+                "cmd-9", "restore_priority_profile", payload | {"cmdId": "cmd-1"}
+            )
+            assert ok
+        else:
+            parts = await start().check_deadline(PRIORITY)
+        assert parts["left"] == {"chargerPriority": 2}
+        assert parts["settings"] == {"outputPriority": 1, "chargerPriority": 2}
+        assert await saved(tmp_path, PRIORITY) == (None, ("cmd-1",))
+
+    assert station(tmp_path, scenario).setters == ["POP01"]
 
 
 def test_a_restore_that_lands_on_a_third_value_is_tried_again(tmp_path):

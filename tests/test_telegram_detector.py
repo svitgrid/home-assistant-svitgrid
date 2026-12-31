@@ -200,3 +200,14 @@ def test_battery_alert_without_soc_fires_nothing():
     state, alerts = evaluate({}, "hh1", "inv1", {"gridPresent": True, "batterySoc": 25}, t0)
     _, alerts = evaluate(state, "hh1", "inv1", {"gridPresent": True}, t0 + MIN_MS)
     assert alerts == []
+
+
+@pytest.mark.parametrize(("mains", "alerted"), [(False, ["outage"]), (True, [])])
+def test_an_outage_at_an_spi_needs_its_mains_flag(mains, alerted):
+    """An Anern SPI sends no grid power and no frequency (svitgrid D-3743)."""
+    t0 = 1_793_181_600_000
+    up = {"gridVoltage": 230, "mainsPresent": True, "batterySoc": 70}
+    down = {"gridVoltage": 0, "mainsPresent": mains, "batterySoc": 70}
+    steps = [{"atMs": t0, "inverters": {"inv1": up}}]
+    steps += [{"atMs": t0 + n * MIN_MS, "inverters": {"inv1": down}} for n in range(1, 10)]
+    assert [alert.type for _, alert in _run(steps)[1]] == alerted

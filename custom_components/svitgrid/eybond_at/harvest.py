@@ -30,6 +30,7 @@ import logging
 import time
 from typing import Any
 
+from ..const import BATTERY_POWER_MEASURED
 from ..readings_publisher import (
     _DEFAULT_INTERVAL_S,
     _clamp_interval,
@@ -37,11 +38,14 @@ from ..readings_publisher import (
     assemble_payload,
     gate_payload,
 )
+from . import anern_input_2
 from .identity import UnknownPlatform
 from .pi30_reader import Pi30StickReader
 from .read_now import StickReadNow
 from .reader import EybondAtReader
 from .session import TransactionFailed
+from .spi import SPI_MODEL
+from .spi_reader import SpiStickReader
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,6 +82,8 @@ async def poll_once(*, reader, inverter_id: str, store) -> dict | None:
     register_map = getattr(reading, "register_map", None)
     core_fields = register_map.core_fields if register_map else ()
     missing = sorted(set(missing) | {f for f in core_fields if f not in payload})
+    if payload.get(BATTERY_POWER_MEASURED) is False:
+        missing = [f for f in missing if f != "batteryPower"]
     if missing:
         _LOGGER.debug("%s: gated, missing required fields %s", inverter_id, missing)
         return None
@@ -107,6 +113,7 @@ async def run_eybond_harvest_loop(
     hub,
     inverter_serial: str | None = None,
     collector_pn: str | None = None,
+    model_id: str | None = None,
     store,
     cadence,
     inverter_id: str,
@@ -122,7 +129,9 @@ async def run_eybond_harvest_loop(
     from the shared cadence holder each tick so the sender can adjust it, and
     any exception falls back to the default interval rather than spinning.
 
-    `collector_pn` names the stick of a PI30 inverter, which has no serial.
+    `collector_pn` names the stick of a PI30 inverter or an Anern SPI, which
+    have no serial. `model_id` is the stored one. It says which of the two it is,
+    and whether it has two solar inputs.
 
     `sleep` is injectable so tests can drive many ticks quickly. The cadence
     clamp has a 5 s floor, which is right in production and far too slow for a
@@ -138,7 +147,29 @@ async def run_eybond_harvest_loop(
         "stick" if collector_pn else "serial",
         route_id or "unset",
     )
-    make_reader = reader_factory or (Pi30StickReader if collector_pn else EybondAtReader)
+    # Kept here, so that a new connection does not begin its waits again.
+    input_2 = None
+    if collector_pn and model_id in anern_input_2.MODELS:
+        input_2 = anern_input_2.SolarInput2(model_id)
+
+    def pi30_reader(session) -> Pi30StickReader:
+        # The trigger gets the executor's `writes` after this loop has started.
+        return Pi30StickReader(session, input_2, lambda: read_now.writes if read_now else None)
+
+    is_spi = bool(collector_pn) and model_id == SPI_MODEL
+    make_reader = reader_factory or (
+        SpiStickReader if is_spi else pi30_reader if collector_pn else EybondAtReader
+    )
+
+    def session_now():
+        # A PI30 inverter behind the stick of an SPI is not read, nor is an SPI
+        # behind the stick of an EVO.
+        if is_spi:
+            return hub.spi_session_for_pn(collector_pn)
+        if collector_pn:
+            return hub.session_for_pn(collector_pn)
+        return hub.session_for(inverter_serial)
+
     current_session = None
     reader = None
     unknown_platform_logged = False
@@ -172,20 +203,18 @@ async def run_eybond_harvest_loop(
         finally:
             read_now.end_tick(waiters, outcome)
 
-    async def tick() -> float:
+    async def tick(*, regular: bool = True) -> float:
         """One poll. Returns the seconds until the next regular one."""
         nonlocal current_session, reader, unknown_platform_logged
         nonlocal first_reading_done, failed_first_polls
         next_sleep_s = _clamp_interval(float(cadence.interval_s))
+        if input_2 is not None and regular:
+            input_2.interval_s = next_sleep_s
         try:
             # Routed by the serial the COLLECTOR reports at register 186 --
             # never connection order, never IP. Order is whatever the
             # collectors do after a power cut, and a DHCP lease moves.
-            session = (
-                hub.session_for_pn(collector_pn)
-                if collector_pn
-                else hub.session_for(inverter_serial)
-            )
+            session = session_now()
             if session is not current_session:
                 # A different session is a different connection, and possibly
                 # a different device. A fresh reader re-identifies rather than
@@ -293,4 +322,4 @@ async def run_eybond_harvest_loop(
         deadline = time.monotonic() + next_sleep_s
         while alive() and (left := deadline - time.monotonic()) > 0:
             if await read_now.wait(left):
-                await tick()
+                await tick(regular=False)

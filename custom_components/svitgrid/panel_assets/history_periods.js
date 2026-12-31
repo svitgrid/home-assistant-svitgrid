@@ -152,6 +152,16 @@ export function collapseHourBuckets(buckets) {
   return out;
 }
 
+// Adds one inverter's `value` to the sum at `key` of `sums`. A missing value
+// counts as 0, but not with `gap` (`gaps` of the history answer): then `key`
+// stays empty until some inverter has a value for it, and the chart shows no 0
+// that nobody measured.
+export function addMeasured(sums, key, value, gap = false) {
+  const measured = typeof value === "number" && Number.isFinite(value);
+  if (!measured && gap) return;
+  sums.set(key, (sums.get(key) || 0) + (measured ? value : 0));
+}
+
 export function periodLabel(anchorStr, period) {
   if (period === "day") return anchorStr;
   if (period === "month") return anchorStr.slice(0, 7);

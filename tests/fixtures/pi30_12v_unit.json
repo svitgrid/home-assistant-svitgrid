@@ -1,0 +1,9 @@
+{
+  "comment": "The published replies of a PI30 unit on a 12 V battery (D-3743): a PowMr with a battery input of 12 or 24 V. No catalogue model is this unit. It is here because every other PI30 reply in this folder is of 24 or 48 V: a host must read 12 V as a battery, and must never take it for one of the Anern EVOs or judge it by their ranges. qflag is as published, with a character that is no letter.",
+  "source": "https://github.com/syssi/esphome-pipsolar, issue 231, Apache-2.0",
+  "ratedPowerW": 2300,
+  "packVoltage": 12,
+  "qpiri": "230.0 10.0 230.0 50.0 10.0 2300 2300 12.0 12.8 11.0 14.2 13.6 2 20 100 0 2 2 1 01 0 0 13.3 0 1",
+  "qmuchgcr": "010 020 030 040 050 060 070 080 090 100",
+  "qflag": "EauxyzDbjkv;"
+}

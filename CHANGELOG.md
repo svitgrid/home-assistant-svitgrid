@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.43.0 — 2026-12-31
+
+### Added
+- **More Anern inverters are read through their SmartESS Wi-Fi stick.** Six new
+  presets name the EVO-2000, EVO-3200, EVO-7200, EVO-8200 and EVO-10200, and
+  the SPI from 4 to 12 kW. Tested with simulated inverters only, not on a real
+  one (svitgrid D-3743).
+- **The EVO-8200 and EVO-10200 take settings, rules and calendar events**, as
+  the EVO-6200 does. Rules and events need a station that uses the Svitgrid
+  cloud. The EVO-2000, EVO-3200 and EVO-7200 show their readings and settings,
+  and nothing changes them. The SPI shows its readings only.
+- **The second solar input of an EVO-8200 or EVO-10200 is read.**
+- **The size of an Anern is checked.** An inverter that reports another size
+  than the model you chose is not saved, and the message says so.
+- **When the battery talks to an Anern through its BMS, the settings that the
+  BMS controls are locked.** If the BMS keeps your own value from coming back
+  after a rule, a repair notice says that.
+- **A Telegram daily report for an Anern EVO** on a station that works without
+  the cloud.
+- **A rule can wait before its end for another time than before its start** on a
+  station that works without the cloud. A rule without this setting runs as
+  before (svitgrid D-2700).
+
+### Changed
+- **On a station that works without the cloud, energy is computed from power
+  when the inverter has no counter for it.** This covers solar, house and
+  battery energy. Stored days that showed 0 kWh get their energy after the
+  update. An inverter with counters keeps its numbers.
+
+### Fixed
+- **Grid import and export of an inverter on a Svitgrid board now show on a
+  station that works without the cloud.** They appear from 14 days before the
+  update. Older days have no import and export, so a total for this month or
+  the previous month can cover only a part of it.
+- **Yesterday's total is no longer counted again after midnight** when the
+  inverter's clock is slow. Days that still have all their readings correct
+  themselves. Older days stay as they are.
+- **A MUST that runs the house from the battery is no longer shown as an
+  outage** while the grid is on. A MUST PV19 without a battery temperature no
+  longer shows 0 °C (svitgrid D-4322).
+- **The first and the last reading around a change are uploaded** when a
+  station's local history goes to the cloud, or when an inverter is removed
+  while its history is on its way.
+- **A board that asks Home Assistant for work never gets a reply that is too
+  long for it.** Such a reply could lose a command (svitgrid D-4377).
+- **An event on an Anern keeps your values when the inverter gives an unclear
+  answer**, for example while it starts after a power cut.
+- **The Svitgrid panel opens after an update** without a reload of the
+  browser's saved files.
+
 ## 0.42.0 — 2026-12-28
 
 ### Changed

@@ -1,0 +1,29 @@
+# Svitgrid HA Preset — Anern EVO-10200 (10.2 kW, 48 V battery), via its SmartESS/EyBond Wi-Fi stick.
+#
+# The add-on takes the stick over and reads the inverter itself (PI30 on the
+# wire), so `entityMap` is empty: no Home Assistant entity is in the path.
+# See docs/anenji-eybond-at.md.
+#
+# `modelId` tells the add-on which PI30 inverter to look for. A stick whose
+# inverter tells another battery voltage or size is not offered for it. It also
+# bounds the validation of the readings.
+#
+# Not measured on a real unit yet. Two solar inputs, as public replies of 10.2 kW
+# units show.
+#
+# The cloud must not have this preset before an add-on release with version
+# 0.43.0 is out: an older add-on cannot find the inverter.
+
+id: anern-evo-10200-smartess-v1
+version: "1"
+brand: Anern
+model: EVO-10200
+modelId: anern_evo_10200
+phases: 1
+hasBattery: true
+pvStrings: 2
+protocolId: home_assistant_eybond
+
+entityMap: {}
+
+commands: []

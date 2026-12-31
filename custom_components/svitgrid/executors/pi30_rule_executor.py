@@ -21,7 +21,8 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from ..eybond_at.pi30_line import printable
+from ..eybond_at.pi30_identity import is_another_by_charge_list
+from ..eybond_at.pi30_line import is_zero_qid, qid_of
 from ..eybond_at.pi30_rules import (
     FAMILIES,
     FAMILY_BY_NAME,
@@ -48,7 +49,7 @@ from ..eybond_at.pi30_rules import (
     refused_restore,
     stays_in_order,
 )
-from ..eybond_at.pi30_settings import ANERN_QMN, UnitView, same, step_for
+from ..eybond_at.pi30_settings import ANERN_QMN, UnitView, bms_refusal, same, step_for
 from ..pi30_holds import HoldsUnavailable, Pi30HoldStore
 from .pi30_stick_executor import (
     READ_BACKS,
@@ -147,6 +148,7 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         on_deadline: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
         on_back: Callable[[str, Iterable[str]], None] = lambda _cmd_id, _keys: None,
         on_lost: Callable[[Family, Hold], None] = lambda _family, _hold: None,
+        on_bms: Callable[[Hold, list[str]], None] = lambda _hold, _keys: None,
         **stick,
     ) -> None:
         super().__init__(**stick)
@@ -159,11 +161,15 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         self._on_back = on_back
         # Another inverter answers, so nobody gives the values of this hold back.
         self._on_lost = on_lost
+        # Which settings of this hold the battery's BMS has, at each try.
+        self._on_bms = on_bms
         self.tries: dict[str, Tries] = {}
         # The station was deleted: every hold is due, one that a rule is about
         # to begin too.
         self.leaving = False
         self.rules_at_work = 0
+        self._refused_list_loaded = False
+        self._times_forgotten = holds.times_forgotten(inverter_id)
         # By family: the hold and the error that was told last, and when.
         self._told_errors: dict[str, tuple[tuple, float]] = {}
 
@@ -300,6 +306,26 @@ class Pi30RuleExecutor(Pi30StickExecutor):
     async def _keep(self, family: Family, hold: Hold | None, ended: tuple[str, ...]) -> None:
         await self._holds.keep(self.inverter_id, family.name, hold, ended)
 
+    async def _load_refused_list(self) -> None:
+        if self._refused_list_loaded:
+            return
+        try:
+            kept = await self._holds.refused_list(self.inverter_id)
+        except HoldsUnavailable:
+            return
+        self._refused_list_loaded = True
+        # The model may have changed since then, so the list is judged again.
+        if self._refused_list is None and is_another_by_charge_list(self._model_id, kept):
+            self._refused_list = kept
+
+    async def _keep_refused_list(self, reply: str | None) -> None:
+        await super()._keep_refused_list(reply)
+        # From now on what this run saw counts, and not the file.
+        self._refused_list_loaded = True
+        # An inverter that went leaves no list, and a read may still run.
+        if self._holds.times_forgotten(self.inverter_id) == self._times_forgotten:
+            await self._holds.keep_refused_list(self.inverter_id, reply)
+
     async def _after_owner_write(self, key, result: dict[str, Any]) -> None:
         """The owner's own write, `already_held` included, moves the saved value."""
         family = family_of_key(key)
@@ -332,7 +358,7 @@ class Pi30RuleExecutor(Pi30StickExecutor):
     ) -> tuple[UnitView, str | None]:
         """The inverter and its QID. The record says which one it must be, not
         what this run of Home Assistant has seen: a new inverter starts fresh."""
-        qmn = await self._need(session, "QMN", run)
+        qmn = await self._need_qmn(session, run)
         if qmn is None:
             raise _Stop("pi30_not_read")
         if qmn != ANERN_QMN:
@@ -342,15 +368,21 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         if view is None:
             raise _Stop("pi30_not_read")
         if not view.is_model(self._model_id):
-            raise _OtherUnit
+            if view.names_an_evo():
+                raise _OtherUnit
+            # Such as the zeros of an inverter that is still starting. A hold
+            # ends only on proof of another one, so this is tried again.
+            raise _Stop("pi30_not_read")
         qflag = await self._want(session, "QFLAG", run)
         if known_qid is not None:
             qid = await self._need(session, "QID", run)
+            if is_zero_qid(qid):
+                raise _Stop("pi30_not_read")
         elif self._leaves_qid_unanswered():
             qid = None
         else:
             qid = await self._want(session, "QID", run)
-        return UnitView.of(qpiri, qflag, session.framing), printable(qid or "") or None
+        return UnitView.of(qpiri, qflag, session.framing), qid_of(qid)
 
     async def _write_key(
         self, session, key: str, value: float, run: _Run
@@ -396,6 +428,9 @@ class Pi30RuleExecutor(Pi30StickExecutor):
         hold, ended = await self._state(family)
         if own_id in ended:
             return {"ok": False, "skipped": "superseded"}
+        # Never in a restore: the owner's values go back to any inverter that
+        # passes for the one of the record.
+        await self._refuse_another_unit()
         read_told = hold is None and named_id(payload) not in ended
         command = read_set(family, payload, self._now_ms(), read_told=read_told)
         job = _Set(command, own_id, _Run(ends_at=_now() + RULE_S))
@@ -633,6 +668,10 @@ class Pi30RuleExecutor(Pi30StickExecutor):
                 self._on_lost(family, hold)
                 await self._keep(family, None, over)
             raise
+        if hold is not None:
+            on_bms = [key for key in hold.rows if bms_refusal(self._model_id, key, unit)]
+            self._holds.note_bms(self.inverter_id, family.name, hold.cmd_id, on_bms)
+            self._on_bms(hold, on_bms)
         rows = hold.rows if hold is not None else told
         if hold is None and (refused := refused_restore(self._model_id, rows, unit)):
             return _failed(family, refused.code, refused.key, unit, unit.held(refused.key))

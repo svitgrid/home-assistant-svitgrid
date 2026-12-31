@@ -25,7 +25,8 @@ import {
   periodFetchSpec,
   periodLabel,
   collapseHourBuckets,
-} from "./history_periods.js";
+  addMeasured,
+} from "./history_periods.js?h=176bc54b4b59"; // Its content hash: test_panel.py
 
 (function () {
   "use strict";
@@ -2463,10 +2464,13 @@ import {
             continue; // one inverter failing shouldn't blank the chart
           }
           const days = data && Array.isArray(data.days) ? data.days : [];
+          const gap = Boolean(data && data.gaps);
           for (const d of days) {
             if (typeof d.day !== "string") continue;
             const day = bucketKeyFor(d.day, this._period);
             if (isSources) {
+              const counters = ["dailyPvEnergy", "dailyGridImportEnergy", "dailyBatteryDischargeEnergy"];
+              if (gap && !counters.some((k) => d.energy && isNum(d.energy[k]))) continue;
               const prev = byDay.get(day) || { pv: 0, imp: 0, batt: 0 };
               const e = d.energy || {};
               prev.pv   += isNum(e.dailyPvEnergy)                ? e.dailyPvEnergy                : 0;
@@ -2488,8 +2492,7 @@ import {
                 byDay.set(day, []);
               }
             } else {
-              const v = d.energy && isNum(d.energy[metric]) ? d.energy[metric] : 0;
-              byDay.set(day, (byDay.get(day) || 0) + v);
+              addMeasured(byDay, day, d.energy && d.energy[metric], gap);
             }
           }
         }
@@ -3145,11 +3148,12 @@ import {
           // localHour, not the UTC hour in the bucket key. Collapse per
           // inverter first so a DST fall-back day's repeated local hour is
           // averaged rather than double-counted by the cross-inverter sum.
+          const gap = Boolean(data && data.gaps);
           for (const { hourIndex: hIdx, avgs } of collapseHourBuckets(hours)) {
-            pvByHour.set(hIdx,    (pvByHour.get(hIdx)   || 0) + (isNum(avgs.pvPower)      ? avgs.pvPower      : 0));
-            loadByHour.set(hIdx,  (loadByHour.get(hIdx) || 0) + (isNum(avgs.loadPower)    ? avgs.loadPower    : 0));
-            battByHour.set(hIdx,  (battByHour.get(hIdx) || 0) + (isNum(avgs.batteryPower) ? avgs.batteryPower : 0));
-            gridByHour.set(hIdx,  (gridByHour.get(hIdx) || 0) + (isNum(avgs.gridPower)    ? avgs.gridPower    : 0));
+            addMeasured(pvByHour,   hIdx, avgs.pvPower,      gap);
+            addMeasured(loadByHour, hIdx, avgs.loadPower,    gap);
+            addMeasured(battByHour, hIdx, avgs.batteryPower, gap);
+            addMeasured(gridByHour, hIdx, avgs.gridPower,    gap);
           }
         }
 

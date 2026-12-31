@@ -16,8 +16,7 @@ from homeassistant.helpers import issue_registry as ir
 
 from .bundled_presets import load_bundled_preset
 from .const import DOMAIN
-from .eybond_at.pi30_reader import PI30_MODELS
-from .eybond_at.setup import EYBOND_PRESET_PROTOCOL, is_eybond_harvest
+from .eybond_at.setup import EYBOND_PRESET_PROTOCOL, STICK_PN_MODELS, is_eybond_harvest
 
 
 def without_stick(inverters: list[dict]) -> list[dict]:
@@ -30,7 +29,7 @@ def without_stick(inverters: list[dict]) -> list[dict]:
             if config.get("inverter_serial") or config.get("collector_pn"):
                 return False
             # A lone Anenji needs no choice: the one connection is its own.
-            return len(collectors) > 1 or config.get("model_id") in PI30_MODELS
+            return len(collectors) > 1 or config.get("model_id") in STICK_PN_MODELS
         if config or inverter.get("entity_map") or not inverter.get("preset_id"):
             return False
         preset = load_bundled_preset(inverter["preset_id"])
@@ -66,11 +65,20 @@ def async_clear(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 @callback
 def async_value_left(
-    hass: HomeAssistant, inverter_id: str, cmd_id: str, key: str, texts: dict, *, earlier: bool
+    hass: HomeAssistant,
+    inverter_id: str,
+    cmd_id: str,
+    key: str,
+    texts: dict,
+    *,
+    earlier: bool,
+    bms: bool = False,
 ) -> None:
     """The owner had better set this value on the inverter: on the `earlier`
-    one, when another inverter answers in its place. One notice for each hold,
-    so one that was ignored hides no other."""
+    one, when another inverter answers in its place. With `bms` the battery's
+    BMS has the setting now, so there is nothing to set. One notice for each
+    hold, so one that was ignored hides no other."""
+    cause = "_earlier" if earlier else "_bms" if bms else ""
     ir.async_create_issue(
         hass,
         DOMAIN,
@@ -79,9 +87,26 @@ def async_value_left(
         # Nobody finds it again after a restart.
         is_persistent=True,
         severity=ir.IssueSeverity.ERROR,
-        translation_key="value_left_earlier" if earlier else "value_left",
+        translation_key=f"value_left{cause}",
         translation_placeholders=texts,
     )
+
+
+@callback
+def async_bms_noted(
+    hass: HomeAssistant, inverter_id: str, cmd_id: str, owed: Iterable[str], on_bms: Iterable[str]
+) -> None:
+    """A notice that is there says what is true now. Only a changed one is made
+    again, under its id, so one that the owner ignored stays ignored."""
+    issues = ir.async_get(hass)
+    for key in owed:
+        issue = issues.async_get_issue(DOMAIN, _value_left_id(inverter_id, cmd_id, key))
+        if issue is None or issue.translation_key not in ("value_left", "value_left_bms"):
+            continue
+        bms = key in on_bms
+        if bms != (issue.translation_key == "value_left_bms"):
+            texts = issue.translation_placeholders or {}
+            async_value_left(hass, inverter_id, cmd_id, key, texts, earlier=False, bms=bms)
 
 
 @callback

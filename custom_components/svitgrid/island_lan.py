@@ -82,6 +82,7 @@ from .edge_api import (
 from .edge_api import _entry_state as _edge_poll_state
 from .entry_reload import update_entry_skipping_listener_reload
 from .executors.smg_rule_write import is_rule_key
+from .eybond_at.pi30_settings import CLOSED_MODELS
 from .eybond_at.smg_settings import battery_rows_for, smg_no_public_source
 from .file_log import LOG_SUBDIR
 from .harvest.brand_commands import is_smg_priority_inverter, island_writes
@@ -793,7 +794,8 @@ def _native_srne_writes(inverter: dict) -> dict:
 def _native_anern_writes(inverter: dict) -> dict:
     """No rule and no calendar mode. Without this the app would offer its own."""
     model_id = (inverter.get("harvest_config") or {}).get("model_id")
-    return {"writableActions": [], "modes": []} if model_id in ANERN_MODELS else {}
+    no_rules = model_id in ANERN_MODELS or model_id in CLOSED_MODELS
+    return {"writableActions": [], "modes": []} if no_rules else {}
 
 
 async def _advertise_edge_srne_schedule(hass, box: EdgeBoxEntry, adverts: dict[str, dict]) -> None:

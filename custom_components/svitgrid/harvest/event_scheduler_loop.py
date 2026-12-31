@@ -70,6 +70,7 @@ from ..edge_reading_pipeline import (
     derive_grid_present_with_relay,
 )
 from ..eybond_at.ges_settings import is_manual_ges_write
+from ..eybond_at.pi30_settings import LOCKED
 from ..eybond_at.smg_settings import is_manual_smg_write
 from ..operations_journal import SOURCE_INVERTER, now_iso, record_safely
 from ..zigbee_devices import zigbee_signal_from_doc
@@ -203,6 +204,8 @@ def _reason_for(exc: BaseException) -> str:
         return "bad_payload"
     if text.startswith(("verify_failed", "verify_read_failed", "verify_mismatch")):
         return "readback_mismatch"
+    if text == LOCKED:
+        return LOCKED
     if text == "unknown_key":
         # An edge box refused the signature: it does not know the key of the
         # phone that saved the event yet (svitgrid D-2323). The app says so.

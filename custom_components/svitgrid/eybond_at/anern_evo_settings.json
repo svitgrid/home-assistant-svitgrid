@@ -1,17 +1,58 @@
 {
-  "comment": "Anern EVO-4200/6200 settings catalogue (D-3743): the 32 LCD programs in the inverter's order. Dart, C, Python and API tests read this file; Dart and the API carry pinned copies. bounds and defaults are per voltage class (24 = EVO-4200, 48 = EVO-6200). Choice defaults are codes. pi30_settings_catalogue.json stays the catalogue of the Edecoa and the Daxtromn.",
+  "comment": "Anern EVO settings catalogue (D-3743): the LCD programs in the inverter's order. A program with models is on the menu of those models only. bmsControls names the programs that the battery's BMS or the inverter's screen decides while program 05 reads a code above batteryTypeAbove: a host refuses a write of them with pi30_bms_controls and shows no volts or amperes for them. alsoReads lists other codes that a unit reports for a choice, and nothing writes those. Dart, C, Python and API tests read this file; Dart and the API carry pinned copies. bounds and defaults are per range class: rangeClass gives the class of each model. The class of the EVO-4200 and the EVO-6200 is their battery voltage. The ranges of the EVO-7200, 8200 and 10200 come from source E and, for the two currents of the EVO-7200, from source D. E does not cover the EVO-7200: its other ranges and its defaults are assumed to be those of E. Choice defaults are codes. pi30_settings_catalogue.json stays the catalogue of the Edecoa and the Daxtromn. readOnlyModels names the models that no host writes, whatever the other lists say. The EVO-7200 stays there until one real QPIRI of it is known. A model with no rangeClass has no published ranges: no host writes it, and none judges its values by the ranges of another model. ratedVa is for those models alone: nobody published their QPIRI, so field 7 can be anything from ratedWatts to ratedVa, both from the data sheet.",
   "family": "anern_evo",
   "models": [
     "anern_evo_4200",
-    "anern_evo_6200"
+    "anern_evo_6200",
+    "anern_evo_7200",
+    "anern_evo_8200",
+    "anern_evo_10200",
+    "anern_evo_2000",
+    "anern_evo_3200",
+    "anern_fgi_du4200",
+    "anern_fgi_du4200_12v"
   ],
   "voltageClass": {
     "anern_evo_4200": 24,
-    "anern_evo_6200": 48
+    "anern_evo_6200": 48,
+    "anern_evo_7200": 48,
+    "anern_evo_8200": 48,
+    "anern_evo_10200": 48,
+    "anern_evo_2000": 12,
+    "anern_evo_3200": 24,
+    "anern_fgi_du4200": 24,
+    "anern_fgi_du4200_12v": 12
   },
+  "rangeClass": {
+    "anern_evo_4200": 24,
+    "anern_evo_6200": 48,
+    "anern_evo_7200": 7200,
+    "anern_evo_8200": 10200,
+    "anern_evo_10200": 10200
+  },
+  "readOnlyModels": [
+    "anern_evo_7200",
+    "anern_evo_2000",
+    "anern_evo_3200",
+    "anern_fgi_du4200",
+    "anern_fgi_du4200_12v"
+  ],
+  "cableOnlyModels": [
+    "anern_fgi_du4200",
+    "anern_fgi_du4200_12v"
+  ],
   "ratedWatts": {
     "anern_evo_4200": 4200,
-    "anern_evo_6200": 6200
+    "anern_evo_6200": 6200,
+    "anern_evo_7200": 7200,
+    "anern_evo_8200": 8200,
+    "anern_evo_10200": 10200,
+    "anern_evo_2000": 1600,
+    "anern_evo_3200": 3000
+  },
+  "ratedVa": {
+    "anern_evo_2000": 2000,
+    "anern_evo_3200": 3200
   },
   "evidence": "docs/inverter-research/2026-12-22-anern-evo-settings-open-evidence.md",
   "sources": {
@@ -34,6 +75,14 @@
     "V": {
       "title": "ha-eybond-local support archive issue 54, Victor NM-PRO-6.2KW, QMN VMII-NXPW5KW (facts only, MPL-2.0)",
       "url": "https://github.com/groove-max/ha-eybond-local/issues/54"
+    },
+    "E": {
+      "title": "Anern AN-SCI-EVO 8.2/10.2 kW user manual, LIB-485 revision, section 5.4: the range classes 7200 and 10200",
+      "url": "https://www.anern.com/uploads/file/an-sci-evo-series-8.2kw-10.2kw-hybrid-solar-inverter-user-manual.pdf"
+    },
+    "D": {
+      "title": "Anern AN-SCI-EVO 7200/8200/10200 data sheet: the charge currents",
+      "url": "https://www.anern.com/uploads/file/an-sci-evo-series-7200w-8200w-10200w-hybrid-solar-inverter.pdf"
     }
   },
   "refusalCodes": [
@@ -41,6 +90,7 @@
     "pi30_screen_only",
     "pi30_flag_unproven",
     "pi30_needs_user_battery",
+    "pi30_bms_controls",
     "pi30_cso_unavailable",
     "pi30_out_of_range",
     "pi30_not_offered",
@@ -53,6 +103,17 @@
     "pi30_not_kept",
     "pi30_write_unconfirmed"
   ],
+  "bmsControls": {
+    "batteryTypeAbove": 3,
+    "keys": [
+      "maxChargeCurrent",
+      "backToGridVoltage",
+      "backToBatteryVoltage",
+      "bulkVoltage",
+      "floatVoltage",
+      "cutoffVoltage"
+    ]
+  },
   "orderingEpsilonV": 0.001,
   "constraints": [
     {
@@ -99,14 +160,17 @@
       "bounds": null,
       "defaults": {
         "24": 1,
-        "48": 1
+        "48": 1,
+        "7200": 1,
+        "10200": 1
       },
       "lockReason": null,
       "sources": [
         "M",
         "A",
         "B",
-        "V"
+        "V",
+        "E"
       ],
       "notes": null
     },
@@ -139,17 +203,31 @@
           "min": 10,
           "max": 120,
           "step": 10
+        },
+        "7200": {
+          "min": 10,
+          "max": 140,
+          "step": 10
+        },
+        "10200": {
+          "min": 10,
+          "max": 160,
+          "step": 10
         }
       },
       "defaults": {
         "24": 60,
-        "48": 60
+        "48": 60,
+        "7200": 100,
+        "10200": 100
       },
       "lockReason": null,
       "sources": [
         "M",
         "A",
-        "B"
+        "B",
+        "E",
+        "D"
       ],
       "notes": "When the unit answers NAK to MCHGC for a value in its own QMCHGCR list, the host sends MNCHGC once, then reads back."
     },
@@ -399,19 +477,65 @@
             90,
             100
           ]
+        },
+        "7200": {
+          "min": 2,
+          "max": 120,
+          "step": 10,
+          "options": [
+            2,
+            10,
+            20,
+            30,
+            40,
+            50,
+            60,
+            70,
+            80,
+            90,
+            100,
+            110,
+            120
+          ]
+        },
+        "10200": {
+          "min": 2,
+          "max": 140,
+          "step": 10,
+          "options": [
+            2,
+            10,
+            20,
+            30,
+            40,
+            50,
+            60,
+            70,
+            80,
+            90,
+            100,
+            110,
+            120,
+            130,
+            140
+          ]
         }
       },
       "defaults": {
         "24": 30,
-        "48": 30
+        "48": 30,
+        "7200": 80,
+        "10200": 80
       },
       "lockReason": null,
       "sources": [
         "M",
         "A",
-        "B"
+        "B",
+        "E",
+        "D"
       ],
-      "notes": "The options are 2 A, then every 10 A from 10 to 100 A."
+      "notes": "The options are 2 A, then every 10 A up to the maximum of the range class. For the EVO-10200, D gives 160 A and E gives 140 A: the lower one is used."
     },
     {
       "program": "12",
@@ -437,17 +561,30 @@
           "min": 42,
           "max": 51,
           "step": 1
+        },
+        "7200": {
+          "min": 42,
+          "max": 51,
+          "step": 1
+        },
+        "10200": {
+          "min": 42,
+          "max": 51,
+          "step": 1
         }
       },
       "defaults": {
         "24": 23.0,
-        "48": 46
+        "48": 46,
+        "7200": 46,
+        "10200": 46
       },
       "lockReason": null,
       "sources": [
         "M",
         "A",
-        "B"
+        "B",
+        "E"
       ],
       "notes": null
     },
@@ -482,18 +619,31 @@
           "min": 48,
           "max": 58,
           "step": 1
+        },
+        "7200": {
+          "min": 48,
+          "max": 58,
+          "step": 1
+        },
+        "10200": {
+          "min": 48,
+          "max": 58,
+          "step": 1
         }
       },
       "defaults": {
         "24": 27.0,
-        "48": 54
+        "48": 54,
+        "7200": 54,
+        "10200": 54
       },
       "lockReason": null,
       "sources": [
         "M",
         "A",
         "B",
-        "V"
+        "V",
+        "E"
       ],
       "notes": "Above bulk is allowed: the read-back decides (D-4195). FUL is listed and not offered."
     },
@@ -515,6 +665,9 @@
           "code": 0,
           "lcd": "CSO",
           "pi30Key": "CSO",
+          "alsoReads": [
+            3
+          ],
           "modbus": {
             "slave": 5,
             "function": 6,
@@ -547,7 +700,9 @@
       "bounds": null,
       "defaults": {
         "24": 1,
-        "48": 1
+        "48": 1,
+        "7200": 1,
+        "10200": 1
       },
       "lockReason": null,
       "sources": [
@@ -555,7 +710,8 @@
         "A",
         "B",
         "F",
-        "V"
+        "V",
+        "E"
       ],
       "notes": "VMII codes. The EVO-6200 answers ACK to PCP00 and ignores it, so CSO goes through holding register 5017 on slave 5, on the EVO-6200 over the binary stick framing only."
     },
@@ -742,12 +898,15 @@
       "bounds": null,
       "defaults": {
         "24": 1,
-        "48": 1
+        "48": 1,
+        "7200": 1,
+        "10200": 1
       },
       "lockReason": "noSecondSource",
       "sources": [
         "M",
-        "A"
+        "A",
+        "E"
       ],
       "notes": "Only A names letter z; the vendor software (B) never sends PEz or PDz."
     },
@@ -775,18 +934,31 @@
           "min": 48.0,
           "max": 58.0,
           "step": 0.1
+        },
+        "7200": {
+          "min": 48.0,
+          "max": 61.0,
+          "step": 0.1
+        },
+        "10200": {
+          "min": 48.0,
+          "max": 61.0,
+          "step": 0.1
         }
       },
       "defaults": {
         "24": 28.2,
-        "48": 56.4
+        "48": 56.4,
+        "7200": 56.4,
+        "10200": 56.4
       },
       "lockReason": null,
       "sources": [
         "M",
         "A",
         "B",
-        "V"
+        "V",
+        "E"
       ],
       "notes": null
     },
@@ -814,18 +986,31 @@
           "min": 48.0,
           "max": 58.0,
           "step": 0.1
+        },
+        "7200": {
+          "min": 48.0,
+          "max": 61.0,
+          "step": 0.1
+        },
+        "10200": {
+          "min": 48.0,
+          "max": 61.0,
+          "step": 0.1
         }
       },
       "defaults": {
         "24": 27.0,
-        "48": 54.0
+        "48": 54.0,
+        "7200": 54.0,
+        "10200": 54.0
       },
       "lockReason": null,
       "sources": [
         "M",
         "A",
         "B",
-        "V"
+        "V",
+        "E"
       ],
       "notes": null
     },
@@ -853,18 +1038,31 @@
           "min": 40.0,
           "max": 48.0,
           "step": 0.1
+        },
+        "7200": {
+          "min": 40.0,
+          "max": 48.0,
+          "step": 0.1
+        },
+        "10200": {
+          "min": 40.0,
+          "max": 48.0,
+          "step": 0.1
         }
       },
       "defaults": {
         "24": 20.0,
-        "48": 40.0
+        "48": 40.0,
+        "7200": 40.0,
+        "10200": 40.0
       },
       "lockReason": null,
       "sources": [
         "M",
         "A",
         "B",
-        "V"
+        "V",
+        "E"
       ],
       "notes": null
     },
@@ -911,15 +1109,28 @@
           "min": 48.0,
           "max": 61.0,
           "step": 0.1
+        },
+        "7200": {
+          "min": 48.0,
+          "max": 61.0,
+          "step": 0.1
+        },
+        "10200": {
+          "min": 48.0,
+          "max": 61.0,
+          "step": 0.1
         }
       },
       "defaults": {
         "24": 29.2,
-        "48": 58.4
+        "48": 58.4,
+        "7200": 58.4,
+        "10200": 58.4
       },
       "lockReason": "commissioning",
       "sources": [
-        "M"
+        "M",
+        "E"
       ],
       "notes": "Step 0.1 V is assumed; M gives the range only."
     },
@@ -941,15 +1152,28 @@
           "min": 5,
           "max": 900,
           "step": 5
+        },
+        "7200": {
+          "min": 5,
+          "max": 900,
+          "step": 5
+        },
+        "10200": {
+          "min": 5,
+          "max": 900,
+          "step": 5
         }
       },
       "defaults": {
         "24": 60,
-        "48": 60
+        "48": 60,
+        "7200": 60,
+        "10200": 60
       },
       "lockReason": "commissioning",
       "sources": [
-        "M"
+        "M",
+        "E"
       ],
       "notes": "Minutes."
     },
@@ -971,15 +1195,28 @@
           "min": 5,
           "max": 900,
           "step": 5
+        },
+        "7200": {
+          "min": 5,
+          "max": 900,
+          "step": 5
+        },
+        "10200": {
+          "min": 5,
+          "max": 900,
+          "step": 5
         }
       },
       "defaults": {
         "24": 120,
-        "48": 120
+        "48": 120,
+        "7200": 120,
+        "10200": 120
       },
       "lockReason": "commissioning",
       "sources": [
-        "M"
+        "M",
+        "E"
       ],
       "notes": "Minutes."
     },
@@ -1001,15 +1238,28 @@
           "min": 0,
           "max": 90,
           "step": 1
+        },
+        "7200": {
+          "min": 0,
+          "max": 90,
+          "step": 1
+        },
+        "10200": {
+          "min": 0,
+          "max": 90,
+          "step": 1
         }
       },
       "defaults": {
         "24": 30,
-        "48": 30
+        "48": 30,
+        "7200": 30,
+        "10200": 30
       },
       "lockReason": "commissioning",
       "sources": [
-        "M"
+        "M",
+        "E"
       ],
       "notes": "Days."
     },
@@ -1129,17 +1379,93 @@
           "min": 40.0,
           "max": 46.0,
           "step": 0.1
+        },
+        "7200": {
+          "min": 40.0,
+          "max": 52.0,
+          "step": 0.1
+        },
+        "10200": {
+          "min": 40.0,
+          "max": 52.0,
+          "step": 0.1
         }
       },
       "defaults": {
         "24": 22.0,
-        "48": 44.0
+        "48": 44.0,
+        "7200": 44.0,
+        "10200": 44.0
       },
       "lockReason": "noSafeCommand",
       "sources": [
-        "M"
+        "M",
+        "E"
       ],
       "notes": "Step 0.1 V is assumed; M gives the range only."
+    },
+    {
+      "program": "43",
+      "key": "bmsSetting",
+      "nameEn": "BMS setting",
+      "access": "screenOnly",
+      "models": [
+        "anern_evo_7200",
+        "anern_evo_8200",
+        "anern_evo_10200"
+      ],
+      "read": null,
+      "write": null,
+      "choices": null,
+      "bounds": null,
+      "defaults": null,
+      "lockReason": "noSafeCommand",
+      "sources": [
+        "E"
+      ],
+      "notes": "Revisions of E differ: the BMS address, or the BMS protocol. The first revision does not have it."
+    },
+    {
+      "program": "44",
+      "key": "delayedGridAccess",
+      "nameEn": "Delayed grid access",
+      "access": "screenOnly",
+      "models": [
+        "anern_evo_7200",
+        "anern_evo_8200",
+        "anern_evo_10200"
+      ],
+      "read": null,
+      "write": null,
+      "choices": null,
+      "bounds": null,
+      "defaults": null,
+      "lockReason": "noSafeCommand",
+      "sources": [
+        "E"
+      ],
+      "notes": "The first revision of E does not have it."
+    },
+    {
+      "program": "45",
+      "key": "secondLoadLimit",
+      "nameEn": "Second load limit",
+      "access": "screenOnly",
+      "models": [
+        "anern_evo_7200",
+        "anern_evo_8200",
+        "anern_evo_10200"
+      ],
+      "read": null,
+      "write": null,
+      "choices": null,
+      "bounds": null,
+      "defaults": null,
+      "lockReason": "noSafeCommand",
+      "sources": [
+        "E"
+      ],
+      "notes": "Only the LIB-485 revision of E has it."
     }
   ]
 }

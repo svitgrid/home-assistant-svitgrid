@@ -1285,6 +1285,35 @@ def test_consume_from_sun_with_socket_control_reads_the_sun_from_pv_voltage():
     assert waiting.new_state["status"] == "idle"
 
 
+@pytest.mark.parametrize(
+    ("fields", "status"),
+    [
+        ({"pvVoltage2": 54, "pvChargePower": 0}, "idle"),
+        ({"pvVoltage1": 3, "pvVoltage2": 54, "pvChargePower": 0}, "idle"),
+        ({"pvVoltage2": 89.9, "pvChargePower": 0}, "idle"),
+        ({"pvVoltage2": 90, "pvChargePower": 0}, "pending_condition"),
+        ({"pvVoltage1": 54, "pvChargePower": 0}, "pending_condition"),
+        ({"pvVoltage1": 310, "pvVoltage2": 54, "pvChargePower": 0}, "pending_condition"),
+        ({"pvVoltage2": 54}, "pending_condition"),
+        ({"pvVoltage2": 54, "pvChargePower": None}, "pending_condition"),
+        ({"pvVoltage3": 54, "pvChargePower": 0}, "pending_condition"),
+    ],
+)
+def test_input_2_of_an_anern_has_no_sun_at_its_night_voltage(fields, status):
+    """It floats at 40 to 54 V at night. `pvChargePower` marks its PI30 reading.
+    The API has the same rule (smart-loads.ts, svitgrid D-3743)."""
+    reading = {"batterySoc": 100, "pvPower": 0, "batteryPower": 0, **fields}
+    result = evaluate_event(_sun(), reading, _idle(), _NOW, TZ, socket_control=True)
+    assert result.new_state["status"] == status
+
+
+def test_the_night_voltage_ends_the_wait_for_the_sockets():
+    state = {"status": "pending_condition", "conditionMetSince": _ago(10)}
+    reading = {"batterySoc": 100, "pvPower": 0, "pvVoltage2": 54, "pvChargePower": 0}
+    result = evaluate_event(_sun(), reading, state, _NOW, TZ, socket_control=True)
+    assert (result.action, result.new_state["status"]) == ("hold", "idle")
+
+
 def test_consume_from_sun_with_socket_control_releases_after_the_off_sustain():
     active = _active(conditionLostSince=_ago(6))
     reading = {"batterySoc": 70, "pvPower": 2000, "pvVoltage1": 400, "batteryPower": 0}

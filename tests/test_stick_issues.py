@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import pathlib
+
 import pytest
 from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -39,6 +42,7 @@ def test_what_is_read_already_is_left_alone():
 def test_a_collector_that_cannot_be_told_from_another_waits():
     assert waiting(direct("a"), direct("b", inverter_serial="9")) == ["a"]
     assert waiting(direct("a", model_id="anern_evo_6200")) == ["a"]
+    assert waiting(direct("a", model_id="anern_spi")) == ["a"]
 
 
 async def test_the_notice_comes_and_goes(hass):
@@ -53,3 +57,26 @@ async def test_the_notice_comes_and_goes(hass):
     await stick_issues.async_update(hass, entry, [inverter])
     stick_issues.async_clear(hass, entry)
     assert not ir.async_get(hass).issues
+
+
+BMS_TEXTS = {
+    "strings.json": "Could not give your value back: “Program {program}” {owners}. The battery is "
+    "now connected through its BMS, so this setting cannot be changed from the app. Check it on "
+    "the inverter's screen.",
+    # The owner approved these words.
+    "translations/uk.json": "Не вдалося повернути ваше значення: «Програма {program}» {owners}. "
+    "Батарея тепер під'єднана через BMS, тому змінити його із застосунку не можна. Перевірте цей "
+    "параметр на екрані інвертора.",
+}
+BMS_TEXTS["translations/en.json"] = BMS_TEXTS["strings.json"]
+
+
+@pytest.mark.parametrize("path", BMS_TEXTS)
+def test_the_notice_of_a_battery_on_its_bms(path):
+    base = pathlib.Path(stick_issues.__file__).parent
+    issues = json.loads((base / path).read_text(encoding="utf-8"))["issues"]
+    assert issues["value_left_bms"]["description"] == BMS_TEXTS[path]
+    title = "Could not give back your value on {inverter}"
+    if "uk" in path:  # approved too
+        title = "Не вдалося повернути ваше значення на {inverter}"
+    assert issues["value_left_bms"]["title"] == title

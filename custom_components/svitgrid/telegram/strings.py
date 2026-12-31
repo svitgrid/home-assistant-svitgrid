@@ -44,6 +44,11 @@ class StringPeaks:
     sample_count: int
     # How many `pvPower{n}` keys the readings carry; None for an empty window.
     reported_channels: int | None
+    # For each string, the best power of another one among the readings that have
+    # its own channel. None for a channel that no reading has. A host can lose
+    # one input and keep the others: its 0 W of the night before says nothing
+    # about the days that nobody read.
+    sibling_peak_w: list[float | None]
 
 
 @dataclass(frozen=True)
@@ -63,13 +68,19 @@ def reduce_string_peaks(readings: list[dict], string_count: int) -> StringPeaks:
     a candidate dead string, an absent one is a register the inverter lacks.
     """
     peak_w: list[float] = [0] * string_count
+    sibling_peak_w: list[float | None] = [None] * string_count
     array_peak = 0
     channels: set[int] = set()
     for reading in readings:
         if not isinstance(reading, dict):
             continue
+        raw = [reading.get(f"pvPower{i + 1}") for i in range(string_count)]
+        watts = [_num(value) for value in raw]
         for i in range(string_count):
-            peak_w[i] = max(peak_w[i], _num(reading.get(f"pvPower{i + 1}")))
+            peak_w[i] = max(peak_w[i], watts[i])
+            if raw[i] is not None:
+                others = watts[:i] + watts[i + 1 :]
+                sibling_peak_w[i] = max([sibling_peak_w[i] or 0, *others])
         for i in range(1, MAX_PV_CHANNELS + 1):
             if f"pvPower{i}" in reading:
                 channels.add(i)
@@ -79,6 +90,7 @@ def reduce_string_peaks(readings: list[dict], string_count: int) -> StringPeaks:
         array_peak_w=array_peak,
         sample_count=len(readings),
         reported_channels=None if not readings else len(channels),
+        sibling_peak_w=sibling_peak_w,
     )
 
 
@@ -97,7 +109,9 @@ def detect_dead_strings(strings: list, peaks: StringPeaks) -> list[dict[str, Any
         config = _string(raw)
         configured_wp = _num(config.get("peakPowerWp"))
         observed = obs[i]
-        best_sibling = max(v for j, v in enumerate(obs) if j != i)
+        best_sibling = peaks.sibling_peak_w[i]
+        if best_sibling is None:
+            best_sibling = max(v for j, v in enumerate(obs) if j != i)
         string_id = config.get("id") if isinstance(config.get("id"), str) else f"#{i}"
         config_flaggable = configured_wp >= MIN_CONFIGURED_WP
         dead = (

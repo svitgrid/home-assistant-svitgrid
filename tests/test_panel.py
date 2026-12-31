@@ -1,7 +1,11 @@
+import hashlib
+import re
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from custom_components.svitgrid import panel
 from custom_components.svitgrid.const import DOMAIN
 from custom_components.svitgrid.panel import register_panel, remove_panel
 
@@ -54,3 +58,12 @@ async def test_remove_panel_calls_frontend(hass):
     with patch("custom_components.svitgrid.panel.frontend.async_remove_panel") as rm:
         remove_panel(hass)
     rm.assert_called_once_with(hass, "svitgrid")
+
+
+def test_the_panel_asks_for_the_helper_by_its_content():
+    """A browser may keep an old helper after an update, and a panel that imports
+    a name which the old one lacks does not start. If this fails, you changed
+    history_periods.js: put the hash below into its import in svitgrid-panel.js."""
+    digest = hashlib.sha256(Path(panel._helper_path()).read_bytes()).hexdigest()[:12]
+    source = Path(panel._module_path()).read_text()
+    assert re.findall(r'from "\./history_periods\.js(.*)";', source) == [f"?h={digest}"]

@@ -30,6 +30,9 @@ class WritesUnderWay:
         self._count = 0
         self._over = asyncio.Event()
         self._over.set()
+        # Clear while a poll keeps writes from starting.
+        self._line_free = asyncio.Event()
+        self._line_free.set()
         self.ended_at = float("-inf")
 
     @property
@@ -47,6 +50,23 @@ class WritesUnderWay:
             self.ended_at = time.monotonic()
             if not self._count:
                 self._over.set()
+
+    @contextlib.contextmanager
+    def held_off(self):
+        """For the one poll of the inverter: writes wait at `line_free` until
+        it is done. Yields False, and holds nothing, while one runs."""
+        if self.busy:
+            yield False
+            return
+        self._line_free.clear()
+        try:
+            yield True
+        finally:
+            self._line_free.set()
+
+    async def line_free(self) -> None:
+        """Wait inside `running()`, which lets no other poll begin."""
+        await self._line_free.wait()
 
     async def wait_over(self, seconds: float) -> None:
         with contextlib.suppress(TimeoutError):
