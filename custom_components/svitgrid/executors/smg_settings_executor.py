@@ -1643,6 +1643,10 @@ class EybondSmgSettingsExecutor(BaseExecutor):
                     word = await session.read_registers(row.address, 1, timeout_s=self._timeout_s)
                     if len(word) == 1 and row.contains(word[0]):
                         result["settings"][row.key] = row.to_display(word[0])
+            # The app opens the hours of a second priority that is on only for
+            # a host that says it writes them.
+            if protocol_number in (3, 4, 5, 6):
+                result["hoursWhileOn"] = True
             if body is not None:
                 result["blocks"] = body["blocks"]
         return result

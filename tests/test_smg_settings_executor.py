@@ -1549,10 +1549,22 @@ async def test_manual_secondary_window(protocol, group, base, limit):
     assert (await send("Mode", float(limit), expectedStart=900, expectedEnd=1800))[
         "readBack"
     ] == limit
-    assert not (await send("Start", 845, expectedMode=limit, expectedStart=900, expectedEnd=1800))[
-        "ok"
+    # An hour changes while the mode is on. The mode stays.
+    on = dict(expectedMode=limit, expectedStart=900, expectedEnd=1800)
+    assert not (await send("Start", 1800, **on))["ok"]
+    assert not (await send("End", 900, **on))["ok"]
+    assert (await send("Start", 845, **on))["readBack"] == 845
+    assert (await send("Start", 900, **on | {"expectedStart": 845}))["readBack"] == 900
+    assert link.registers[base] == limit
+    assert link.writes == [
+        (base + 1, 900),
+        (base + 2, 1800),
+        (base, limit),
+        (base + 1, 845),
+        (base + 1, 900),
     ]
-    assert link.writes == [(base + 1, 900), (base + 2, 1800), (base, limit)]
+    # The app opens the hours only for a host that says so.
+    assert (await ex.dispatch("read_inverter_settings", {}))["hoursWhileOn"] is True
     assert all(type(value) is int for _, value in link.writes)
     # An empty window (start = end) cannot be switched on.
     link.registers.update({base: 1, base + 2: 900})

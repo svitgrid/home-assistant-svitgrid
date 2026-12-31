@@ -476,13 +476,14 @@ def _expect_window(t: _Target, address: int, raw: int) -> set[str]:
     is_mode = address == mode_at
     if (raw > max_mode) if is_mode else not _clock(raw):
         reasons.add(RANGE)
-    # Times change only while the schedule is off; a mode other than off
-    # needs a window that is not empty. A Com A11 window (602, 633) may cross
-    # midnight, as real-1 holds; the protocol 2 windows (318, 319) keep a
-    # same-day window.
-    if not is_mode and mode != 0:
-        reasons.add(SCHEDULE)
+    # A mode other than off needs a window that is not empty. A Com A11
+    # window (602, 633) may cross midnight, as real-1 holds, and its times
+    # change while the mode is on. The protocol 2 windows
+    # (318, 319) keep a same-day window, and their times change only while off.
     crossing_ok = mode_at in (602, 633)
+    other = end if address == start_at else start
+    if not is_mode and mode != 0 and (not crossing_ok or raw == other):
+        reasons.add(SCHEDULE)
     if is_mode and raw != 0 and (start == end if crossing_ok else start >= end):
         reasons.add(SCHEDULE)
     return reasons
