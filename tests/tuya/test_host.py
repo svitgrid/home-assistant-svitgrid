@@ -472,3 +472,68 @@ async def test_a_socket_dropped_from_the_config_loses_its_readings():
     await host.apply_config([])
     await host.apply_config([ENTRY])
     assert host.readings("sd1", start, start + timedelta(hours=1)) == []
+
+
+CLAMP = {**ENTRY, "id": "m1", "kind": "meter", "name": "Щиток"}
+
+
+async def test_a_clamp_posts_its_raw_numbers_and_merges_a_partial_push():
+    net = FakeNet()
+    link = FakeLink({"103": 100, "113": 200, "131": 1000, "9": "x"})
+    net.by_ip["192.168.1.47"] = lambda _k: link
+    store = MemStore()
+    host, posted, _, clock, _ = make(net, store)
+    await host.apply_config([CLAMP])
+    await host.tick()
+    first = posted[-1][0]
+    assert first["meterDps"] == {"103": 100, "113": 200, "131": 1000}
+    assert first["reachable"] is True
+    assert "on" not in first and "energyWh" not in first
+
+    clock["t"] += timedelta(minutes=1)
+    link.push({"103": 150, "131": 1010})
+    link.dps = {}
+    await host.tick()
+    assert posted[-1][0]["meterDps"] == {"103": 150, "113": 200, "131": 1010}
+    snap = host.snapshot("m1")
+    assert snap["meter"]["powerW"] == 350
+    assert snap["meter"]["consumedTodayWh"] == 100
+    assert host.readings("m1", clock["t"] - timedelta(hours=1), clock["t"])[0]["power"] == 333.3
+
+    # The day's energy survives a restart of Home Assistant.
+    again, _, _, _, _ = make(FakeNet(), MemStore(store.data))
+    await again.load()
+    assert again.snapshot("m1")["meter"]["consumedTodayWh"] == 100
+
+
+async def test_a_clamp_that_broke_off_is_unreachable_and_starts_with_new_values():
+    net = FakeNet()
+    link = FakeLink({"103": 100, "113": 200})
+    net.by_ip["192.168.1.47"] = lambda _k: link
+    host, posted, _, clock, _ = make(net)
+    await host.apply_config([CLAMP])
+    await host.tick()
+    link.fail_status = True
+    net.by_ip.clear()
+    clock["t"] += timedelta(minutes=1)
+    await host.tick()
+    assert posted[-1][0]["reachable"] is False
+    assert "meterDps" not in posted[-1][0]
+    net.by_ip["192.168.1.47"] = lambda _k: FakeLink({"103": 5})
+    clock["t"] += timedelta(minutes=1)
+    await host.tick()
+    assert posted[-1][0]["meterDps"] == {"103": 5}
+
+
+async def test_a_clamp_is_never_switched():
+    net = FakeNet()
+    link = FakeLink({"103": 100})
+    net.by_ip["192.168.1.47"] = lambda _k: link
+    host, _, _, _, _ = make(net)
+    await host.apply_config([CLAMP])
+    try:
+        await host.execute_set_state("m1", True)
+        raise AssertionError("a clamp was switched")
+    except TuyaCommandFailure as err:
+        assert err.reason == "unknown_socket"
+    assert link.switches == []

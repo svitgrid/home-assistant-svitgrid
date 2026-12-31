@@ -15,6 +15,9 @@ smart-device routes, so the app's models parse them unchanged:
   app sends the cloud, `{command: "set_state", payload: {on}, signingKeyId,
   signedEventData, signature, commandId}`. Answers `{"on": bool}`.
 
+A power clamp (svitgrid D-2592) is a `<device>` of type `meter`, with its values
+under `state.meter`. It takes no command.
+
 A `<device>` carries what the host knows and leaves out the rest. It never
 carries the socket's local key.
 """
@@ -105,7 +108,7 @@ def _find(hass, device_id: str) -> tuple[Any, dict, dict] | None:
 
 
 def device_body(snap: dict, entry_data: dict) -> dict:
-    """One socket in the cloud's smart-device shape (`SmartSwitch.fromJson`).
+    """One device in the cloud's smart-device shape (`SmartDevice.fromJson`).
     A field the host does not know is left out."""
     state: dict[str, Any] = {}
     for key, name in (
@@ -126,7 +129,17 @@ def device_body(snap: dict, entry_data: dict) -> dict:
         body["householdId"] = household
     if snap.get("name"):
         body["name"] = snap["name"]
-    body.update(type="switch", protocol="tuya_wifi", tuyaDeviceId=snap["tuyaDeviceId"])
+    is_meter = bool(snap.get("isMeter"))
+    body.update(
+        type="meter" if is_meter else "switch",
+        protocol="tuya_wifi",
+        tuyaDeviceId=snap["tuyaDeviceId"],
+    )
+    if is_meter:
+        # Metering without On/Off, as the cloud sends it (`tuya-meter.ts`).
+        body["capabilities"] = 2
+        if snap.get("meter"):
+            state["meter"] = snap["meter"]
     if snap.get("ip"):
         body["ip"] = snap["ip"]
     if snap.get("protocolVersion"):

@@ -143,6 +143,22 @@ async def test_lists_the_sockets_in_the_clouds_smart_device_shape(hass: HomeAssi
     assert FAKE_KEY not in resp.text
 
 
+async def test_a_power_clamp_is_a_meter_with_its_values(hass: HomeAssistant):
+    host, link, _ = await _setup(hass, served=False)
+    link.dps = {"101": 2310, "103": -400, "131": 5}
+    await host.apply_config([{**ENTRY, "kind": "meter", "name": "Щиток"}])
+    await host.tick()
+    (body,) = _body(await TuyaDevicesView().get(_Req(hass)))["devices"]
+    assert body["type"] == "meter"
+    assert body["capabilities"] == 2
+    assert "on" not in body["state"]
+    meter = body["state"]["meter"]
+    assert meter["powerW"] == -400
+    assert meter["phases"] == {"a": {"powerW": -400, "voltageV": 231.0}}
+    assert meter["at"] == "2026-12-22T12:00:00.000Z"
+    assert "exportedTodayWh" not in meter
+
+
 async def test_one_socket_and_an_unknown_one(hass: HomeAssistant):
     await _setup(hass)
     resp = await TuyaDeviceView().get(_Req(hass), "sd1")
