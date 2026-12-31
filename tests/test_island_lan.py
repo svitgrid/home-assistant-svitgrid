@@ -605,6 +605,7 @@ async def test_status_of_a_true_island(hass: HomeAssistant):
             "string_outage",
             "maintenance_charge",
             "history_grant",
+            "rule_release_wait",
         ],
     }
 
@@ -1408,6 +1409,7 @@ async def test_island_status_without_edge_boxes_is_unchanged(hass: HomeAssistant
             "string_outage",
             "maintenance_charge",
             "history_grant",
+            "rule_release_wait",
         ],
     }
 
@@ -2062,6 +2064,7 @@ async def test_island_status_without_edge_boxes_lists_ha_inverters_only(hass: Ho
             "string_outage",
             "maintenance_charge",
             "history_grant",
+            "rule_release_wait",
         ],
         "inverters": {
             "inv-ha-1": {"host": "ha", "readSource": "native", "strings": []},

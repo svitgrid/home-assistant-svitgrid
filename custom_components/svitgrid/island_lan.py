@@ -164,6 +164,9 @@ CAPABILITIES = (
     # local-only entry uploads an edge island's box history with on the way
     # back (svitgrid D-2313). The app mints one only when this is listed.
     "history_grant",
+    # A rule's `releaseSustainMinutes` delays its end apart from its start
+    # (svitgrid D-2700). The app offers a start with no wait only when listed.
+    "rule_release_wait",
 )
 
 ACTION_SET_CLOUD_COPY = "set_cloud_copy"
