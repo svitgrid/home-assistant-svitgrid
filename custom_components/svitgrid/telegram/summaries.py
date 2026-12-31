@@ -17,6 +17,8 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ..rollup import counters_of
+
 WEEKLY_MINUTE = 8 * 60
 
 
@@ -81,27 +83,45 @@ def _kwh(value: Any) -> float:
     return float(value)
 
 
-def summary_totals(rows_by_inverter: list[list[dict]]) -> dict[str, float] | None:
+# What the text of a report says (`{daily,weekly}_summary_body`).
+_DAILY_SAYS = frozenset({"dailyPvEnergy", "dailyLoadEnergy"})
+_WEEKLY_SAYS = _DAILY_SAYS | {"dailyGridImportEnergy", "dailyGridExportEnergy"}
+
+
+def summary_totals(
+    rows_by_inverter: list[list[dict]], *, weekly: bool = False
+) -> dict[str, float] | None:
     """A household's energy over the period's sealed days, in kWh.
 
     One list of `readings_daily` rows per inverter. PV counts 0 on a day whose
     PV peak is 0, the cloud's phantom-PV gate (`trustedPvEnergyKwh`). None when
     no day carries any energy.
+
+    An inverter without counters has only computed energy, and none of what it
+    does not measure (`rollup.merge_day`). A station of such inverters has no
+    report when one of them lacks a value that the text says, because the text
+    would claim a 0 (svitgrid D-3743): an Anern SPI never has one, and an Anern
+    EVO has the daily one.
     """
     pv = load = imp = exp = 0.0
-    found = False
+    says = _WEEKLY_SAYS if weekly else _DAILY_SAYS
+    counted = computed = unmeasured = False
     for rows in rows_by_inverter:
         for row in rows:
             energy = row.get("energy") if isinstance(row, dict) else None
             if not isinstance(energy, dict) or not energy:
                 continue
-            found = True
+            if counters_of(energy):
+                counted = True
+            else:
+                computed = True
+                unmeasured = unmeasured or not says <= energy.keys()
             peaks = row.get("peaks") if isinstance(row.get("peaks"), dict) else {}
             if peaks.get("pvPower") != 0:
                 pv += _kwh(energy.get("dailyPvEnergy"))
             load += _kwh(energy.get("dailyLoadEnergy"))
             imp += _kwh(energy.get("dailyGridImportEnergy"))
             exp += _kwh(energy.get("dailyGridExportEnergy"))
-    if not found:
+    if not counted and (unmeasured or not computed):
         return None
     return {"pv": pv, "load": load, "import": imp, "export": exp}

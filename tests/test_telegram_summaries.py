@@ -2,6 +2,9 @@
 
 from datetime import UTC, datetime
 
+import pytest
+
+from custom_components.svitgrid import rollup
 from custom_components.svitgrid.telegram import copy, prefs
 from custom_components.svitgrid.telegram.summaries import due_summaries, summary_totals
 
@@ -81,6 +84,57 @@ def test_a_pv_counter_with_no_pv_power_counts_zero():
 def test_no_energy_at_all_is_no_report_never_a_zero():
     assert summary_totals([]) is None
     assert summary_totals([[{"energy": {}, "peaks": {}}]]) is None
+
+
+def _computed(**energy):
+    """A day of an inverter without counters, as `rollup.merge_day` writes it."""
+    marks = {rollup.INTEGRALS[c].name: v for c, v in energy.items()}
+    return {"energy": energy | marks, "peaks": {"pvPower": 2000}}
+
+
+EVO = _computed(
+    dailyPvEnergy=4.0,
+    dailyLoadEnergy=3.0,
+    dailyBatteryChargeEnergy=1.5,
+    dailyBatteryDischargeEnergy=0.5,
+)
+SPI = _computed(dailyPvEnergy=6.0, dailyBatteryChargeEnergy=2.0, dailyBatteryDischargeEnergy=1.0)
+
+
+def test_the_daily_report_of_an_evo_goes_out():
+    """It says the solar energy and the load, and an EVO measures both. The
+    cloud's daily report takes the same computed load (`dailySummaryEnergy`)."""
+    totals = summary_totals([[EVO]])
+    assert (totals["pv"], totals["load"]) == (4.0, 3.0)
+    assert copy.render_summary("daily_summary", "en", totals).endswith(
+        "Yesterday: 4.0 kWh generated, 3.0 kWh consumed"
+    )
+
+
+def test_the_weekly_report_of_an_evo_is_not_sent():
+    """It would say 0 kWh imported and exported, which an EVO does not measure."""
+    assert summary_totals([[EVO, EVO]], weekly=True) is None
+    counters = {"dailyGridImportEnergy": 1.0, "dailyGridExportEnergy": 2.0}
+    measured = {"energy": EVO["energy"] | counters, "peaks": EVO["peaks"]}
+    assert summary_totals([[measured]], weekly=True) == {
+        "pv": 4.0,
+        "load": 3.0,
+        "import": 1.0,
+        "export": 2.0,
+    }
+
+
+@pytest.mark.parametrize("weekly", [False, True])
+def test_no_report_of_an_spi_claims_a_load(weekly):
+    assert summary_totals([[SPI]], weekly=weekly) is None
+    # Beside an EVO the load would be that of a part of the house.
+    assert summary_totals([[EVO], [SPI]], weekly=weekly) is None
+
+
+@pytest.mark.parametrize("weekly", [False, True])
+def test_a_station_with_a_counter_has_its_report_as_before(weekly):
+    totals = summary_totals([[_row(10.0, 8.0, 1.0, 2.0, 3000)], [SPI], [EVO]], weekly=weekly)
+    assert totals == {"pv": 20.0, "load": 11.0, "import": 1.0, "export": 2.0}
 
 
 def test_summary_copy():

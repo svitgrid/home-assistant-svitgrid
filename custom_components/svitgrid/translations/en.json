@@ -111,6 +111,15 @@
           "eybond_later": "Finish now and add the Wi-Fi stick later"
         }
       },
+      "eybond_wrong_size": {
+        "title": "This Wi-Fi stick is on another model",
+        "description": "Wi-Fi stick **{stick}** answered, so your network works. Its inverter is {is_kw}.{is_tenth} kW, and the {inverter} is {not_kw}.{not_tenth} kW.\n\nIf this is the inverter you have, finish now. Then open Configure, add the {is_kw}.{is_tenth} kW model, and remove {inverter}.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_network": "Enter the addresses",
+          "eybond_later": "Finish now and add the Wi-Fi stick later"
+        }
+      },
       "eybond_wrong_stick": {
         "title": "This Wi-Fi stick is on another inverter",
         "description": "Wi-Fi stick **{stick}** answered, so your network works. It is plugged into another kind of inverter, not {inverter}.\n\nCheck that you chose the right model, and that the Wi-Fi stick of {inverter} is on this network.",
@@ -351,6 +360,15 @@
           "eybond_keep": "Keep the current Wi-Fi stick"
         }
       },
+      "eybond_wrong_size": {
+        "title": "This Wi-Fi stick is on another model",
+        "description": "Wi-Fi stick **{stick}** answered, so your network works. Its inverter is {is_kw}.{is_tenth} kW, and the {inverter} is {not_kw}.{not_tenth} kW.\n\nIf this is the inverter you have, close this dialog. Then open Configure again, add the {is_kw}.{is_tenth} kW model, and remove {inverter} if you have added it.",
+        "menu_options": {
+          "eybond_search_again": "Search again",
+          "eybond_network": "Enter the addresses",
+          "eybond_keep": "Keep the current Wi-Fi stick"
+        }
+      },
       "eybond_wrong_stick": {
         "title": "This Wi-Fi stick is on another inverter",
         "description": "Wi-Fi stick **{stick}** answered, so your network works. It is plugged into another kind of inverter, not {inverter}.\n\nCheck that you chose the right model, and that the Wi-Fi stick of {inverter} is on this network.",
@@ -468,6 +486,10 @@
     "value_left": {
       "title": "Set program {program} on {inverter} yourself",
       "description": "A Svitgrid rule or calendar event changed program {program} on {inverter} to {events}. Your value was {owners}, and Home Assistant could not give it back.\n\nOpen the settings on the inverter's screen and check program {program}. If it still shows {events}, set it to {owners}. Then ignore this notice. If Home Assistant gives your value back later, the notice goes away by itself."
+    },
+    "value_left_bms": {
+      "title": "Could not give back your value on {inverter}",
+      "description": "Could not give your value back: “Program {program}” {owners}. The battery is now connected through its BMS, so this setting cannot be changed from the app. Check it on the inverter's screen."
     },
     "value_left_earlier": {
       "title": "Set program {program} on the earlier {inverter} yourself",

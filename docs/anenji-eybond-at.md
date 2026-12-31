@@ -365,8 +365,8 @@ inverters, not how we talk to them.
 
 ## Anern (PI30)
 
-An Anern EVO-4200 or EVO-6200 has the same stick and speaks PI30 through it, not
-Modbus. It shares the hub with the SMG II inverters.
+An Anern EVO-2000, 3200, 4200, 6200, 7200, 8200 or 10200 has the same stick and
+speaks PI30 through it, not Modbus. It shares the hub with the SMG II inverters.
 
 - **Identity.** PI30 gives no serial that can be relied on, so
   `harvest_config.collector_pn` is the routing key. A stick that does not tell
@@ -374,13 +374,25 @@ Modbus. It shares the hub with the SMG II inverters.
 - **When PI30 is tried.** Only when a configured inverter has a `collector_pn`,
   or while a pairing form looks for one of `PI30_MODELS`. Otherwise the hub
   sends the bytes it always sent.
-- **Which model.** `QPIRI` gives the rated battery voltage, 24 V for the
-  EVO-4200 and 48 V for the EVO-6200, and the picker lists only what fits. A
-  stick on AT text is not asked, because there an inverter that does not answer
-  costs the connection. It is listed without a voltage. One that was identified
-  before the pairing is asked before it is listed.
+- **Which model.** `QPIRI` gives the rated battery voltage, 12 V for the
+  EVO-2000, 24 V for the EVO-3200 and EVO-4200, and 48 V for the others, and the
+  size (`pi30_identity.py`). An EVO-2000 may print 1600 to 2000 W, and an
+  EVO-3200 may print 3000 to 3200 W: it is not known if they print their watts or
+  their volt-amperes. The picker lists only what fits the chosen model, and says
+  so when the inverter has another size. A model id that the owner types leads to
+  the same search. A stick on AT text is not asked, because there an inverter
+  that does not answer costs the connection. It is listed without a voltage, and
+  its size is not judged. One that was identified before the pairing is asked
+  before it is listed.
 - **Readings.** `QPIGS` every 5 minutes (`pi30_reader.py`), decoded as the phone
   does. A failed `QPIGS` posts nothing.
+- **Solar inputs.** A preset gives one input, and two for the EVO-10200. Some
+  EVO-8200 units have only the first. `anern_input_2.py` looks for the second
+  one of these two models.
+- **The EVO-2000, EVO-3200 and EVO-7200 are only read.** No real reply of them is
+  known, so their settings are shown and never changed (`READ_ONLY_MODELS`), by
+  the owner, a rule or an event. The ranges of the first two are not published,
+  so they have no `rangeClass` in the catalogue.
 - **Settings.** `Pi30StickExecutor` reads and writes them, with the catalogue
   and the refusal codes of the phone. They are read with the settings sync,
   served on `/settings`, and copied to the cloud unless the station is an
@@ -451,6 +463,16 @@ Modbus. It shares the hub with the SMG II inverters.
   from Home Assistant. If a value is still owed, it logs an error and raises the
   repair notice `value_left`. It does the same when the integration is removed
   and the stick did not come.
+- **A QPIRI that names no Anern EVO**, such as the zeros of an inverter that is
+  still starting after a power cut, does not end a hold. The answer is
+  `pi30_not_read`: nothing is written, and the next check tries again. Only the
+  ratings of another EVO, another QMN or another QID end it. A QID of only
+  zeros is not read either, and it is never kept as the number of the inverter.
+- **A battery on its BMS.** If the last try to give a value back found that the
+  BMS controls that setting, `onBms` keeps that beside the hold, and the
+  notice is `value_left_bms`. It does not ask the owner to set the value.
+  A later try that finds a change replaces the text of a notice that is there,
+  under the same id, so one that the owner ignored stays ignored.
 - **Voltages that are out of order.** No rule starts over them (`pi30_order`),
   because a restore could not put them back.
 - **A downgrade below 0.40.0** during a rule leaves the rule's value on the
@@ -462,3 +484,24 @@ Modbus. It shares the hub with the SMG II inverters.
   command with no answer, a setter waits until the line was quiet for 8 seconds.
 - **The vendor relay** is not available for these sticks.
 - **Unproven.** No real Anern has been read through this integration yet.
+
+## Anern SPI
+
+An Anern SPI-4000 to SPI-12000 has the same stick, but speaks neither PI30 nor
+Modbus. All sizes have the model id `anern_spi`. The codec (`spi.py`) replays the
+frames of the monorepo, `tests/fixtures/spi_frames.json`. They were recorded on a
+12 kW unit; no unit of ours was read.
+
+- **Identity.** `MD`, sent only after `QPI` fails and only on the binary
+  framing. An inverter that answers `QPI` is never asked. The stick's PN is the
+  routing key, as for PI30. A search for an EVO does not list an SPI, and the
+  other way round.
+- **Readings.** `spi_reader.py` posts what the phone posts. The inverter does not
+  measure grid power and load, so they are absent, never 0. `mainsPresent` is its
+  mains flag: no grid voltage and this flag together are an outage. Without a
+  BMS there is no battery power. The local store has none, and the cloud gets
+  `batteryPower: 0` with `batteryPowerMeasured: false`, because its schema needs
+  the field.
+- **Read only.** It is in `CLOSED_MODELS`: no settings, rules or events, on any
+  way. `spi.py` has no write.
+- **The panel** leaves a gap in the charts for a value that is not measured.

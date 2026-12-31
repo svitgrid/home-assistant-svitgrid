@@ -30,6 +30,7 @@ import logging
 import os
 import sqlite3
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import closing
 from typing import Any
@@ -81,6 +82,7 @@ def _connect(path: str) -> sqlite3.Connection:
             "CREATE TABLE IF NOT EXISTS ends (inverter_id TEXT, family TEXT, report TEXT, "
             "PRIMARY KEY (inverter_id, family))"
         )
+        conn.execute("CREATE TABLE IF NOT EXISTS refused (inverter_id TEXT PRIMARY KEY, list TEXT)")
     except sqlite3.Error:
         conn.close()
         raise
@@ -104,6 +106,10 @@ class Pi30HoldStore:
         self._places: dict[str, dict] = {}
         # The last hold of each inverter and family that ended without a command.
         self._ends: dict[_Key, dict[str, Any]] = {}
+        # By inverter: the `QMUCHGCR` that showed another model, or None once a
+        # later one did not.
+        self._refused: dict[str, str | None] = {}
+        self._times_forgotten: Counter[str] = Counter()
         # By inverter and key: what the owner wrote while the file could not be
         # read. Here, so that a reload keeps it.
         self.unread_choices: dict[str, dict[str, tuple]] = {}
@@ -149,6 +155,48 @@ class Pi30HoldStore:
                 with contextlib.suppress(HoldsUnavailable):
                     await self._write(self._memory)
 
+    # ── a unit of another model ───────────────────────────────────────────
+    async def refused_list(self, inverter_id: str) -> str | None:
+        """Raises `HoldsUnavailable`."""
+        async with self._lock:
+            await self._loaded()
+            return self._refused.get(inverter_id)
+
+    def times_forgotten(self, inverter_id: str) -> int:
+        """Changes when the inverter goes: what was read before is not kept."""
+        return self._times_forgotten[inverter_id]
+
+    async def forget_refused(self, gone: Callable[[str], bool]) -> None:
+        """The lists of the known inverters that went. Never fails: a file that can't be
+        read now keeps its lists, and the next setup looks again."""
+        async with self._lock:
+            if self._memory is not None or await self._in_executor(
+                lambda: os.path.exists(self._path)
+            ):
+                with contextlib.suppress(HoldsUnavailable):
+                    await self._loaded()
+            for inverter_id in {*self._places, *self._refused}:
+                if gone(inverter_id):
+                    self._forget_refused(inverter_id)
+        await asyncio.shield(self.flush())
+
+    def _forget_refused(self, inverter_id: str) -> None:
+        self._times_forgotten[inverter_id] += 1
+        if self._refused.get(inverter_id) is not None:
+            self._refused[inverter_id] = None
+            self._unsaved = True
+
+    async def keep_refused_list(self, inverter_id: str, reply: str | None) -> None:
+        """Never fails: what the file does not take is saved later."""
+        async with self._lock:
+            with contextlib.suppress(HoldsUnavailable):
+                await self._loaded()
+            if self._refused.get(inverter_id) == reply:
+                return
+            self._refused[inverter_id] = reply
+            self._unsaved = True
+        await asyncio.shield(self.flush())
+
     # ── the ends ──────────────────────────────────────────────────────────
     # Each change goes to the disk with the next record, or with `flush`.
     def note_end(self, inverter_id: str, family: str, end: dict[str, Any]) -> None:
@@ -189,10 +237,23 @@ class Pi30HoldStore:
     def set_place(self, inverter_id: str, place: dict) -> None:
         if self._places.get(inverter_id) != place:
             self._places[inverter_id] = place
-            self._unsaved = self._unsaved or inverter_id in self._held(self._memory or {})
+            on_record = {*self._held(self._memory or {}), *self._refused_now()}
+            self._unsaved = self._unsaved or inverter_id in on_record
 
     def place(self, inverter_id: str) -> dict | None:
         return self._places.get(inverter_id)
+
+    def note_bms(self, inverter_id: str, family: str, cmd_id: str, keys: list[str]) -> None:
+        """The settings that the battery's BMS had at the last try to give this
+        hold back. Beside the record, whose form an ED board shares."""
+        place = self._places.get(inverter_id)
+        if place is not None and self.bms_keys(inverter_id, family, cmd_id) != keys:
+            on_bms = place.get("onBms", {}) | {family: [cmd_id, keys]}
+            self.set_place(inverter_id, place | {"onBms": on_bms})
+
+    def bms_keys(self, inverter_id: str, family: str, cmd_id: str) -> list[str]:
+        of_hold, keys = (self.place(inverter_id) or {}).get("onBms", {}).get(family, (None, []))
+        return keys if of_hold == cmd_id else []
 
     async def open_holds(self) -> dict[str, dict[str, Hold]]:
         """Each record, by inverter and family. Raises `HoldsUnavailable`. Makes
@@ -217,6 +278,8 @@ class Pi30HoldStore:
         for family, hold in (await self.open_holds()).get(inverter_id, {}).items():
             _hold, ended = await self.state(inverter_id, family)
             await self.keep(inverter_id, family, None, ended_with(ended, hold.cmd_id))
+        self._times_forgotten[inverter_id] += 1  # also when it is not known here
+        await self.forget_refused(lambda i: i == inverter_id)
 
     async def move(self, inverter_id: str, to: str) -> dict[str, Hold]:
         """The same inverter was set up again, under the id `to`. Returns the
@@ -227,6 +290,10 @@ class Pi30HoldStore:
                 left[family] = hold
                 continue
             _hold, ended = await self.state(to, family)
+            if note := (self.place(inverter_id) or {}).get("onBms", {}).get(family):
+                place = self.place(to) or {}  # the setup adds the rest
+                on_bms = place.get("onBms", {}) | {family: note}
+                self.set_place(to, place | {"onBms": on_bms})
             await self.keep(to, family, hold, ended)
         await self.drop(inverter_id)
         return left
@@ -236,14 +303,19 @@ class Pi30HoldStore:
         if self._memory is None:
             if self._failing and time.monotonic() < self._retry_at:
                 raise HoldsUnavailable(self._path)
-            self._memory, places, ends = await self._run(self._read_all)
+            self._memory, places, ends, refused = await self._run(self._read_all)
+            self._refused = refused | self._refused
             self._places = places | self._places
             self._ends = ends | self._ends
         return self._memory
 
+    def _refused_now(self) -> dict[str, str]:
+        return {i: reply for i, reply in self._refused.items() if reply is not None}
+
     async def _write(self, memory: dict[_Key, _State]) -> None:
         """All that changed, in one commit."""
         places, ends = dict(self._places), dict(self._ends)
+        refused = self._refused_now()
 
         def work(conn: sqlite3.Connection) -> None:
             conn.executemany(
@@ -257,7 +329,7 @@ class Pi30HoldStore:
                 "INSERT OR REPLACE INTO places VALUES (?, ?)",
                 [
                     (i, json.dumps(places[i]))
-                    for i in {*self._held(memory), *(i for i, _family in ends)}
+                    for i in {*self._held(memory), *(i for i, _family in ends), *refused}
                     if i in places
                 ],
             )
@@ -266,6 +338,8 @@ class Pi30HoldStore:
                 "INSERT INTO ends VALUES (?, ?, ?)",
                 [(*key, json.dumps(end)) for key, end in ends.items()],
             )
+            conn.execute("DELETE FROM refused")
+            conn.executemany("INSERT INTO refused VALUES (?, ?)", refused.items())
 
         await self._run(work)
         self._unsaved = ends != self._ends  # one may have come meanwhile
@@ -324,7 +398,7 @@ class Pi30HoldStore:
     @staticmethod
     def _read_all(
         conn: sqlite3.Connection,
-    ) -> tuple[dict[_Key, _State], dict[str, dict], dict[_Key, dict]]:
+    ) -> tuple[dict[_Key, _State], dict[str, dict], dict[_Key, dict], dict[str, str]]:
         out: dict[_Key, _State] = {}
         for inverter_id, family, record, ended in conn.execute("SELECT * FROM holds"):
             try:
@@ -352,4 +426,5 @@ class Pi30HoldStore:
         for inverter_id, family, text in conn.execute("SELECT * FROM ends"):
             with contextlib.suppress(ValueError):
                 ends[inverter_id, family] = json.loads(text)
-        return out, places, ends
+        refused = dict(conn.execute("SELECT * FROM refused").fetchall())
+        return out, places, ends, refused

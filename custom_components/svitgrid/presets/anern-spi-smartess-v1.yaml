@@ -1,0 +1,29 @@
+# Svitgrid HA Preset — Anern SPI-4000 to SPI-12000, via its SmartESS/EyBond Wi-Fi stick.
+#
+# The add-on takes the stick over and reads the inverter itself, with a protocol
+# that is neither PI30 nor Modbus, so `entityMap` is empty: no Home Assistant
+# entity is in the path. See docs/anenji-eybond-at.md.
+#
+# `modelId` tells the add-on which inverter to look for: a stick with another
+# kind of inverter is not offered for it. One id stands for all sizes.
+#
+# Read only: it has no settings, rules or events. The inverter measures no grid
+# power and no load. Not measured on a real unit of ours: the replies that the
+# tests use were recorded on a 12 kW unit.
+#
+# The cloud must not have this preset before an add-on release with version
+# 0.43.0 is out: an older add-on cannot find the inverter.
+
+id: anern-spi-smartess-v1
+version: "1"
+brand: Anern
+model: SPI (4–12 kW)
+modelId: anern_spi
+phases: 1
+hasBattery: true
+pvStrings: 1
+protocolId: home_assistant_eybond
+
+entityMap: {}
+
+commands: []

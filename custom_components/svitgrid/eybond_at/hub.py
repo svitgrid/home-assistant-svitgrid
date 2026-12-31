@@ -60,6 +60,8 @@ from .identity import identify
 from .line_gate import LineGate
 from .pi30_line import CollectorFraming, printable
 from .session import CollectorSession, TransactionFailed
+from .spi import SpiProtocolError, SpiQuery
+from .spi import identify as spi_identity_of
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -334,6 +336,14 @@ class EybondAtHub:
         """
         return next((s for s in self.pi30_sessions if pn and s.collector_pn == pn), None)
 
+    def spi_session_for_pn(self, pn: str | None) -> CollectorSession | None:
+        """The connection of the stick `pn`, with an Anern SPI behind it."""
+        session = self._stick(pn)
+        return session if session is not None and session.spi_identity is not None else None
+
+    def _stick(self, pn: str | None) -> CollectorSession | None:
+        return next((s for s in self.stick_sessions if pn and s.collector_pn == pn), None)
+
     def away_for(self, pn: str) -> float | None:
         """Seconds since the stick `pn` was lost, or since the hub started when
         it has not been here yet. None while it is here.
@@ -349,6 +359,11 @@ class EybondAtHub:
     def pi30_sessions(self) -> list[CollectorSession]:
         """The sticks with a PI30 inverter that are ready, paired or not."""
         return [s for s in self._sessions.values() if s.pi30_ready and s.connected]
+
+    @property
+    def stick_sessions(self) -> list[CollectorSession]:
+        """The same, and the sticks with an Anern SPI."""
+        return [s for s in self._sessions.values() if s.stick_ready and s.connected]
 
     @property
     def identifying(self) -> bool:
@@ -413,7 +428,7 @@ class EybondAtHub:
         """Whether a pairing flow still waits for its collector."""
         if not self._pairings:
             return False
-        looked_for = self.pi30_sessions if self._pi30_pairings else self.unclaimed()
+        looked_for = self.stick_sessions if self._pi30_pairings else self.unclaimed()
         # Another call would make the one that was just found redial.
         ours = set(self._wanted) - self._call_until.keys()
         return not any(s.route_id not in ours and self._fits(s) for s in looked_for)
@@ -454,7 +469,7 @@ class EybondAtHub:
             return True
         order = self._accepted_order
         for pn in self._config.expected_pns:
-            here = self.session_for_pn(pn)
+            here = self._stick(pn)
             if here is None or (
                 here.address == session.address and order.get(here, 0) < order.get(session, 0)
             ):
@@ -492,7 +507,7 @@ class EybondAtHub:
         self._all_forgotten = config.expected_collectors <= 0
         self._call_until.pop(pn, None)
         self._last_address_by_serial.pop(pn, None)
-        session = self.session_for_pn(pn)
+        session = self._stick(pn)
         if session is not None:
             await session.close("its inverter is no longer set up here")
 
@@ -678,7 +693,7 @@ class EybondAtHub:
         all_here = expected and here >= expected and not pairing_call
         if all_here and not waited_for:
             return  # everyone is here; announcing would only cause redials
-        if not expected and self._pi30_pairings and any(map(self._fits, self.pi30_sessions)):
+        if not expected and self._pi30_pairings and any(map(self._fits, self.stick_sessions)):
             return  # found: a redial would cost a silent stick another 26 s
         held = self._hold_for_identification()
         if held:
@@ -1194,6 +1209,8 @@ class EybondAtHub:
         try:
             qpi = await session.pi30_command("QPI")
         except TransactionFailed as err:
+            if await self._identify_spi(session):
+                return
             raise _NotPi30(f"the inverter did not answer QPI: {err}") from err
         # PI16 has QPIGS too, with its fields in other places: read as PI30 it
         # gives plausible, wrong numbers.
@@ -1229,6 +1246,48 @@ class EybondAtHub:
             session.pi30_qmn or "no model name",
         )
         await self._route(session, pn)
+
+    async def _identify_spi(self, session: CollectorSession) -> bool:
+        """Ask a unit that did not answer `QPI` whether it is an Anern SPI.
+
+        The phone's order (`_trySpi` in `hub.dart`): an Anenji, or an EVO that
+        answers, never gets here. Reads only. False when it does not answer in
+        the SPI's way, and the caller then refuses it as before.
+        """
+        if not session.connected or session.framing is not CollectorFraming.BINARY:
+            return False
+        try:
+            md = await session.spi_ask(SpiQuery.MD)
+        except (TransactionFailed, SpiProtocolError) as err:
+            self._diag(f"no MD from {session.address}: {err}")
+            return False
+        try:
+            identity = spi_identity_of(
+                md,
+                await session.spi_ask(SpiQuery.F),
+                await session.spi_ask(SpiQuery.MP),
+                await session.spi_ask(SpiQuery.MP),
+            )
+        except (TransactionFailed, SpiProtocolError) as err:
+            raise _NotPi30(f"an SPI that did not name itself: {err}") from err
+        if identity is None:
+            raise _NotPi30("MD, F and MP name no known SPI")
+        if session.collector_pn is None:
+            await self._ask_pn(session)
+        if session.collector_pn is None:
+            raise _NoPn("an SPI behind a stick that did not tell its PN")
+        if not session.connected:
+            raise _NotPi30("it left while it was being identified")
+        session.spi_identity = identity
+        _LOGGER.info(
+            "collector %s is stick %s with an SPI (%s, %d VA)",
+            session.address,
+            session.collector_pn,
+            identity.firmware,
+            identity.rated_volt_amps,
+        )
+        await self._route(session, session.collector_pn)
+        return True
 
     async def ask_ratings(self, skip: set[str]) -> None:
         """Which model each stick is on, for a pairing flow.

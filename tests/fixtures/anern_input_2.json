@@ -1,0 +1,246 @@
+{
+  "comment": "Solar input 2 of an Anern EVO-8200 and EVO-10200, poll by poll (D-3743). A host reads registers 4563 and 4564 last in a poll, after QMOD, on a cable or on a binary stick, and never from another model. `ask` is whether the poll at `atMs` (a monotonic time) sends `request`. `reply` is the frame that comes back, or null for silence. `post` is input 2 in the posted reading, or null when nobody read input 2: the reading then has input 1 alone and no `pvPower2`, because a 0 would be the measurement of a dead solar string. An input that was read posts its watts, 0 at night too. An input that has once had sun posts its volts at night too, so a reading without them says that nobody read it. `missing` is why `post` is null: see `missing` below. `model` is the unit, an EVO-8200 when absent. In a scenario with `logs`, `log` is what the host logs after the poll, and no `log` is nothing. The frames follow the format in anern_evo_captures.json; the values are chosen.",
+  "models": [
+    "anern_evo_8200",
+    "anern_evo_10200"
+  ],
+  "neverAsked": [
+    "anern_evo_4200",
+    "anern_evo_6200",
+    "anern_evo_7200",
+    "anern_evo_2000",
+    "anern_evo_3200",
+    "anern_fgi_du4200",
+    "anern_fgi_du4200_12v",
+    "edecoa_em_302a",
+    "edecoa_em_402a",
+    "edecoa_em_624a",
+    "daxtromn_agh_6_2kw_pro",
+    "anenji_anj_4200",
+    "anenji_smartess",
+    "anern_evo_8200x",
+    "anern_evo_1020",
+    ""
+  ],
+  "request": "050311d30002314a",
+  "missing": {
+    "field": "pvInput2Missing",
+    "comment": "An optional string beside the other fields of a reading, only from the models above and only when the reading has no `pvPower2`. A host that does not know the reason, or is older than the field, leaves it out. A reader takes any other value as no field.",
+    "values": {
+      "not_asked": "The poll was due, and the stick takes only text, so the question was never sent.",
+      "no_answer": "The last question got silence, an exception, a cut or damaged frame, or an impossible value.",
+      "zeros": "The unit answered 0 V and 0 W, and this host never saw sun on the input: nothing is connected. A night voltage of 40 to 54 V is a value, so it is never this. The reason stays between questions and when a later answer is lost, until a value or `not_asked` replaces it."
+    }
+  },
+  "scenarios": [
+    {
+      "name": "sun on both inputs",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 30000, "ask": true, "reply": "050304b80bd007f693", "post": {"volts": 300.0, "watts": 2000}}
+      ]
+    },
+    {
+      "name": "night before an input was ever seen: 0 W, and asked on every poll",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "050304b8010400c853", "post": {"volts": 0, "watts": 0}},
+        {"atMs": 30000, "ask": true, "reply": "050304b8010400c853", "post": {"volts": 0, "watts": 0}},
+        {"atMs": 60000, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}}
+      ]
+    },
+    {
+      "name": "night after sun is its own voltage and 0 W, not the last value",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 30000, "ask": true, "reply": "050304b8010400c853", "post": {"volts": 44.0, "watts": 0}}
+      ]
+    },
+    {
+      "name": "zeros after sun is 0 W",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 30000, "ask": true, "reply": "05030400000000bff3", "post": {"volts": 0, "watts": 0}},
+        {"atMs": 60000, "ask": true, "reply": "050304b80bd007f693", "post": {"volts": 300.0, "watts": 2000}}
+      ]
+    },
+    {
+      "name": "89.9 V has no sun, 90 V has, and then 89.9 V is posted with 0 W",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "05030483032c01bb77", "post": {"volts": 0, "watts": 0}},
+        {"atMs": 30000, "ask": true, "reply": "05030484032c01ba03", "post": {"volts": 90.0, "watts": 300}},
+        {"atMs": 60000, "ask": true, "reply": "05030483032c01bb77", "post": {"volts": 89.9, "watts": 0}}
+      ]
+    },
+    {
+      "name": "500 V and 6000 W are values, one step more is not",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "050304881370170058", "post": {"volts": 500.0, "watts": 6000}},
+        {"atMs": 30000, "ask": true, "reply": "050304891364004eaa", "post": {"volts": 500.0, "watts": 6000}},
+        {"atMs": 60000, "ask": true, "reply": "050304a00f7117c9ae", "post": {"volts": 500.0, "watts": 6000}}
+      ]
+    },
+    {
+      "name": "bytes in the wrong order are dropped",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 30000, "ask": true, "reply": "0503040c34049cffc4", "post": {"volts": 312.4, "watts": 1180}}
+      ]
+    },
+    {
+      "name": "no input 2 with zeros: again after 5 minutes, then hourly",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "05030400000000bff3", "post": null, "missing": "zeros"},
+        {"atMs": 30000, "ask": false, "reply": null, "post": null, "missing": "zeros"},
+        {"atMs": 299999, "ask": false, "reply": null, "post": null, "missing": "zeros"},
+        {"atMs": 300000, "ask": true, "reply": "05030400000000bff3", "post": null, "missing": "zeros"},
+        {"atMs": 3899999, "ask": false, "reply": null, "post": null, "missing": "zeros"},
+        {"atMs": 3900000, "ask": true, "reply": "05030400000000bff3", "post": null, "missing": "zeros"},
+        {"atMs": 7499999, "ask": false, "reply": null, "post": null, "missing": "zeros"},
+        {"atMs": 7500000, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 7530000, "ask": true, "reply": "050304b80bd007f693", "post": {"volts": 300.0, "watts": 2000}}
+      ]
+    },
+    {
+      "name": "no input 2 with an exception: again after 5 minutes, then hourly",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "0583028130", "post": null, "missing": "no_answer"},
+        {"atMs": 30000, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 299999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 300000, "ask": true, "reply": "0583028130", "post": null, "missing": "no_answer"},
+        {"atMs": 3899999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 3900000, "ask": true, "reply": "0583028130", "post": null, "missing": "no_answer"},
+        {"atMs": 7499999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 7500000, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 7530000, "ask": true, "reply": "050304b80bd007f693", "post": {"volts": 300.0, "watts": 2000}}
+      ]
+    },
+    {
+      "name": "no input 2 with silence: again after 5 minutes, then hourly",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 30000, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 299999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 300000, "ask": true, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 3899999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 3900000, "ask": true, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 7499999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 7500000, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 7530000, "ask": true, "reply": "050304b80bd007f693", "post": {"volts": 300.0, "watts": 2000}}
+      ]
+    },
+    {
+      "name": "no input 2 with a cut frame: again after 5 minutes, then hourly",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "050304340c9c", "post": null, "missing": "no_answer"},
+        {"atMs": 30000, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 299999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 300000, "ask": true, "reply": "050304340c9c", "post": null, "missing": "no_answer"},
+        {"atMs": 3899999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 3900000, "ask": true, "reply": "050304340c9c", "post": null, "missing": "no_answer"},
+        {"atMs": 7499999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 7500000, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 7530000, "ask": true, "reply": "050304b80bd007f693", "post": {"volts": 300.0, "watts": 2000}}
+      ]
+    },
+    {
+      "name": "no input 2 with a wrong checksum: again after 5 minutes, then hourly",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "050304340c9c041904", "post": null, "missing": "no_answer"},
+        {"atMs": 30000, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 299999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 300000, "ask": true, "reply": "050304340c9c041904", "post": null, "missing": "no_answer"},
+        {"atMs": 3899999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 3900000, "ask": true, "reply": "050304340c9c041904", "post": null, "missing": "no_answer"},
+        {"atMs": 7499999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 7500000, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 7530000, "ask": true, "reply": "050304b80bd007f693", "post": {"volts": 300.0, "watts": 2000}}
+      ]
+    },
+    {
+      "name": "a lost answer keeps the last value for 2 minutes, then input 1 alone, and asks every 5 minutes",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 30000, "ask": true, "reply": null, "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 60000, "ask": true, "reply": "0583028130", "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 119999, "ask": true, "reply": null, "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 120000, "ask": true, "reply": null, "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 120001, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 419999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 420000, "ask": true, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 719999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 720000, "ask": true, "reply": "050304b80bd007f693", "post": {"volts": 300.0, "watts": 2000}},
+        {"atMs": 750000, "ask": true, "reply": null, "post": {"volts": 300.0, "watts": 2000}}
+      ]
+    },
+    {
+      "name": "an EVO-10200 always has input 2: two lost answers after a start never make the wait an hour",
+      "model": "anern_evo_10200",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 299999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 300000, "ask": true, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 599999, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 600000, "ask": true, "reply": "05030400000000bff3", "post": null, "missing": "zeros"},
+        {"atMs": 899999, "ask": false, "reply": null, "post": null, "missing": "zeros"},
+        {"atMs": 900000, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}}
+      ]
+    },
+    {
+      "name": "zeros stay the reason when a later answer is lost",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "05030400000000bff3", "post": null, "missing": "zeros"},
+        {"atMs": 300000, "ask": true, "reply": null, "post": null, "missing": "zeros"},
+        {"atMs": 3900000, "ask": true, "reply": "0583028130", "post": null, "missing": "zeros"},
+        {"atMs": 7500000, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 7620000, "ask": true, "reply": null, "post": {"volts": 312.4, "watts": 1180}},
+        {"atMs": 7620001, "ask": false, "reply": null, "post": null, "missing": "no_answer"}
+      ]
+    },
+    {
+      "name": "zeros replace a lost answer as the reason",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 300000, "ask": true, "reply": "05030400000000bff3", "post": null, "missing": "zeros"}
+      ]
+    },
+    {
+      "name": "a night voltage is a value, never zeros, and a lost answer after it is no answer",
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "05030400000000bff3", "post": null, "missing": "zeros"},
+        {"atMs": 300000, "ask": true, "reply": "050304b8010400c853", "post": {"volts": 0, "watts": 0}},
+        {"atMs": 330000, "ask": true, "reply": null, "post": {"volts": 0, "watts": 0}},
+        {"atMs": 420001, "ask": false, "reply": null, "post": null, "missing": "no_answer"}
+      ]
+    },
+    {
+      "name": "each change is logged once, with the reply",
+      "model": "anern_evo_10200",
+      "logs": true,
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": null, "post": null, "missing": "no_answer", "log": "no answer; asked again in 5 min"},
+        {"atMs": 30000, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 300000, "ask": true, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 600000, "ask": true, "reply": "050304b8010400c853", "post": {"volts": 0, "watts": 0}, "log": "44.0 V, no sun (050304b8010400c853)"},
+        {"atMs": 630000, "ask": true, "reply": "050304340c9c041903", "post": {"volts": 312.4, "watts": 1180}, "log": "312.4 V, 1180 W (050304340c9c041903)"},
+        {"atMs": 660000, "ask": true, "reply": "050304b80bd007f693", "post": {"volts": 300.0, "watts": 2000}},
+        {"atMs": 690000, "ask": true, "reply": null, "post": {"volts": 300.0, "watts": 2000}, "log": "no answer"},
+        {"atMs": 720000, "ask": true, "reply": "0583028130", "post": {"volts": 300.0, "watts": 2000}, "log": "no value in 0583028130"},
+        {"atMs": 750000, "ask": true, "reply": "0503040c34049cffc4", "post": {"volts": 300.0, "watts": 2000}},
+        {"atMs": 780000, "ask": true, "reply": null, "post": {"volts": 300.0, "watts": 2000}, "log": "no answer; asked again in 5 min"},
+        {"atMs": 780001, "ask": false, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 1080000, "ask": true, "reply": null, "post": null, "missing": "no_answer"},
+        {"atMs": 1380000, "ask": true, "reply": "050304b8010400c853", "post": {"volts": 44.0, "watts": 0}, "log": "44.0 V, no sun (050304b8010400c853)"},
+        {"atMs": 1410000, "ask": true, "reply": "050304b8010400c853", "post": {"volts": 44.0, "watts": 0}}
+      ]
+    },
+    {
+      "name": "a unit with one input is logged twice, not hourly",
+      "logs": true,
+      "polls": [
+        {"atMs": 0, "ask": true, "reply": "05030400000000bff3", "post": null, "missing": "zeros", "log": "0.0 V, no sun (05030400000000bff3); asked again in 5 min"},
+        {"atMs": 300000, "ask": true, "reply": "05030400000000bff3", "post": null, "missing": "zeros", "log": "0.0 V, no sun (05030400000000bff3); asked again in 60 min"},
+        {"atMs": 3900000, "ask": true, "reply": "05030400000000bff3", "post": null, "missing": "zeros"}
+      ]
+    }
+  ]
+}

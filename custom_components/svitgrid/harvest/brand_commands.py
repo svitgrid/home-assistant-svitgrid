@@ -23,6 +23,7 @@ import math
 import re
 from typing import Literal
 
+from ..eybond_at.pi30_settings import CLOSED_MODELS
 from ..settings_read_plan import ANERN_MODELS, SUMRY_GES_MODELS
 
 BrandKind = Literal["deye", "priority", "solax", "none"]
@@ -104,7 +105,7 @@ def priority_profile_protocol(
     if mid in SUMRY_GES_MODELS:
         return None
     # Nor has an Anern EVO, on its stick or on a cable (svitgrid D-3743).
-    if mid in ANERN_MODELS:
+    if mid in ANERN_MODELS or mid in CLOSED_MODELS:
         return None
     if transport == "pi30_serial":
         return "pi30"
@@ -240,6 +241,8 @@ def _brand_writes(inv: dict, settings: dict | None) -> dict[str, list[str]]:
     from .event_evaluator import _THRESHOLDS
     from .priority_profile import PROFILES_BY_PROTOCOL
 
+    if inv.get("modelId") in CLOSED_MODELS:
+        return {"writableActions": [], "modes": []}
     kind = brand_kind(inv, settings)
     if kind == "deye":
         # battery_charge_current only on a model whose register was measured.

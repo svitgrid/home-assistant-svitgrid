@@ -23,10 +23,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..eybond_at.pi30_line import CollectorFraming, printable
+from ..eybond_at import anern_input_2
+from ..eybond_at.pi30_identity import is_another_by_charge_list, is_charge_list
+from ..eybond_at.pi30_line import CollectorFraming, is_zero_qid, qid_of
 from ..eybond_at.pi30_reader import decode_qmod
 from ..eybond_at.pi30_settings import (
     ANERN_QMN,
+    LOCKED,
+    READ_ONLY_MODELS,
     Refused,
     Step,
     UnitView,
@@ -103,6 +107,14 @@ class SnapshotFailed(Exception):
     """No settings could be read. Nothing partial is ever returned."""
 
 
+class AnotherUnit(SnapshotFailed):
+    """The charge list is not one of the stored model."""
+
+    def __init__(self, charge_list: str) -> None:
+        super().__init__(f"the charge currents {charge_list} are those of another inverter")
+        self.charge_list = charge_list
+
+
 @dataclass
 class _Run:
     """One command, over all of its tries."""
@@ -164,6 +176,10 @@ class Pi30StickExecutor(BaseExecutor):
         # Query to how many silences in a row, and when the last one was.
         self._silences: dict[str, tuple[int, float]] = {}
         self._qid_came_garbled = False
+        # The `QMUCHGCR` that showed another inverter than the stored model. No
+        # setting or rule is written while it is here. Only a snapshot with a
+        # whole list replaces it, so one lost reply opens nothing.
+        self._refused_list: str | None = None
         # What the last write read before its setter.
         self._last_read: UnitView | None = None
 
@@ -235,6 +251,14 @@ class Pi30StickExecutor(BaseExecutor):
         except TransactionFailed as err:
             raise _Lost(garbled=isinstance(err, Pi30Garbled)) from err
 
+    async def _need_qmn(self, session, run: _Run) -> str | None:
+        """The first command. An inverter can refuse it after the Modbus read
+        that ends a poll of these models, so it is then asked once more."""
+        qmn = await self._need(session, "QMN", run)
+        if qmn is None and self._model_id in anern_input_2.MODELS:
+            qmn = await self._need(session, "QMN", run)
+        return qmn
+
     async def _want(self, session, command: str, run: _Run) -> str | None:
         """None when the inverter refused it or leaves it unanswered."""
         if command in run.leave_out:
@@ -288,6 +312,7 @@ class Pi30StickExecutor(BaseExecutor):
         if not await self._take_turn():
             return _result(False, key, error="bus_busy")
         try:
+            await self._refuse_another_unit()
             result = await self._write(key, value, run, waits_end)
             await self._after_owner_write(key, result)
         except _Stop as stop:
@@ -303,10 +328,12 @@ class Pi30StickExecutor(BaseExecutor):
         return result
 
     async def _take_turn(self, limit_s: float = WAITS_S) -> bool:
-        """The lock, for a command that writes. False when it did not get it."""
+        """The lock, for a command that writes. False when it did not get it.
+        The caller is inside `writes.running()`."""
         self._writes_waiting += 1
         try:
             async with asyncio.timeout(limit_s):
+                await self.writes.line_free()
                 await self._lock.acquire()
         except TimeoutError:
             return False
@@ -320,6 +347,25 @@ class Pi30StickExecutor(BaseExecutor):
             self._changed = False
             if self._on_changed is not None:
                 self._on_changed()
+
+    async def _load_refused_list(self) -> None:
+        """One with storage gets the list of its last run here."""
+
+    async def _keep_refused_list(self, reply: str | None) -> None:
+        self._refused_list = reply
+
+    async def _refuse_another_unit(self) -> None:
+        await self._load_refused_list()
+        if self._refused_list is not None:
+            raise _Stop("pi30_identity_changed")
+
+    async def _judge_charge_list(self, reply: str | None) -> None:
+        """Raises `AnotherUnit` when this or the last whole list says so."""
+        if is_charge_list(reply):
+            another = is_another_by_charge_list(self._model_id, reply)
+            await self._keep_refused_list(reply if another else None)
+        if self._refused_list is not None:
+            raise AnotherUnit(self._refused_list)
 
     async def _after_owner_write(self, key, result: dict[str, Any]) -> None:
         """A write by the owner ended with `result`. Nobody else writes yet."""
@@ -341,7 +387,12 @@ class Pi30StickExecutor(BaseExecutor):
         wait_for_stick: bool = True,
     ) -> dict[str, Any]:
         """`attempt` on the stick's connection, again when a read was lost.
-        Raises `_Unreached` when no try got through."""
+        Raises `_Unreached` when no try got through.
+
+        Every command that may write comes through here, so a model that takes
+        no write is refused here, before the inverter is asked anything."""
+        if self._model_id in READ_ONLY_MODELS:
+            raise _Stop(LOCKED)
         session = self._session()
         if session is None and wait_for_stick:
             away = self._hub.away_for(self._pn)
@@ -371,7 +422,7 @@ class Pi30StickExecutor(BaseExecutor):
         raise _Unreached("pi30_not_read" if lost.garbled else "pi30_stick_offline")
 
     async def _read_unit(self, session, run: _Run) -> tuple[UnitView, str]:
-        qmn = await self._need(session, "QMN", run)
+        qmn = await self._need_qmn(session, run)
         if qmn != ANERN_QMN:
             raise _Stop("pi30_identity_changed")
         qpiri = await self._need(session, "QPIRI", run)
@@ -382,11 +433,14 @@ class Pi30StickExecutor(BaseExecutor):
             raise _Stop("pi30_identity_changed")
         qflag = await self._want(session, "QFLAG", run)
         if self._qid is not None:
-            if await self._need(session, "QID", run) != self._qid:
+            qid = await self._need(session, "QID", run)
+            if is_zero_qid(qid):
+                raise _Stop("pi30_not_read")
+            if qid != self._qid:
                 raise _Stop("pi30_identity_changed")
         elif not self._leaves_qid_unanswered():
             # Kept before a retry, so that the retry checks the same inverter.
-            self._qid = printable(await self._want(session, "QID", run) or "")
+            self._qid = qid_of(await self._want(session, "QID", run))
         self._last_read = UnitView.of(qpiri, qflag, session.framing)
         return self._last_read, qpiri
 
@@ -496,6 +550,7 @@ class Pi30StickExecutor(BaseExecutor):
         Raises `SnapshotFailed`. Makes way for a write.
         """
         async with self._lock:
+            await self._load_refused_list()
             run = _Run(ends_at=_now() + SNAPSHOT_S, snapshot=True)
             session = self._session()
             if session is None:
@@ -516,7 +571,7 @@ class Pi30StickExecutor(BaseExecutor):
                 raise SnapshotFailed(str(err)) from err
 
     async def _snapshot(self, session, run: _Run, qid: str | None = None) -> dict[str, str]:
-        if await self._need(session, "QMN", run) != ANERN_QMN:
+        if await self._need_qmn(session, run) != ANERN_QMN:
             raise SnapshotFailed("not an Anern EVO")
         qpiri = await self._need(session, "QPIRI", run)
         view = UnitView.of(qpiri or "", None, session.framing)
@@ -529,12 +584,13 @@ class Pi30StickExecutor(BaseExecutor):
             reply = await self._want(session, command, run)
             if reply and shaped(reply):
                 body[command.lower()] = reply
+        await self._judge_charge_list(body.get("qmuchgcr"))
         if self._qid is not None:
-            seen = printable(await self._need(session, "QID", run) or "")
+            seen = qid_of(await self._need(session, "QID", run))
         elif self._paused("QID"):
             seen = None
         else:
-            seen = printable(await self._want(session, "QID", run) or "")
+            seen = qid_of(await self._want(session, "QID", run))
         if qid is not None and seen != qid:
             raise SnapshotFailed("another inverter came back in the middle")
         self._qid = seen or self._qid

@@ -150,3 +150,23 @@ async def test_harvest_config_threads_into_finalized_inverter(hass: HomeAssistan
     invs = result["data"]["inverters"]
     assert len(invs) == 1
     assert invs[0]["harvest_config"] == flow._harvest_config
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [4200, 6200, 7200, 8200, 10200])
+@pytest.mark.parametrize("protocol", ["eybond_at", "modbus_tcp", "solarman_v5"])
+async def test_an_anern_is_looked_for_by_its_stick(hass: HomeAssistant, protocol, size) -> None:
+    """It answers on nothing else, and only its stick tells which one it is
+    (svitgrid D-3743)."""
+    flow = SvitgridConfigFlow()
+    flow.hass = hass
+    with (
+        patch.object(SvitgridConfigFlow, "async_step_pair", new=AsyncMock()) as pair,
+        patch.object(SvitgridConfigFlow, "async_step_eybond_collector", new=AsyncMock()) as pick,
+    ):
+        await flow.async_step_harvest_config(
+            {"protocol": protocol, "model_id": f" ANERN_EVO_{size} "}
+        )
+    pair.assert_not_awaited()
+    pick.assert_awaited_once()
+    assert flow._eybond_known_model_id() == f"anern_evo_{size}"

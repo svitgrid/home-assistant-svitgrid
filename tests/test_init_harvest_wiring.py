@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from custom_components.svitgrid.const import DOMAIN
+from custom_components.svitgrid.eybond_at.pi30_reader import PI30_MODELS
 from custom_components.svitgrid.reading_store import ReadingStore
 
 _ACTIVE_LIFECYCLE = {"state": "active", "reason": None, "since": None}
@@ -408,3 +409,62 @@ async def test_only_an_smg_inverter_gets_the_smg_settings(
     await asyncio.gather(deadlines, return_exceptions=True)
     assert deadlines.cancelled()
     assert pi30_hold_store(hass) is holds, "a reload keeps what the file has not taken"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", [*sorted(PI30_MODELS), "anern_spi"])
+async def test_an_anern_is_written_through_its_own_stick_alone(
+    hass, enable_custom_integrations, tmp_path, model
+):
+    """Without one it would be taken for an Anenji, or for an inverter with a
+    register spec (svitgrid D-3743). An SPI is written on no way at all."""
+    from custom_components.svitgrid import async_setup_entry
+    from custom_components.svitgrid.eybond_at.hub import EybondAtHub
+
+    entry = _make_entry(None)
+    base = {**entry.data["inverters"][0], "entity_map": {}}
+    serial = {"protocol": "eybond_at", "inverter_serial": "99432604107106", "model_id": model}
+    stick = {"protocol": "eybond_at", "collector_pn": "E50000200000000001", "model_id": model}
+    direct = {"model_id": model, "host": "127.0.0.1", "port": 8899, "slave_id": 1}
+    inverters = [
+        {**base, "inverter_id": name, "harvest_config": config}
+        for name, config in (("serial", serial), ("stick", stick), ("direct", direct))
+    ]
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "inverters": inverters})
+    hass.config.config_dir = str(tmp_path)
+
+    init = "custom_components.svitgrid"
+    with (
+        patch.object(EybondAtHub, "start", AsyncMock()),
+        patch.object(EybondAtHub, "stop", AsyncMock()),
+        patch(f"{init}.eybond_at.setup.run_eybond_harvest_loop", new_callable=AsyncMock),
+        patch(f"{init}.run_direct_harvest_loop", new_callable=AsyncMock),
+        patch(f"{init}.run_settings_sync_loop", new_callable=AsyncMock),
+        patch(f"{init}.run_command_loop", new_callable=AsyncMock),
+        patch(f"{init}.run_mqtt_wake_loop", new_callable=AsyncMock),
+        patch(f"{init}.run_sender_loop", new_callable=AsyncMock),
+        patch(f"{init}.register_views"),
+        patch(f"{init}.register_panel", new_callable=AsyncMock),
+        patch(f"{init}.remove_panel"),
+        patch.object(
+            hass.config_entries, "async_forward_entry_setups", AsyncMock(return_value=True)
+        ),
+        patch(f"{init}.SvitgridApiClient") as mock_cls,
+    ):
+        client = mock_cls.return_value
+        client.get_register_spec = AsyncMock(return_value=dict(_MINIMAL_SPEC))
+        client.get_preset = AsyncMock(return_value=None)
+        assert await async_setup_entry(hass, entry) is True
+        await hass.async_block_till_done()
+
+        state = hass.data[DOMAIN][entry.entry_id]
+        assert {k: type(e).__name__ for k, e in state["executors_by_inverter"].items()} == {
+            "serial": "LockedExecutor",
+            "stick": "LockedExecutor" if model == "anern_spi" else "Pi30RuleExecutor",
+            "direct": "LockedExecutor",
+        }
+        from custom_components.svitgrid import async_unload_entry
+
+        with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock()):
+            await async_unload_entry(hass, entry)

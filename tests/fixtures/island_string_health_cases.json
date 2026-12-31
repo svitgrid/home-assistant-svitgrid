@@ -936,5 +936,186 @@
         }
       }
     ]
+  },
+  {
+    "name": "second_input_read_only_at_night",
+    "description": "PV2 was read as 0 W at night and by nobody in the sun: nothing says that it is dead.",
+    "strings": [
+      {
+        "id": "PV1",
+        "peakPowerWp": 3000
+      },
+      {
+        "id": "PV2",
+        "peakPowerWp": 3000
+      }
+    ],
+    "runs": [
+      {
+        "atDay": 0,
+        "samples": [
+          {
+            "reading": {
+              "pvPower": 2500,
+              "pvPower1": 2500
+            },
+            "times": 60
+          },
+          {
+            "reading": {
+              "pvPower": 0,
+              "pvPower1": 0,
+              "pvPower2": 0
+            },
+            "times": 60
+          }
+        ],
+        "expect": {
+          "checked": true,
+          "deadStringIds": [],
+          "health": [
+            {
+              "stringId": "PV1",
+              "index": 0,
+              "status": "ok",
+              "observedPeakW": 2500,
+              "bestSiblingPeakW": 0,
+              "configuredWp": 3000
+            },
+            {
+              "stringId": "PV2",
+              "index": 1,
+              "status": "ok",
+              "observedPeakW": 0,
+              "bestSiblingPeakW": 0,
+              "configuredWp": 3000
+            }
+          ],
+          "alert": null
+        }
+      }
+    ]
+  },
+  {
+    "name": "second_input_read_only_at_dawn",
+    "description": "PV2 was read beside a weak PV1 only, and PV1 gave 2.5 kW later: nothing.",
+    "strings": [
+      {
+        "id": "PV1",
+        "peakPowerWp": 3000
+      },
+      {
+        "id": "PV2",
+        "peakPowerWp": 3000
+      }
+    ],
+    "runs": [
+      {
+        "atDay": 0,
+        "samples": [
+          {
+            "reading": {
+              "pvPower": 210,
+              "pvPower1": 120,
+              "pvPower2": 90
+            },
+            "times": 20
+          },
+          {
+            "reading": {
+              "pvPower": 2500,
+              "pvPower1": 2500
+            },
+            "times": 60
+          }
+        ],
+        "expect": {
+          "checked": true,
+          "deadStringIds": [],
+          "health": [
+            {
+              "stringId": "PV1",
+              "index": 0,
+              "status": "ok",
+              "observedPeakW": 2500,
+              "bestSiblingPeakW": 90,
+              "configuredWp": 3000
+            },
+            {
+              "stringId": "PV2",
+              "index": 1,
+              "status": "ok",
+              "observedPeakW": 90,
+              "bestSiblingPeakW": 120,
+              "configuredWp": 3000
+            }
+          ],
+          "alert": null
+        }
+      }
+    ]
+  },
+  {
+    "name": "second_input_dead_in_the_samples_that_have_it",
+    "description": "PV2 is missing from most readings and gives nothing beside 2.4 kW in the others: tell the owner.",
+    "strings": [
+      {
+        "id": "PV1",
+        "peakPowerWp": 3000
+      },
+      {
+        "id": "PV2",
+        "peakPowerWp": 3000
+      }
+    ],
+    "runs": [
+      {
+        "atDay": 0,
+        "samples": [
+          {
+            "reading": {
+              "pvPower": 2500,
+              "pvPower1": 2500
+            },
+            "times": 60
+          },
+          {
+            "reading": {
+              "pvPower": 2400,
+              "pvPower1": 2400,
+              "pvPower2": 0
+            },
+            "times": 10
+          }
+        ],
+        "expect": {
+          "checked": true,
+          "deadStringIds": [
+            "PV2"
+          ],
+          "health": [
+            {
+              "stringId": "PV1",
+              "index": 0,
+              "status": "ok",
+              "observedPeakW": 2500,
+              "bestSiblingPeakW": 0,
+              "configuredWp": 3000
+            },
+            {
+              "stringId": "PV2",
+              "index": 1,
+              "status": "dead",
+              "observedPeakW": 0,
+              "bestSiblingPeakW": 2400,
+              "configuredWp": 3000
+            }
+          ],
+          "alert": {
+            "stringId": "PV2"
+          }
+        }
+      }
+    ]
   }
 ]

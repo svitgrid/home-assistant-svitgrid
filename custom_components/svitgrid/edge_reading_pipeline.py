@@ -46,6 +46,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from .const import BATTERY_POWER_MEASURED
+
 # ---------------------------------------------------------------------------
 # Results and context
 # ---------------------------------------------------------------------------
@@ -312,7 +314,7 @@ def _huawei(w):
 # holds it to the vendored reading-validator.ts.
 MODEL_LIMITS: dict[str, ModelLimits] = {
     "axioma_isgrid_15000": _r(
-        15000, max_pv_power_w=22500, max_grid_power_w=27600, max_battery_power_w=24000
+        15000, max_pv_power_w=24750, max_grid_power_w=27600, max_battery_power_w=24000
     ),
     "deye_sg04lp3": _r(12000),
     "deye_sg03lp1": _r(8000),
@@ -410,9 +412,15 @@ MODEL_LIMITS: dict[str, ModelLimits] = {
     "edecoa_em_624a": _r(6200, max_grid_power_w=11500),
     "edecoa_em_302a": _r(3000, max_grid_power_w=4928),
     "edecoa_em_402a": _r(4000, max_grid_power_w=6570),
-    "daxtromn_agh_6_2kw_pro": _r(6200, max_pv_power_w=6500, max_grid_power_w=9200),
-    "anern_evo_4200": _r(4200, max_pv_power_w=6200),
-    "anern_evo_6200": _r(6200, max_pv_power_w=6500),
+    "daxtromn_agh_6_2kw_pro": _r(6200, max_pv_power_w=7150, max_grid_power_w=9200),
+    "anern_evo_2000": _r(1600, max_pv_power_w=2200),
+    "anern_evo_3200": _r(3000, max_pv_power_w=3300),
+    "anern_evo_4200": _r(4200, max_pv_power_w=6820),
+    "anern_evo_6200": _r(6200, max_pv_power_w=7150),
+    "anern_evo_7200": _r(7200, max_pv_power_w=8250),
+    "anern_evo_8200": _r(8200, max_pv_power_w=11880),
+    "anern_evo_10200": _r(10200, max_pv_power_w=11880),
+    "anern_spi": _r(12000),
     "luxpower_sna_5000_wpv": _r(5000, max_grid_power_w=9200, max_battery_power_w=6700),
     "must_pv18_1012": _r(1000, max_grid_power_w=1500),
     "must_pv18_1512": _r(1500, max_grid_power_w=2250),
@@ -480,6 +488,8 @@ LV_PACK_NOMINAL_V: dict[str, float] = {
     "edecoa_em_302a": 24,
     "edecoa_em_402a": 24,
     "anern_evo_4200": 24,
+    "anern_evo_2000": 12,
+    "anern_evo_3200": 24,
 }
 
 # Inclusive. A Deye battery with no sensor reports raw 0, which decodes to -100.
@@ -684,8 +694,13 @@ _OPTIONAL_RULES = {
     "runningState": _keep_if(lambda v: _finite(v) and v == math.trunc(v)),
     "gridRelayClosed": _keep_if(_is_bool),
     "pi30Mode": _keep_if(lambda v: isinstance(v, str) and bool(_PI30_MODE.match(v))),
+    "mainsPresent": _keep_if(_is_bool),
+    BATTERY_POWER_MEASURED: _keep_if(_is_bool),
     "pi30AcCharging": _keep_if(_is_bool),
     "pi30FloatCharging": _keep_if(_is_bool),
+    "pvInput2Missing": _keep_if(
+        lambda v: isinstance(v, str) and v in ("not_asked", "no_answer", "zeros")
+    ),
     "pvChargePower": _keep_if(lambda v: _finite(v) and 0 <= v <= 100000),
     "p17Mode": _keep_if(lambda v: _finite(v) and v == math.trunc(v) and 0 <= v <= 99),
     "p17LineDirection": _keep_if(lambda v: _finite(v) and v in (0, 1, 2)),
@@ -1300,7 +1315,9 @@ def _validate_reading(data: dict, ctx: InverterContext, prev: dict | None, now_m
             s.pop("batteryPower2", None)
             corrected.append("batteryPower2")
 
-    max_battery_voltage = 1000 if model_id in HV_BATTERY_MODELS else 70
+    # Some sizes of the Anern SPI take a 96 V pack: 8 blocks of up to 15.5 V.
+    lv_max = 130 if model_id == "anern_spi" else 70
+    max_battery_voltage = 1000 if model_id in HV_BATTERY_MODELS else lv_max
     if d("batteryVoltage") > max_battery_voltage:
         warnings.append(
             f"batteryVoltage {js_num(data.get('batteryVoltage'))}V exceeds "
@@ -1759,6 +1776,9 @@ def derive_grid_present(r: dict) -> bool | None:
         return False
     if volts_down and power_near_zero:
         return False
+    # An Anern SPI (D-3743) reports no grid power. It has a flag for the mains.
+    if volts_down and r.get("mainsPresent") is False:
+        return False
     return not (freq_down and power_near_zero)
 
 
@@ -2212,6 +2232,9 @@ def process(
     if ctx.has_battery is False and ctx.shared_battery is not True:
         for f in _NO_BATTERY_FIELDS:
             store.pop(f, None)
+    # `dropUnmeasuredBatteryPower`: a 0 that nobody measured is not stored.
+    if store.pop(BATTERY_POWER_MEASURED, None) is False:
+        store.pop("batteryPower", None)
 
     prev_doc = prev or {}
     penalty = _quality_penalty(corrected, "batterySoc" in corrected)

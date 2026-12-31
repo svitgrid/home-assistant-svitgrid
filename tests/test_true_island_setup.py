@@ -945,8 +945,9 @@ def _second_household_entry() -> MockConfigEntry:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("at", ["2026-12-29T10:32:17Z", "2026-12-29T10:35:00.400000Z"])
 async def test_a_removed_entrys_island_rows_reach_its_own_household_only(
-    hass, enable_custom_integrations, tmp_path
+    hass, enable_custom_integrations, tmp_path, freezer, at
 ):
     """Round 2 (P-119): island with unsent rows, the cloud unreachable on the
     way back, the entry removed, Home Assistant paired to another household,
@@ -955,6 +956,9 @@ async def test_a_removed_entrys_island_rows_reach_its_own_household_only(
 
     from custom_components.svitgrid import async_unload_entry
 
+    # The live row below is at the start of a 5-minute bucket. The second time
+    # is the removal in the same second, a moment after the row.
+    freezer.move_to(at)
     hass.config.config_dir = str(tmp_path)
     await _seed_keystore(hass)
     store = _island_store(hass)

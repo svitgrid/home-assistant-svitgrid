@@ -23,7 +23,7 @@ from custom_components.svitgrid.eybond_at.pi30_rules import Hold, Row
 from custom_components.svitgrid.pi30_holds import HoldsUnavailable, pi30_hold_store
 
 from .eybond_bench import AnenjiStick, run_bench
-from .eybond_pi30_stick import PN, AnernStick
+from .eybond_pi30_stick import PN, QPIRI_4200, AnernStick
 from .test_anern_rules import (
     CURRENT,
     HOUR,
@@ -101,6 +101,8 @@ class Home:
         # The notices that are there, by inverter, command id and key.
         self.notices: set[tuple] = set()
         self.earlier: list[bool] = []
+        # The settings whose notice says that the battery is on its BMS.
+        self.on_bms: set[str] = set()
         self.is_stopping = False
         self.config = SimpleNamespace(path=lambda name: str(path / name))
         self.entries: list = []
@@ -208,13 +210,18 @@ def at_home(tmp_path, scenario, stick=None, *, events=None):
         home = Home(bench, stick, tmp_path)
         out.append(home)
 
-        def told(_hass, inverter_id, cmd_id, key, texts, *, earlier):
+        def told(_hass, inverter_id, cmd_id, key, texts, *, earlier, bms=False):
             home.told.append((inverter_id, key, texts["owners"], texts["events"]))
             home.notices.add((inverter_id, cmd_id, key))
             home.earlier.append(earlier)
+            home.on_bms |= {key} if bms else set()
 
         def back(_hass, inverter_id, cmd_id, keys):
             home.notices -= {(inverter_id, cmd_id, key) for key in keys}
+
+        def bms_noted(_hass, inverter_id, cmd_id, owed, on_bms):
+            shown = {key for key in owed if (inverter_id, cmd_id, key) in home.notices}
+            home.on_bms = (home.on_bms - shown) | (shown & set(on_bms))
 
         async def no_reading(**_kw):
             return None
@@ -225,11 +232,12 @@ def at_home(tmp_path, scenario, stick=None, *, events=None):
             patch.object(pi30_leaving, "wall_clock_ms", home.clock),
             patch.object(stick_issues, "async_value_left", told),
             patch.object(stick_issues, "async_values_back", back),
+            patch.object(stick_issues, "async_bms_noted", bms_noted),
             patch.object(OnePort, "taken_by", None),
         ):
             (executor,) = await home.setup(entry_of(anern()))
             await home.here()
-            for n, event in enumerate(events or [current(80)]):
+            for n, event in enumerate([current(80)] if events is None else events):
                 name, payload = event
                 payload = payload | {"inverterId": "i"}
                 assert (await executor.dispatch_rule(f"cmd-{n}", name, payload))[0]
@@ -308,6 +316,162 @@ def test_a_disabled_entry_tells_what_it_could_not_give_back(tmp_path):
 
     home = at_home(tmp_path, scenario)
     assert home.told == [("i", "maxChargeCurrent", "60 A", "80 A")]
+
+
+def battery(stick, *, on_bms):
+    """With its battery on a BMS, an EVO takes a voltage and does not use it."""
+    stick.fields[12] = "4" if on_bms else "2"
+
+
+def takes_and_ignores(stick, *setters):
+    stick.on |= {setter: lambda _command: "ACK" for setter in setters}
+
+
+VOLTAGES = {"backToGridVoltage", "backToBatteryVoltage"}
+GONE = entry_of(anern(), disabled_by="user")
+
+
+@pytest.mark.parametrize("restarts", [False, True])
+def test_a_value_that_the_bms_keeps_out_is_told_as_that(tmp_path, restarts):
+    """The app cannot set it then, and neither can the owner (svitgrid D-3743)."""
+
+    async def scenario(home):
+        battery(home.stick, on_bms=True)
+        takes_and_ignores(home.stick, "PBCV", "PBDV")
+        if restarts:
+            home.clock.now_ms += 2 * HOUR
+            await asyncio.sleep(130)  # the deadline was tried
+            await home.power_cut()
+            await home.restart(entry_of(anern()))
+        await home.unload(GONE)
+
+    home = at_home(tmp_path, scenario, events=[volts(48, 52)])
+    assert {key for _i, key, *_ in home.told} == VOLTAGES == home.on_bms
+
+
+def test_a_bms_does_not_explain_another_setting(tmp_path):
+    async def scenario(home):
+        battery(home.stick, on_bms=True)
+        takes_and_ignores(home.stick, "POP", "PCP")
+        await home.unload(GONE)
+
+    home = at_home(tmp_path, scenario, events=[profile()])
+    assert home.told and home.on_bms == set()
+
+
+@pytest.mark.parametrize("case", ["no bms", "bms gone again", "never read"])
+def test_every_other_cause_keeps_the_notice_it_had(tmp_path, case):
+    async def scenario(home):
+        takes_and_ignores(home.stick, "PBCV", "PBDV")
+        if case == "bms gone again":
+            battery(home.stick, on_bms=True)
+            home.clock.now_ms += 2 * HOUR
+            await asyncio.sleep(130)
+            battery(home.stick, on_bms=False)
+        if case == "never read":
+            battery(home.stick, on_bms=True)
+            await home.power_cut()
+        await home.unload(GONE)
+
+    home = at_home(tmp_path, scenario, events=[volts(48, 52)])
+    assert {key for _i, key, *_ in home.told} == VOLTAGES
+    assert home.on_bms == set()
+
+
+@pytest.mark.parametrize("comes", [True, False], ids=["bms comes", "bms goes"])
+def test_a_notice_that_is_there_follows_the_bms(tmp_path, comes):
+    async def scenario(home):
+        takes_and_ignores(home.stick, "PBCV", "PBDV")
+        battery(home.stick, on_bms=not comes)
+        await home.unload(GONE)
+        assert home.on_bms == (set() if comes else VOLTAGES)
+        battery(home.stick, on_bms=comes)
+        await home.setup(entry_of(anern()))
+        await home.here()
+        await asyncio.sleep(130)
+        assert home.on_bms == (VOLTAGES if comes else set())
+
+    home = at_home(tmp_path, scenario, events=[volts(48, 52)])
+    assert len(home.told) == len(VOLTAGES), "it changed, and was not told again"
+
+
+def test_the_note_of_a_bms_goes_with_a_hold_to_a_new_id(tmp_path):
+    async def scenario(home):
+        takes_and_ignores(home.stick, "PBCV", "PBDV")
+        battery(home.stick, on_bms=True)
+        home.clock.now_ms += 2 * HOUR
+        await asyncio.sleep(130)
+        await home.power_cut()
+        await home.unload(entry_of(NEIGHBOUR))
+        await home.setup(entry_of(anern("i-2")))
+        assert set(await home.held()) == {"i-2"}
+        await home.unload(entry_of(anern("i-2"), disabled_by="user"))
+
+    home = at_home(tmp_path, scenario, events=[volts(48, 52)])
+    assert {(i, key) for i, key, *_ in home.told} == {("i-2", key) for key in VOLTAGES}
+    assert home.on_bms == VOLTAGES
+
+
+# ── after a power cut ──────────────────────────────────────────────────────
+
+STARTING = (
+    "000.0 00.0 000.0 00.0 00.0 0000 0000 00.0 00.0 00.0 00.0 00.0 "
+    "0 00 000 0 0 0 0 00 0 0 00.0 0 0 00.0 00 00.0"
+)
+
+
+@pytest.mark.parametrize(
+    ("query", "reply"), [("QPIRI", STARTING), ("QID", "0" * 14)], ids=["unclear unit", "zero qid"]
+)
+@pytest.mark.parametrize("due", [False, True], ids=["event goes on", "event is over"])
+def test_a_hold_outlives_a_restart_and_an_inverter_that_is_still_starting(
+    tmp_path, due, query, reply
+):
+    """Its answer names no other inverter, so the owner's value is still owed."""
+
+    async def scenario(home):
+        await home.power_cut()
+        home.forget_all()
+        if due:
+            home.clock.now_ms += 2 * HOUR
+        home.stick.on[query] = lambda _command: reply
+        await home.restart(entry_of(anern()))
+        home.stick.return_from_power_loss()
+        await home.here()
+        await asyncio.sleep(130)
+        if not due:
+            home.clock.now_ms += 2 * HOUR
+            await asyncio.sleep(130)
+        assert query in home.stick.asked and home.stick.setters == ["MCHGC080"]
+        ((_family, hold),) = (await home.held())["i"].items()
+        assert (hold.rows["maxChargeCurrent"].prior, hold.reached) == (60, True)
+        # Once more, now with the value owed and a restart in between.
+        await home.restart(entry_of(anern()))
+        await home.here()
+        await asyncio.sleep(130)
+        assert set(await home.held()) == {"i"}
+        del home.stick.on[query]
+        await asyncio.sleep(130)
+        assert home.stick.setters == ["MCHGC080", "MCHGC060"]
+        assert await home.held() == {}
+
+    assert at_home(tmp_path, scenario).told == []
+
+
+def test_another_evo_still_ends_the_hold_after_a_restart(tmp_path):
+    async def scenario(home):
+        await home.power_cut()
+        home.clock.now_ms += 2 * HOUR
+        home.stick.on["QPIRI"] = lambda _command: QPIRI_4200
+        await home.restart(entry_of(anern()))
+        home.stick.return_from_power_loss()
+        await home.here()
+        await asyncio.sleep(130)
+        assert await home.held() == {}
+        assert home.stick.setters == ["MCHGC080"]
+
+    home = at_home(tmp_path, scenario)
+    assert home.told == [("i", "maxChargeCurrent", "60 A", "80 A")] and home.earlier == [True]
 
 
 # ── a stick that was away then ─────────────────────────────────────────────
@@ -871,6 +1035,40 @@ def test_the_holds_of_a_removed_entry_go_to_another_one(tmp_path):
     at_home(tmp_path, scenario)
 
 
+LIST = "010 020 030 040 050 060"
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("how", ["stays", "leaves", "board", "deleted", "removed", "other entry"])
+def test_a_refused_list_goes_only_with_its_inverter(tmp_path, how, restart):
+    """With no event: nothing else is on record of this inverter."""
+
+    async def scenario(home):
+        entry = entry_of(anern())
+        await pi30_hold_store(home).keep_refused_list("i", LIST)
+        await home.unload(entry)
+        if restart:
+            home.forget_all()
+        if how == "removed":
+            home.entries = []
+            await pi30_leaving.after_removal(home, entry)
+        elif how == "other entry":
+            other = entry_of(NEIGHBOUR, entry_id="e2")
+            home.entries = [entry, other]
+            await pi30_leaving.holds_to_keep(home, other, [NEIGHBOUR], set())
+        else:
+            if how == "board":
+                home.boxes["EC-1"] = SimpleNamespace(inverter_ids=["i"])
+            after = entry_of(NEIGHBOUR) if how == "leaves" else entry
+            await home.setup(after, closed=how == "deleted")
+            await home.unload(after)
+        home.forget_all()
+        kept = await pi30_hold_store(home).refused_list("i")
+        assert kept == (LIST if how in ("stays", "other entry") else None)
+
+    at_home(tmp_path, scenario, events=())
+
+
 def test_an_entry_leaves_the_holds_of_a_living_one_alone(tmp_path):
     async def scenario(home):
         await home.unload(entry_of(anern()))
@@ -1030,6 +1228,72 @@ async def test_an_ignored_notice_does_not_hide_the_next_one(hass):
     assert (new.dismissed_version, new.translation_key) == (None, "value_left_earlier")
     stick_issues.async_values_back(hass, *where[:2], [where[2]])
     assert list(issues.issues.values()) == [new]
+
+
+async def test_a_removal_reads_a_place_that_has_only_the_note(hass, quiet, caplog):
+    """The setup that took the hold over failed before it noted the place."""
+    store = pi30_hold_store(hass)
+    await with_a_hold(hass)
+    store.set_place("i", {"entryId": "old", "harvestConfig": CONFIG})
+    store.note_bms("i", CURRENT, "cmd-1", ["maxChargeCurrent"])
+    await store.move("i", "i-2")
+    assert store.bms_keys("i-2", CURRENT, "cmd-1") == ["maxChargeCurrent"]
+    await pi30_leaving.after_removal(hass, real_entry(hass))
+    assert "could not be given back" not in caplog.text
+
+
+@pytest.mark.parametrize("ignored", [False, True])
+async def test_a_notice_changes_only_with_the_bms(hass, ignored):
+    keys = ["backToGridVoltage", "backToBatteryVoltage"]
+    texts = {"inverter": "x", "program": "12", "owners": "46 V", "events": "48 V"}
+    stick_issues.async_value_left(hass, "i", "cmd-1", keys[0], texts, earlier=False)
+    issues = ir.async_get(hass)
+    if ignored:
+        ir.async_ignore_issue(hass, DOMAIN, f"value_left_i_cmd-1_{keys[0]}", True)
+    (before,) = issues.issues.values()
+    seen = []
+    for on_bms in ([], keys, keys, []):
+        stick_issues.async_bms_noted(hass, "i", "cmd-1", keys, on_bms)
+        (issue,) = issues.issues.values()  # none for the setting that had none
+        assert issue.issue_id == before.issue_id
+        assert issue.dismissed_version == before.dismissed_version
+        assert issue.translation_placeholders == texts and issue.is_persistent
+        seen.append(issue)
+    assert [i.translation_key for i in seen] == [
+        "value_left",
+        "value_left_bms",
+        "value_left_bms",
+        "value_left",
+    ]
+    assert seen[0] is before and seen[2] is seen[1], "nothing changed, so nothing was made"
+
+
+async def test_the_notice_of_an_earlier_inverter_ignores_the_bms(hass):
+    key = "backToGridVoltage"
+    texts = {"inverter": "x", "program": "12", "owners": "46 V", "events": "48 V"}
+    stick_issues.async_value_left(hass, "i", "cmd-1", key, texts, earlier=True)
+    stick_issues.async_bms_noted(hass, "i", "cmd-1", [key], [key])
+    (issue,) = ir.async_get(hass).issues.values()
+    assert issue.translation_key == "value_left_earlier"
+
+
+@pytest.mark.parametrize(
+    ("earlier", "bms", "text"),
+    [
+        (False, False, "value_left"),
+        (False, True, "value_left_bms"),
+        # The BMS is on the inverter that answers now, not on the earlier one.
+        (True, True, "value_left_earlier"),
+    ],
+)
+async def test_the_notice_of_each_cause(hass, earlier, bms, text):
+    texts = {"inverter": "x", "program": "12", "owners": "46 V", "events": "48 V"}
+    where = ("i", "cmd-1", "backToGridVoltage")
+    stick_issues.async_value_left(hass, *where, texts, earlier=earlier, bms=bms)
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, "value_left_i_cmd-1_backToGridVoltage")
+    assert issue.translation_key == text
+    stick_issues.async_values_back(hass, *where[:2], [where[2]])
+    assert not ir.async_get(hass).issues
 
 
 # ── the port of the sticks ─────────────────────────────────────────────────

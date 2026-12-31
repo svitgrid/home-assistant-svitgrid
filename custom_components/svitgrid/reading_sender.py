@@ -13,7 +13,13 @@ from homeassistant.core import HomeAssistant
 
 from .api_client import DeviceEvicted, ReadingRejected
 from .battery_sign import restore_battery_current, restore_battery_sign
-from .const import BACKFILL_CAP_S, CADENCE_DEFAULT_INTERVAL_S, INGEST_BATCH_MAX, SENDER_TICK_S
+from .const import (
+    BACKFILL_CAP_S,
+    BATTERY_POWER_MEASURED,
+    CADENCE_DEFAULT_INTERVAL_S,
+    INGEST_BATCH_MAX,
+    SENDER_TICK_S,
+)
 from .live_gate import LiveGate
 from .mqtt_control import MqttControlState, apply_cadence, effective_interval_s
 from .mqtt_readings_publisher import ReadingsMqttClient
@@ -341,6 +347,15 @@ async def _http_send(
     return sent_keys, True
 
 
+def with_required_battery_power(payload: dict[str, Any]) -> dict[str, Any]:
+    """``payload`` as the API takes it: a reading must have a battery power. One
+    that nobody measured is sent as 0, and the API drops that 0 when it reads the
+    mark beside it. The stored row has no 0, which a page here would show."""
+    if payload.get(BATTERY_POWER_MEASURED) is not False:
+        return payload
+    return {**payload, "batteryPower": 0}
+
+
 def _epoch_s(ts: str) -> float:
     return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
 
@@ -515,9 +530,11 @@ async def drain_once(
     flip_ids = discharge_positive_ids or set()
     keys = [(r["inverter_id"], r["ts"]) for r in rows]
     readings = [
-        restore_battery_sign(r["payload"])
-        if r["inverter_id"] in flip_ids
-        else restore_battery_current(r["payload"])
+        with_required_battery_power(
+            restore_battery_sign(r["payload"])
+            if r["inverter_id"] in flip_ids
+            else restore_battery_current(r["payload"])
+        )
         for r in rows
     ]
 

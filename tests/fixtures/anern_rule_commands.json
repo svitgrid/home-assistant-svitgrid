@@ -1,11 +1,11 @@
 {
-  "comment": "The contract of the rule and event commands on an Anern EVO-4200/6200 (D-3743): fields, refusal codes, the saved record and the deadline. The API, the app, the S3 firmware, the web console and the Home Assistant add-on read this file. anern_rule_vectors.json has the traffic. Bounds, steps and the voltage order are in anern-evo-settings.json, never here. No command name is new: every one is already signed. `setting` holds a PI30 catalogue key in the field that the SMG-II form uses, so a host from before this contract refuses the command.",
-  "models": ["anern_evo_4200", "anern_evo_6200"],
+  "comment": "The contract of the rule and event commands on an Anern EVO (D-3743): fields, refusal codes, the saved record and the deadline. The API, the app, the S3 firmware, the web console and the Home Assistant add-on read this file. anern_rule_vectors.json has the traffic. Bounds, steps and the voltage order are in anern-evo-settings.json, never here. No command name is new: every one is already signed. `setting` holds a PI30 catalogue key in the field that the SMG-II form uses, so a host from before this contract refuses the command.",
+  "models": ["anern_evo_4200", "anern_evo_6200", "anern_evo_7200", "anern_evo_8200", "anern_evo_10200", "anern_evo_2000", "anern_evo_3200", "anern_fgi_du4200", "anern_fgi_du4200_12v"],
   "protocol": "pi30_vmii",
   "openFor": {
     "comment": "setting is usable for the Edecoa and the Daxtromn later. Until their own work opens it, a host refuses it for them.",
-    "maxChargeCurrent": ["anern_evo_4200", "anern_evo_6200"],
-    "maxAcChargeCurrent": ["anern_evo_4200", "anern_evo_6200"]
+    "maxChargeCurrent": ["anern_evo_4200", "anern_evo_6200", "anern_evo_8200", "anern_evo_10200"],
+    "maxAcChargeCurrent": ["anern_evo_4200", "anern_evo_6200", "anern_evo_8200", "anern_evo_10200"]
   },
   "keys": {
     "outputPriority": {"setter": "POP", "qpiriField": 17},
@@ -180,7 +180,7 @@
     "parts": {
       "prev": "the owner's value of each key of the set after the command, on an already_held set and on a failed set that leaves a record too: never the event's value",
       "settings": "what the unit holds",
-      "left": "by key, the event's value that stays on the unit because the owner's other setting leaves no room for the saved one",
+      "left": "by key, the event's value that stays on the unit: a voltage, because the owner's other setting leaves no room for the saved one, or a chargerPriority whose saved value is 3",
       "skipped": "superseded or already_held; the rules say when. A set whose id is over has ok false, skipped superseded and no error: the set holds nothing",
       "dropped": "the id of the hold that this set ended because the unit is another one",
       "windowCmdId": "on a manual write: the hold whose owner value it replaced"
@@ -206,6 +206,7 @@
     "pi30_screen_only",
     "pi30_flag_unproven",
     "pi30_needs_user_battery",
+    "pi30_bms_controls",
     "pi30_cso_unavailable",
     "pi30_out_of_range",
     "pi30_not_offered",
@@ -249,7 +250,9 @@
       "The host saves the row of a key before it sends the setter of that key. It adds a row only for a key that it writes.",
       "The prior value of a key is the prior in the record while the unit holds that value or a written one. When the unit holds another value, the owner changed it, and that value is the prior, with owner true. A key that the record does not have counts as changed by the owner in the same way.",
       "A host with no record reads prev, the expected values and cmdId. When cmdId is not over, a payload with only some of these fields is bad_payload, and prev must be inside the bounds. Then, when nothing refuses the set, the host first saves the record that they describe: cmdId, the deadline of this set, prev as the prior values, the expected values as written. From there the set is a renewal of that record, with every rule of one.",
-      "A set that would replace a prior value of CSO (chargerPriority 0) is refused with pi30_cso_unavailable, and one of FUL (backToBatteryVoltage 0) with pi30_not_offered. Nobody has seen a way back to either on this connection. No rule writes CSO or FUL.",
+      "While the unit reads a battery type that bmsControls of the catalogue names, a set of maxChargeCurrent or of the two voltages is refused with pi30_bms_controls, also a renewal and a set whose values the unit already shows. The unit would accept the setter and use its BMS or its own percent instead. Only an unknown model or unit is refused before that. outputPriority, chargerPriority and maxAcChargeCurrent stay open. The refusal concerns a set only: a restore and the deadline are still tried.",
+      "A set that would replace a prior value of CSO (chargerPriority 0, or 3 as some units report it) is refused with pi30_cso_unavailable, and one of FUL (backToBatteryVoltage 0) with pi30_not_offered. Nobody has seen a way back to either on this connection. No rule writes CSO or FUL.",
+      "A set that would replace a prior outputPriority that the catalogue does not list is refused with pi30_out_of_range: nobody has seen the setter of that mode.",
       "A set that starts a new hold and writes a voltage is refused with pi30_order when cut-off, back to grid and back to battery on the unit are already out of order, also when it writes only one of them. A restore could not give that one back. Of the first pair that is out of order, key is the later one in the order cut-off, back to grid, back to battery. FUL stays out of the order.",
       "A renewal that writes a voltage is refused with pi30_order when the current readings that it would save as prior values, for keys with and without a setter, are out of order with each other or with the cut-off. A voltage that has no row and needs no setter does not count: the set runs, and the restore names in left what it can not give back.",
       "The setters of a set: outputPriority, then chargerPriority. Back to grid goes first when its new value is below the back to battery on the unit, otherwise back to battery goes first."
@@ -270,9 +273,11 @@
       "A key that holds its prior value is done. A key that holds a written value gets its prior value. A key with any other value belongs to the owner and stays.",
       "A restore never ends with cut-off, back to grid and back to battery out of order, whatever the source of the values. The host takes the first of these pairs that is in order: both voltages given back; the preferred one given back and the other as the unit holds it; the other one given back and the preferred one as the unit holds it; none. The preferred one is the one with owner true. When both or none have it, it is back to grid. A voltage that is not in the record, or that belongs to the owner, counts in every pair as the unit holds it. FUL (backToBatteryVoltage 0) is not a voltage and stays out of the order: with it on the unit, only the cut-off limits back to grid.",
       "A voltage that this leaves with the value of the event is not written. It stays in the record until every other key is back. Then the answer names it in left, and it leaves the record. An answer with an error has no left: the next try works the pairs out again.",
+      "A host never writes chargerPriority 3, and a set refuses it as a prior value. A host before that rule could save it. Such a restore gives back the other keys, names chargerPriority in left, has no error, and ends the hold. A saved chargerPriority 0 or backToBatteryVoltage 0 stays too, but without left: no rule could replace it, so the value on the unit is the owner's later choice.",
       "The setters of a restore: outputPriority, then chargerPriority. Back to battery goes first when its saved value is above the back to grid on the unit, otherwise back to grid goes first.",
       "After a NAK or a value that was not kept, the host goes on to the next key when the unit then stays in order. After an unknown result it stops.",
       "A restore that writes nothing is already_held when every key holds its prior value, and superseded when a key belongs to the owner or is in left. A restore that writes has no skipped.",
+      "A battery type can become a BMS while a hold runs. The host gives the values back as always, and the read-back decides. A unit that refuses the setter or does not keep the value gives that error, never a success, and the record stays with the tries of any other refusal. So the values come back when the BMS is gone.",
       "The record keeps only the keys that are not back. It ends when none is left.",
       "The record wins over the payload. A restore whose cmdId is over, or is not the one of the record, is superseded.",
       "From the record, a value may be outside the bounds, because the unit held it. With no record, a restore needs the expected values, stays inside the bounds, and is otherwise bad_payload."
@@ -283,8 +288,10 @@
       "The host reports the result of a deadline, a failure and left included, to the cloud or the app when it can."
     ],
     "unit": [
-      "Another QMN, another rated power or battery voltage, or two different QIDs mean another unit: pi30_identity_changed. A missing QID on either side does not.",
+      "Another QMN, the rated power and battery voltage of another Anern EVO, or two different QIDs mean another unit: pi30_identity_changed. A missing QID on either side does not.",
+      "A QPIRI that names no Anern EVO, such as the zeros of a unit that is still starting, proves no other unit: pi30_not_read. Nothing is written, and the record stays for the next try.",
       "While the record has a QID, a lost or garbled QID is a lost line. A NAK means that the unit gives none.",
+      "A QID of zeros only names no unit. While the record has a QID, it is pi30_not_read: nothing is written, and the record stays for the next try. Without one, the unit gives none. No record keeps such a QID, and one that has it counts as a record without a QID.",
       "A restore or a deadline that finds another unit writes nothing and ends the record: the value belongs to the old unit. A set that finds another QID drops the record, names it in dropped, and starts fresh from the current reading. A set that finds another model is refused."
     ],
     "manual": [

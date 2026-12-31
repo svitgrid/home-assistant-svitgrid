@@ -60,6 +60,7 @@ from .scheduler import (
     SchedulerBusy,
     TxnScheduler,
 )
+from .spi import SOLAR_TID, SpiIdentity, SpiLine, SpiProtocolError, SpiQuery
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -143,6 +144,7 @@ class _Want(Enum):
     HEARTBEAT = auto()  # function 1, any transaction id
     PROBE = auto()  # a heartbeat, on a connection not yet binary
     BARE = auto()  # bytes up to the first CR
+    SPI = auto()  # what `SpiLine` takes for the reply
 
 
 @dataclass
@@ -190,6 +192,11 @@ class CollectorSession:
         # The ratings, as the inverter answered a pairing flow.
         self.pi30_qpiri: str | None = None
         self.pi30_ready = False
+        # Set by the hub once an Anern SPI named itself behind a stick with a PN.
+        self.spi_identity: SpiIdentity | None = None
+        # Splits the bytes of this connection from the first question to an SPI
+        # on: its solar controller sends frames that the header parser misreads.
+        self._spi_line: SpiLine | None = None
         # It answered nothing, and stayed open for the hub to try PI30.
         self.kept_after_silence = False
         self.spoke_modbus = False
@@ -249,13 +256,19 @@ class CollectorSession:
         return self.identity.serial if self.identity else None
 
     @property
+    def stick_ready(self) -> bool:
+        """Whether the PN routes this connection: a PI30 inverter or an SPI is
+        behind the stick."""
+        return self.pi30_ready or self.spi_identity is not None
+
+    @property
     def route_id(self) -> str | None:
         """What the hub routes on: the inverter's serial, or the stick's PN."""
-        return self.collector_pn if self.pi30_ready else self.serial
+        return self.collector_pn if self.stick_ready else self.serial
 
     @property
     def identifying(self) -> bool:
-        return self.identity is None and not self.pi30_ready
+        return self.identity is None and not self.stick_ready
 
     @property
     def relays(self) -> bool:
@@ -293,6 +306,10 @@ class CollectorSession:
         self._buf += data
         if self._waiter is not None and self._waiter.want is _Want.PROBE:
             return await self._feed_probe(self._waiter)
+        if self._spi_line is not None:
+            data, self._buf = self._buf, b""
+            self._feed_spi(self._spi_line, data)
+            return True
         if self.framing is CollectorFraming.BINARY:
             return await self._feed_binary()
         if self._waiter is not None:
@@ -349,7 +366,7 @@ class CollectorSession:
 
     def _on_binary_frame(self, frame: BinaryFrame) -> None:
         # One connection keeps one identity.
-        if frame.function == FC_HEARTBEAT and not self.pi30_ready:
+        if frame.function == FC_HEARTBEAT and not self.stick_ready:
             pn = printable(frame.payload.decode("latin-1"), 64)
             self.collector_pn = pn or self.collector_pn
         waiter = self._waiter
@@ -364,6 +381,21 @@ class CollectorSession:
             self._answer(waiter, frame.payload)
         elif frame.function != FC_HEARTBEAT:
             self._diag(f"dropped a binary frame that answers nothing asked, tid {frame.tid}")
+
+    def _feed_spi(self, line: SpiLine, data: bytes) -> None:
+        waiter = self._waiter
+        if waiter is not None and waiter.want is not _Want.SPI:
+            waiter = None
+        try:
+            body = line.add(data)
+        except SpiProtocolError as err:
+            if waiter is None or waiter.reply.done():
+                self._diag(f"dropped bytes that answer nothing asked: {err}")
+            else:
+                waiter.reply.set_exception(err)
+            return
+        if body is not None and waiter is not None:
+            self._answer(waiter, body)
 
     async def _feed_probe(self, waiter: _Waiter) -> bool:
         verdict = heartbeat_verdict(self._buf, self.slave_id)
@@ -451,6 +483,21 @@ class CollectorSession:
             _Want.FORWARD, lambda tid: build_forward(tid, frame), timeout_s, turn_s, after_late
         )
 
+    async def spi_ask(self, query: SpiQuery, timeout_s: float | None = None) -> bytes:
+        """Ask an Anern SPI once, and return the body of its reply.
+
+        Raises `SpiProtocolError` for a reply that can't be used, and
+        `Pi30Unanswered` or `Pi30NotSent` as `pi30_command` does. A broken reply
+        leaves the connection open: the number in the header tells a late one
+        from the next. Only a stick with the binary framing can carry it.
+        """
+        if self.framing is not CollectorFraming.BINARY:
+            raise Pi30NotSent("the AT framing forwards nothing")
+        if self._spi_line is None:
+            self._spi_line = SpiLine(self._on_binary_frame)
+        line = self._spi_line
+        return await self._raw_turn(_Want.SPI, lambda tid: line.ask(query, tid), timeout_s)
+
     async def probe_binary_heartbeat(self) -> None:
         """Ask a silent connection for a heartbeat. The answer sets `framing`."""
         with contextlib.suppress(TransactionFailed):
@@ -464,7 +511,7 @@ class CollectorSession:
             self._diag(f"heartbeat failed: {err}")
             self._unheard += 1
             if (
-                self.pi30_ready
+                self.stick_ready
                 and self._unheard >= 2
                 and self._now_ms() - self._last_rx_ms >= GONE_MS
             ):
@@ -505,6 +552,8 @@ class CollectorSession:
             if self._closed:
                 raise Pi30NotSent("collector disconnected")
             self._tid = self._tid % 0xFFFF + 1
+            if self._tid == SOLAR_TID:
+                self._tid += 1
             waiter = _Waiter(want, self._tid, asyncio.get_running_loop().create_future())
             waiter.reply.add_done_callback(lambda f: f.cancelled() or f.exception())
             self._waiter = waiter
@@ -520,11 +569,17 @@ class CollectorSession:
             )
             self.last_answer_ms = self._now_ms()
             return reply
+        except SpiProtocolError:
+            # The inverter answered all the same.
+            self.last_answer_ms = self._now_ms()
+            raise
         except TimeoutError as err:
             await self._end_a_stuck_frame()
             raise Pi30Unanswered("timed out waiting for the collector") from err
         finally:
             self._waiter = None
+            if want is _Want.SPI:
+                self._spi_line.cancel()
             if want is _Want.FORWARD and waiter is not None and not _answered(waiter):
                 self._late_until_ms = self._now_ms() + LATE_MS
                 if self.collector_pn is not None:
@@ -623,7 +678,7 @@ class CollectorSession:
         Polls to a silent inverter keep the line busy and say nothing about
         the stick, so the heartbeat then waits for its turn between them.
         """
-        if self._closed or not self.pi30_ready:
+        if self._closed or not self.stick_ready:
             return
         now = self._now_ms()
         unheard_for = now - max(self._last_rx_ms, self._heartbeat_ms)

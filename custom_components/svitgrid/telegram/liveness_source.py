@@ -146,7 +146,7 @@ async def island_summary_totals(hass, household_id: str, from_day: str, to_day: 
         for store in stores:
             found += await store.history_range(inverter_id, from_day, to_day)
         rows.append(found)
-    return summary_totals(rows)
+    return summary_totals(rows, weekly=from_day != to_day)
 
 
 def _stores(hass) -> list:

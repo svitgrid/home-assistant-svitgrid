@@ -19,6 +19,8 @@ from custom_components.svitgrid import config_flow
 from custom_components.svitgrid.api_client import AddInverterRefused
 from custom_components.svitgrid.bundled_presets import load_bundled_preset
 from custom_components.svitgrid.const import DOMAIN
+from custom_components.svitgrid.eybond_at.pi30_identity import EVO_SIZES
+from custom_components.svitgrid.eybond_at.pi30_reader import PI30_MODELS
 from custom_components.svitgrid.eybond_at.register_map import OutputMode
 from custom_components.svitgrid.eybond_at.setup import (
     DiscoveredCollector,
@@ -35,6 +37,11 @@ from tests.flow_sleep import patch_flow_sleep
 CF = "custom_components.svitgrid.config_flow."
 EVO_6200, EVO_4200 = "anern-evo-6200-smartess-v1", "anern-evo-4200-smartess-v1"
 ANENJI = "anenji-anj-6200-smartess-v1"
+NOT_LISTED = "anenji-smartess-v1"
+ADDED_IN_0_43 = {
+    f"anern-evo-{size}-smartess-v1": (f"anern_evo_{size}", inputs)
+    for size, inputs in ((2000, 1), (3200, 1), (7200, 1), (8200, 1), (10200, 2))
+}
 PN, OTHER_PN, SERIAL = "E50000200000000001", "E50000200000000002", "99432604107106"
 STICK = DiscoveredStick(PN, "10.0.0.9", 48)
 OTHER_STICK = DiscoveredStick(OTHER_PN, "10.0.0.8", 24)
@@ -92,6 +99,12 @@ def inverter(inverter_id, preset_id):
     }
 
 
+def step_text(section, step, language):
+    base = pathlib.Path(config_flow.__file__).parent
+    data = json.loads((base / f"translations/{language}.json").read_text(encoding="utf-8"))
+    return data[section]["step"][step]["description"]
+
+
 def preset_of(*args, **kwargs):
     return load_bundled_preset(next(v for v in (*args, *kwargs.values()) if v.endswith("-v1")))
 
@@ -145,6 +158,10 @@ def stored(hass):
     return entries[0].data["inverters"]
 
 
+def named(inverter):
+    return tuple(inverter[k] for k in ("brand", "model", "preset_id", "pv_strings"))
+
+
 def home_assistant_at(address):
     return patch(CF + "default_local_ip", return_value=address)
 
@@ -160,6 +177,75 @@ class TestPairing:
         config = stored(hass)[0]["harvest_config"]
         assert config["collector_pn"] == PN and config["model_id"] == "anern_evo_6200"
         assert hub_config_from([config]).expected_pns == (PN,)
+
+    @pytest.mark.parametrize("preset", ADDED_IN_0_43)
+    async def test_one_of_them_is_looked_for_by_its_own_model(self, hass, search, preset):
+        search.answers = [[STICK]]
+        flow = await pair(hass, preset)
+        model_id, inputs = ADDED_IN_0_43[preset]
+        assert flow["step_id"] == "eybond_collector"
+        assert search.calls[0]["model_id"] == model_id
+        await answer(hass, flow, {"collector_pn": PN})
+        (saved,) = stored(hass)
+        assert (saved["preset_id"], saved["pv_strings"]) == (preset, inputs)
+        config = saved["harvest_config"]
+        assert (config["model_id"], config["collector_pn"]) == (model_id, PN)
+
+    @pytest.mark.parametrize("preset", ADDED_IN_0_43)
+    async def test_another_size_is_not_saved_as_one_of_them(self, hass, search, preset):
+        search.answers = [Misfit("size", PN, 48.0, "anern_evo_6200")]
+        flow = await pair(hass, preset)
+        assert flow["step_id"] == "eybond_wrong_size"
+        menu = await answer(hass, flow)
+        model_id = ADDED_IN_0_43[preset][0]
+        size = model_id.removeprefix("anern_evo_")
+        # The rated watts. An EVO-2000 and an EVO-3200 have the VA in their names.
+        kw = f"{EVO_SIZES[model_id][1] / 1000:.1f}".replace(".", ",")
+        text = step_text("config", "eybond_wrong_size", "uk").format(
+            **menu["description_placeholders"]
+        )
+        assert f"інвертора 6,2 кВт, а Anern EVO-{size} має {kw} кВт." in text
+        await answer(hass, flow, {"next_step_id": "eybond_later"})
+        assert not stored(hass)[0].get("harvest_config")
+
+    @pytest.mark.parametrize(("size", "inputs"), [(6200, 1), (8200, 1), (10200, 2)])
+    async def test_a_typed_anern_is_named_as_one(self, hass, search, size, inputs):
+        """/finalize made it from the preset for a model that is not listed."""
+        search.answers = [[COLLECTOR], [STICK]]
+        flow = await pair(hass, NOT_LISTED)
+        await answer(hass, flow, {"model_id": f"anern_evo_{size}"})
+        await answer(hass, flow, {"collector_pn": PN})
+        (saved,) = stored(hass)
+        preset = f"anern-evo-{size}-smartess-v1"
+        assert named(saved) == ("Anern", f"EVO-{size}", preset, inputs)
+        assert saved["harvest_config"]["model_id"] == f"anern_evo_{size}"
+        (entry,) = hass.config_entries.async_entries(DOMAIN)
+        assert named(entry.data) == named(saved)
+        assert entry.title == f"Svitgrid — Anern EVO-{size}"
+
+    @pytest.mark.parametrize("typed_first", [True, False])
+    async def test_only_the_inverter_that_was_typed_is_renamed(self, hass, search, typed_first):
+        search.answers = [[COLLECTOR], [STICK], [COLLECTOR]]
+        if not typed_first:
+            search.answers = [[COLLECTOR], [COLLECTOR], [STICK]]
+        flow = await pair(hass, *((NOT_LISTED, ANENJI) if typed_first else (ANENJI, NOT_LISTED)))
+        steps = [{"model_id": "anern_evo_8200"}, {"collector_pn": PN}]
+        anenji = {"inverter_serial": SERIAL}
+        for step in [*steps, anenji] if typed_first else [anenji, *steps]:
+            await answer(hass, flow, step)
+        saved = stored(hass) if typed_first else stored(hass)[::-1]
+        assert named(saved[0]) == ("Anern", "EVO-8200", "anern-evo-8200-smartess-v1", 1)
+        want = load_bundled_preset(ANENJI)
+        assert named(saved[1]) == ("Anenji", want["model"], ANENJI, want["pvStrings"])
+
+    async def test_a_typed_anern_without_a_stick_changes_no_name(self, hass, search):
+        """It can be a mistake, and nothing has shown an Anern."""
+        search.answers = [[COLLECTOR], []]
+        flow = await pair(hass, NOT_LISTED)
+        await answer(hass, flow, {"model_id": "anern_evo_8200"})
+        await answer(hass, flow, {"next_step_id": "eybond_later"})
+        (saved,) = stored(hass)
+        assert (saved["brand"], saved["preset_id"]) == ("Anenji", NOT_LISTED)
 
     async def test_the_cloud_is_told_the_version(self, hass, search):
         search.answers = [[STICK]]
@@ -337,6 +423,7 @@ class TestPairing:
         ("misfit", "step"),
         [
             (Misfit("battery", PN, 24.0), "eybond_wrong_battery"),
+            (Misfit("size", PN, 48.0, "anern_evo_10200"), "eybond_wrong_size"),
             (Misfit("family", SERIAL), "eybond_wrong_stick"),
             (Misfit("no_pn", "10.0.0.9"), "eybond_no_pn"),
             (Misfit("unknown", "10.0.0.9"), "eybond_unknown"),
@@ -350,6 +437,24 @@ class TestPairing:
         assert menu["menu_options"] == WAYS_OUT
         again = await answer(hass, flow, {"next_step_id": "eybond_search_again"})
         assert again["step_id"] == "eybond_collector"
+
+    async def test_both_sizes_are_told(self, hass, search):
+        search.answers = [Misfit("size", PN, 48.0, "anern_evo_10200")]
+        await pair(hass, EVO_6200)
+        shown = {}
+        for language in ("en", "uk"):
+            text = step_text("config", "eybond_wrong_size", language)
+            flow = next(iter(hass.config_entries.flow.async_progress()))
+            menu = await hass.config_entries.flow.async_configure(flow["flow_id"])
+            shown[language] = text.format(**menu["description_placeholders"])
+        assert shown == {
+            "en": f"Wi-Fi stick **{PN}** answered, so your network works. Its inverter is 10.2 kW, "
+            "and the Anern EVO-6200 is 6.2 kW.\n\nIf this is the inverter you have, finish now. "
+            "Then open Configure, add the 10.2 kW model, and remove Anern EVO-6200.",
+            "uk": f"Wi-Fi-стік **{PN}** відповів, тож мережа працює. Потужність його інвертора "
+            "10,2 кВт, а Anern EVO-6200 має 6,2 кВт.\n\nЯкщо це ваш інвертор, завершіть зараз. "
+            "Потім відкрийте «Налаштувати», додайте модель на 10,2 кВт і вилучіть Anern EVO-6200.",
+        }
 
     async def test_an_old_add_on_is_told_so(self, hass, search):
         results = []
@@ -480,7 +585,7 @@ class TestARunningStation:
         assert sent["preset_id"] == "anenji-ges-12kw-smartess-v1"
         assert sent["model_id"] is None, "the route answers 400 to it"
 
-    @pytest.mark.parametrize("model", sorted(CLOUD_STICK_MODELS))
+    @pytest.mark.parametrize("model", sorted(CLOUD_STICK_MODELS - set(PI30_MODELS)))
     async def test_a_model_that_the_route_takes_is_sent(self, hass, search, station, cloud, model):
         """Also when no preset has it."""
         entry, search.answers = station(inverters=[]), [[COLLECTOR]]
@@ -497,6 +602,62 @@ class TestARunningStation:
         await self.type_model(hass, entry, model)
         sent = cloud.add_inverter.await_args.kwargs
         assert (sent["preset_id"], sent["model_id"]) == ("anenji-smartess-v1", None)
+
+    @pytest.mark.parametrize("typed", [*PI30_MODELS, " ANERN_EVO_10200 "])
+    async def test_a_typed_anern_is_looked_for_by_its_stick(
+        self, hass, search, station, cloud, typed
+    ):
+        """The list has the inverters that tell a serial. An Anern tells none, so
+        a pick from that list would be another inverter under its name."""
+        entry, search.answers = station(inverters=[]), [[COLLECTOR], [STICK]]
+        model = typed.strip().lower()
+        form = await self.type_model(hass, entry, typed)
+        assert (form["step_id"], form["errors"]) == ("eybond_collector", {})
+        assert [str(k) for k in form["data_schema"].schema] == ["collector_pn", "other"]
+        assert [c["model_id"] for c in search.calls] == [None, model]
+        cloud.add_inverter.assert_not_awaited()
+        pick = {"collector_pn": PN}
+        await hass.config_entries.options.async_configure(form["flow_id"], pick)
+        sent = cloud.add_inverter.await_args.kwargs
+        size = model.removeprefix("anern_evo_")
+        assert (sent["preset_id"], sent["model_id"]) == (f"anern-evo-{size}-smartess-v1", None)
+        (saved,) = entry.data["inverters"]
+        config = saved["harvest_config"]
+        assert (config["model_id"], config["collector_pn"]) == (model, PN)
+        assert "inverter_serial" not in config
+
+    async def test_a_typed_anern_of_another_size_is_not_saved(self, hass, search, station, cloud):
+        entry = station(inverters=[])
+        search.answers = [[COLLECTOR], Misfit("size", PN, 48.0, "anern_evo_6200")]
+        menu = await self.type_model(hass, entry, "anern_evo_10200")
+        assert menu["step_id"] == "eybond_wrong_size"
+        assert menu["description_placeholders"]["inverter"] == "Anern EVO-10200"
+        cloud.add_inverter.assert_not_awaited()
+        assert entry.data["inverters"] == []
+
+    @pytest.mark.parametrize("preset", ADDED_IN_0_43)
+    async def test_one_of_them_is_offered_and_added(self, hass, search, station, cloud, preset):
+        entry, search.answers = station(), [[STICK]]
+        form = await configure(hass, entry, self.ADD[0])
+        (field,) = form["data_schema"].schema.values()
+        size = ADDED_IN_0_43[preset][0].removeprefix("anern_evo_")
+        assert {"value": preset, "label": f"Anern EVO-{size}"} in field.config["options"]
+        await configure(hass, entry, self.ADD[0], {"preset_id": preset}, {"collector_pn": PN})
+        assert search.calls[0]["model_id"] == ADDED_IN_0_43[preset][0]
+        sent = cloud.add_inverter.await_args.kwargs
+        assert (sent["preset_id"], sent["stick"]) == (preset, {"collectorPn": PN})
+        assert entry.data["inverters"][1]["harvest_config"]["model_id"] == ADDED_IN_0_43[preset][0]
+
+    @pytest.mark.parametrize("preset", ADDED_IN_0_43)
+    async def test_another_size_is_not_added_as_one_of_them(
+        self, hass, search, station, cloud, preset
+    ):
+        entry = station(inverters=[])
+        search.answers = [Misfit("size", PN, 48.0, "anern_evo_6200")]
+        menu = await configure(hass, entry, self.ADD[0], {"preset_id": preset})
+        assert menu["step_id"] == "eybond_wrong_size"
+        cloud.add_inverter.assert_not_awaited()
+        assert entry.data["inverters"] == []
 
     async def type_model(self, hass, entry, model):
         generic = {"preset_id": "anenji-smartess-v1"}
@@ -702,6 +863,81 @@ class TestARunningStation:
         )
         assert entry.data["inverters"][0]["harvest_config"]["collector_pn"] == PN
 
+    async def test_a_stick_of_another_size_changes_nothing(self, hass, search, station):
+        late = {"inverter_id": "ha-late", "preset_id": EVO_6200, "entity_map": {}}
+        entry = station(inverters=[late])
+        search.answers = [Misfit("size", PN, 48.0, "anern_evo_10200")]
+        menu = await configure(
+            hass, entry, {"next_step_id": "edit_inverter"}, {"inverter_id": "ha-late"}
+        )
+        assert menu["step_id"] == "eybond_wrong_size"
+        assert menu["menu_options"] == ["eybond_search_again", "eybond_network"]
+        shown = [
+            step_text("options", "eybond_wrong_size", language).format(
+                **menu["description_placeholders"]
+            )
+            for language in ("en", "uk")
+        ]
+        assert "Its inverter is 10.2 kW, and the Anern EVO-6200 is 6.2 kW." in shown[0]
+        assert "інвертора 10,2 кВт, а Anern EVO-6200 має 6,2 кВт." in shown[1]
+        assert entry.data["inverters"] == [late]
+
+    @pytest.mark.parametrize("own", [{}, {"name": "Гараж"}], ids=["no name", "a typed name"])
+    async def test_an_anern_typed_in_edit_is_named_as_one(self, hass, search, station, own):
+        """It was finished without its stick, from the preset "not listed"."""
+        generic = load_bundled_preset(NOT_LISTED)
+        late = {
+            "inverter_id": "ha-late",
+            "preset_id": NOT_LISTED,
+            "entity_map": {},
+            "brand": generic["brand"],
+            "model": generic["model"],
+            "pv_strings": generic["pvStrings"],
+            **own,
+        }
+        entry = station()
+        other = dict(entry.data["inverters"][0])
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, "inverters": [other, late]}
+        )
+        search.answers = [[COLLECTOR], [STICK]]
+        edit = ({"next_step_id": "edit_inverter"}, {"inverter_id": "ha-late"})
+        await configure(hass, entry, *edit, {"model_id": "anern_evo_8200"}, {"collector_pn": PN})
+        anenji, saved = entry.data["inverters"]
+        assert (anenji["brand"], anenji["preset_id"]) == (other["brand"], other["preset_id"])
+        assert named(saved) == ("Anern", "EVO-8200", "anern-evo-8200-smartess-v1", 1)
+        assert saved["harvest_config"]["model_id"] == "anern_evo_8200"
+        assert (saved["inverter_id"], saved.get("name")) == ("ha-late", own.get("name"))
+
+    @pytest.mark.parametrize(
+        ("stick", "warnings"),
+        [
+            (DiscoveredStick(PN, "10.0.0.9"), 1),
+            (DiscoveredStick(PN, "10.0.0.9", 48), 1),
+            (DiscoveredStick(PN, "10.0.0.9", 48, model="anern_evo_10200"), 0),
+        ],
+        ids=["no ratings", "a size nobody knows", "checked"],
+    )
+    async def test_a_size_that_was_not_checked_is_logged_once(
+        self, hass, search, station, cloud, caplog, stick, warnings
+    ):
+        """The owner is offered the stick all the same."""
+        entry, search.answers = station(inverters=[]), [[stick], [stick]]
+        preset = {"preset_id": "anern-evo-10200-smartess-v1"}
+        again = {"other": "search_again"}
+        await configure(hass, entry, self.ADD[0], preset, again, {"collector_pn": PN})
+        assert len(entry.data["inverters"]) == 1
+        lines = [r for r in caplog.records if "size" in r.getMessage()]
+        assert [r.levelname for r in lines] == ["WARNING"] * warnings
+        # The cloud has not taken the inverter yet, and may refuse it.
+        assert all("anern_evo_10200 was chosen without" in r.getMessage() for r in lines)
+
+    async def test_an_anenji_logs_nothing_about_a_size(self, hass, search, station, cloud, caplog):
+        entry, search.answers = station(inverters=[]), [[COLLECTOR]]
+        pick = {"inverter_serial": SERIAL}
+        await configure(hass, entry, self.ADD[0], {"preset_id": ANENJI}, pick)
+        assert not [r for r in caplog.records if "size" in r.getMessage()]
+
     async def test_a_station_without_an_account_is_not_offered_it(self, hass, station):
         menu = await configure(hass, station(local_only=True))
         assert "add_collector_inverter" not in menu["menu_options"]
@@ -716,12 +952,13 @@ def test_every_new_screen_has_its_text(path):
     assert "{inverter}" in data["issues"]["stick_not_chosen"]["title"]
     for section, last in (("config", "eybond_later"), ("options", "eybond_keep")):
         assert data[section]["error"]["required"]
-        for step in ("wrong_battery", "wrong_stick", "no_pn", "unknown", "nothing"):
+        for step in ("wrong_battery", "wrong_size", "wrong_stick", "no_pn", "unknown", "nothing"):
             menu = data[section]["step"][f"eybond_{step}"]["menu_options"]
             assert set(menu) == {"eybond_search_again", "eybond_network", last}
     steps = {
         "eybond_collector",
         "eybond_wrong_battery",
+        "eybond_wrong_size",
         "eybond_wrong_stick",
         "eybond_no_pn",
         "eybond_unknown",
@@ -733,7 +970,14 @@ def test_every_new_screen_has_its_text(path):
         assert "{minimum}" in data[section]["abort"]["addon_too_old"]
         for step in steps:
             text = data[section]["step"][step]["description"]
-            assert set(re.findall(r"{(\w+)}", text)) <= {"inverter", "stick", "battery"}
+            names = {"inverter", "stick", "battery"}
+            if step == "eybond_wrong_size":
+                names = {"inverter", "stick", "is_kw", "is_tenth", "not_kw", "not_tenth"}
+                # An owner in a hurry reads the title, and it says the same.
+                other = data[section]["step"]["eybond_wrong_battery"]
+                assert data[section]["step"][step]["title"] == other["title"]
+                assert data[section]["step"][step]["menu_options"] == other["menu_options"]
+            assert set(re.findall(r"{(\w+)}", text)) <= names
     for step in ("eybond_network", "eybond_network_silent", "eybond_network_unheard"):
         text = data["options"]["step"][step]["description"]
         assert "only for this search" in text or "лише під час цього пошуку" in text
@@ -745,3 +989,61 @@ def test_every_new_screen_has_its_text(path):
         # Also shown when nothing was added yet.
         nothing = data[section]["step"]["eybond_nothing"]["description"]
         assert "already added" not in nothing and "уже доданих" not in nothing
+
+
+def test_no_owner_reads_that_a_model_is_not_supported():
+    """Every model has its preset, so nothing says it any more."""
+    base = pathlib.Path(config_flow.__file__).parent
+    for path in [base / "strings.json", *(base / "translations").glob("*.json")]:
+        assert "model_not_supported" not in path.read_text(encoding="utf-8"), path.name
+
+
+SPI_PRESET = "anern-spi-smartess-v1"
+SPI_STICK = DiscoveredStick(PN, "10.0.0.9", 48, model="anern_spi")
+
+
+class TestAnSpi:
+    """An Anern SPI (svitgrid D-3743): its stick is picked, as for an EVO."""
+
+    async def test_it_is_paired_by_its_preset(self, hass, search, caplog):
+        search.answers = [[SPI_STICK]]
+        flow = await pair(hass, SPI_PRESET)
+        assert flow["step_id"] == "eybond_collector"
+        assert search.calls[0]["model_id"] == "anern_spi"
+        await answer(hass, flow, {"collector_pn": PN})
+        (saved,) = stored(hass)
+        assert named(saved) == ("Anern", "SPI (4–12 kW)", SPI_PRESET, 1)
+        config = saved["harvest_config"]
+        assert (config["model_id"], config["collector_pn"]) == ("anern_spi", PN)
+        assert hub_config_from([config]).expected_pns == (PN,)
+        assert "size" not in caplog.text
+
+    async def test_a_typed_one_is_looked_for_by_its_stick(self, hass, search, station, cloud):
+        entry, search.answers = station(inverters=[]), [[COLLECTOR], [SPI_STICK]]
+        generic = {"preset_id": NOT_LISTED}
+        pick = {"inverter_serial": SERIAL, "model_id": " Anern_SPI "}
+        form = await configure(hass, entry, TestARunningStation.ADD[0], generic, pick)
+        assert (form["step_id"], form["errors"]) == ("eybond_collector", {})
+        assert [c["model_id"] for c in search.calls] == [None, "anern_spi"]
+        cloud.add_inverter.assert_not_awaited()
+        await hass.config_entries.options.async_configure(form["flow_id"], {"collector_pn": PN})
+        sent = cloud.add_inverter.await_args.kwargs
+        assert (sent["preset_id"], sent["model_id"]) == (SPI_PRESET, None)
+        assert entry.data["inverters"][0]["harvest_config"]["collector_pn"] == PN
+
+    async def test_the_list_of_serials_does_not_offer_it(self, hass, search, station, cloud):
+        entry, search.answers = station(inverters=[]), [[COLLECTOR]]
+        form = await configure(hass, entry, TestARunningStation.ADD[0], {"preset_id": NOT_LISTED})
+        (field,) = [v for k, v in form["data_schema"].schema.items() if k == "model_id"]
+        assert "anern_spi" not in {option["value"] for option in field.config["options"]}
+
+    async def test_a_refusal_of_the_cloud_is_told(self, hass, search, station, cloud):
+        """The API takes no SPI from Home Assistant until it is opened there."""
+        entry, search.answers = station(inverters=[]), [[SPI_STICK]]
+        cloud.add_inverter.side_effect = AddInverterRefused(422, None, "not yet", {})
+        preset = {"preset_id": SPI_PRESET}
+        result = await configure(
+            hass, entry, TestARunningStation.ADD[0], preset, {"collector_pn": PN}
+        )
+        assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "add_refused")
+        assert entry.data["inverters"] == []

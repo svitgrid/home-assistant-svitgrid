@@ -59,11 +59,14 @@ from .edge_entities import EdgeEntitiesCoordinator
 from .entry_reload import consume_listener_reload_skip
 from .executors import create_executor
 from .executors.edge_box import EdgeBoxExecutor
+from .executors.locked import LockedExecutor
 from .executors.pi30_rule_executor import Pi30RuleExecutor
 from .executors.smg_settings_executor import EybondSmgSettingsExecutor
 from .executors.yaml_dispatcher import YamlDispatcher
+from .eybond_at.pi30_settings import STICK_ONLY_MODELS
 from .eybond_at.read_now import StickReadNow
 from .eybond_at.setup import is_eybond_harvest, start_eybond_hub
+from .eybond_at.spi import SPI_MODEL
 from .file_log import async_ensure_file_log
 from .harvest.brand_commands import edge_inverter
 from .harvest.charge_cap_guard import ChargeCapGuard, run_charge_cap_guard_loop
@@ -1323,6 +1326,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 # share the live spec (and any later refresh). This replaces the
                 # YamlDispatcher relay path — an inverter has exactly one executor.
                 harvest_models[inverter_id] = harvest_config.get("model_id")
+                if harvest_config.get("model_id") in STICK_ONLY_MODELS:
+                    executors_by_inverter[inverter_id] = LockedExecutor()
+                    continue
                 executors_by_inverter[inverter_id] = WriteExecutor(
                     hass=hass,
                     spec_holder=spec_holder,
@@ -1759,7 +1765,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # wrong, not merely unconfirmed, so writes to those six would be
             # refused as out-of-range rather than flagged unconfirmed).
             for inv in eybond_inverters:
-                if inv["harvest_config"].get("collector_pn"):
+                model_id = inv["harvest_config"].get("model_id")
+                if inv["harvest_config"].get("collector_pn") and model_id != SPI_MODEL:
                     # A PI30 inverter has none of the SMG registers. Its
                     # settings-sync reads go through this executor too.
                     executor = pi30_leaving.rule_executor(
@@ -1777,6 +1784,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     )
                     pi30_executors.append(executor)
                     executors_by_inverter[inv["inverter_id"]] = executor
+                    continue
+                if model_id in STICK_ONLY_MODELS:
+                    executors_by_inverter[inv["inverter_id"]] = LockedExecutor()
                     continue
                 executors_by_inverter[inv["inverter_id"]] = EybondSmgSettingsExecutor(
                     hub=eybond_hub,
@@ -2270,7 +2280,8 @@ async def _hand_over_history_upload(hass: HomeAssistant, entry: ConfigEntry) -> 
             return
         store = ReadingStore(hass, readings_path)
         data = entry.data
-        now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # Not cut to the second: a row of this second is this entry's too.
+        now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         api_base = data.get("api_base") or DEFAULT_API_BASE
         handed = False
         device_id = data.get("edge_device_id")

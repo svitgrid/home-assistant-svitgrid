@@ -1,0 +1,124 @@
+{
+  "comment": "Replies that owners of Anern EVO units, and of the same units under other brands, published. Each payload is what follows \"(\" and precedes the checksum. Nothing in \"units\" is invented. The frames and some of the values of \"input2\" are, and it says which. Tests on every host read this file.",
+  "units": [
+    {
+      "id": "anern_10200",
+      "unit": "Anern 10.2 kW dual MPPT",
+      "firmware": "00079.10",
+      "source": "https://github.com/Antoxa1081/home-assistant-dess-monitor-local/issues/18",
+      "replies": {
+        "QPI": "PI30",
+        "QMOD": "B",
+        "QPIWS": "00000000000000000000000000000000",
+        "QPIRI": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 48.0 44.5 56.4 54.0 2 010 120 0 2 1 1 01 0 0 53.0 0 1 48.0 10 44.0",
+        "QPIGS": "213.0 50.0 229.7 50.0 0183 0068 001 462 54.10 000 094 0038 01.0 422.1 00.00 00000 00010110 00 00 00453 110",
+        "QFLAG": "EkxyzlDabjuvgd"
+      },
+      "refused": [
+        "QPIGS2",
+        "QFWS",
+        "QPV2",
+        "QT",
+        "QET",
+        "QMD",
+        "QPMPPT",
+        "QGS1",
+        "QGS2"
+      ]
+    },
+    {
+      "id": "daxtromn_10200",
+      "unit": "Daxtromn AGH-10.2KW-PLUS",
+      "firmware": "00079.04",
+      "source": "https://github.com/groove-max/ha-eybond-local/issues/69, https://github.com/groove-max/ha-eybond-local/issues/120",
+      "replies": {
+        "QMN": "VMII-NXPW5KW",
+        "QPIRI": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 50.0 48.0 56.5 54.4 2 002 100 1 2 2 1 01 0 0 52.0 0 1 50.0 10 44.0",
+        "QPIGS": "238.2 50.0 229.8 49.9 1700 1623 018 420 52.90 000 047 0032 03.5 112.2 00.00 00015 00010110 00 00 00397 010",
+        "QFLAG": "EbkuvzlDajxygd",
+        "QMCHGCR": "010 020 030 040 050 060 070 080",
+        "QMUCHGCR": "002 010 020 030 040 050 060"
+      }
+    },
+    {
+      "id": "powmr_10200_type5",
+      "unit": "PowMr 10.2 kW, battery type 5",
+      "source": "https://github.com/softwarecrash/Solar2MQTT/issues/40",
+      "replies": {
+        "QPIRI": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 45.0 46.0 57.5 57.5 5 070 070 1 1 1 1 01 0 0 57.0 0 1 45.0 10 46.0",
+        "QPIGS": "000.0 00.0 230.5 50.0 0968 0933 010 426 53.20 000 000 0041 01.5 319.3 00.00 00011 00010110 00 00 00485 010",
+        "QFLAG": "EabxyzlDjkuvgd"
+      },
+      "refused": [
+        "QALL"
+      ]
+    },
+    {
+      "id": "dual_mppt_10200_220v",
+      "unit": "Dual MPPT 10.2 kW set to 220 V, brand not stated",
+      "source": "https://github.com/syssi/esphome-pipsolar/issues/149",
+      "replies": {
+        "QPIRI": "220.0 46.3 220.0 50.0 46.3 0200 0200 48.0 51.0 48.0 55.4 55.4 2 120 140 1 2 1 1 01 0 0 54.0 0 1 51.0 10 44.0",
+        "QPIGS": "246.3 49.9 219.3 49.9 2324 2268 025 436 53.90 051 057 0047 09.1 368.7 00.00 00000 00010110 00 00 03312 010"
+      },
+      "refused": [
+        "QPIGS2",
+        "QPGS0"
+      ]
+    },
+    {
+      "id": "daxtromn_10200_type3",
+      "unit": "Daxtromn AGH-10.2, battery type 3",
+      "source": "https://github.com/Vasile-Hij/inverter-daxtromn-agh-controller",
+      "replies": {
+        "QPIRI": "230.0 44.3 230.0 50.0 44.3 0200 0200 48.0 44.0 41.0 58.4 58.0 3 100 160 1 2 2 1 01 0 0 52.0 0 1 44.0 30 44.0"
+      }
+    },
+    {
+      "id": "fronus_6200_type6",
+      "unit": "Fronus 6.2 kW, battery type 6 (LIB-485, Pylon)",
+      "source": "https://github.com/kha333n/fronus-logger-esp32 (MIT)",
+      "replies": {
+        "QPIRI": "230.0 26.9 230.0 50.0 26.9 6200 6200 48.0 46.0 42.0 58.4 57.2 6 010 120 0 2 2 1 01 0 0 54.0 0 1 46.0 10 44.0",
+        "QFLAG": "EabuvxyzlDjkgd"
+      }
+    },
+    {
+      "id": "anern_4200",
+      "unit": "Anern 4.2 kW 24 V (reference)",
+      "firmware": "00061.01",
+      "source": "https://github.com/daohai2102/solar-system-monitoring",
+      "replies": {
+        "QMN": "VMII-NXPW5KW",
+        "QPIRI": "220.0 19.0 220.0 50.0 19.0 4200 4200 24.0 25.0 23.0 28.0 27.5 2 002 060 0 2 2 1 01 0 0 26.0 0 1 25.0 10 22.0",
+        "QMCHGCR": "010 020 030 040 050 060 070 080",
+        "QMUCHGCR": "002 010 020 030 040 050 060"
+      }
+    }
+  ],
+  "input2": {
+    "comment": "Input 2 of the 10.2 kW units with two PV inputs. Modbus RTU on the same line at 2400 baud, slave 5, function code 3. Two registers from 4563: volts in tenths, then watts. The unit sends the two bytes of each word swapped. Six public sources read these registers, and three of them compared the values with the screen. Function code 4 gets an exception. The sources describe the format and the values, and we have no raw reply frame from them: the frames here are built from the description. The 44 V and 4 W of \"night\" are what owners see with no sun. The 312.4 V and 1180 W of \"sun\", the zeros and the exception code 2 are values that we chose.",
+    "request": "050311d30002314a",
+    "cases": [
+      {
+        "name": "sun",
+        "reply": "050304340c9c041903",
+        "volts": 312.4,
+        "watts": 1180
+      },
+      {
+        "name": "night",
+        "reply": "050304b8010400c853",
+        "volts": 44.0,
+        "watts": 4
+      },
+      {
+        "name": "zeros",
+        "reply": "05030400000000bff3",
+        "volts": 0.0,
+        "watts": 0
+      }
+    ],
+    "exception": "0583028130"
+  }
+}

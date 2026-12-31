@@ -10,16 +10,24 @@ its fields in other places.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from .session import Pi30Garbled, Pi30Refused
+from . import anern_input_2
+from .anern_input_2 import SolarInput2
+from .pi30_identity import EVO_SIZES
+from .pi30_line import CollectorFraming
+from .read_now import WritesUnderWay
+from .session import Pi30Garbled, Pi30NotSent, Pi30Refused, TransactionFailed
 
 _LOGGER = logging.getLogger(__name__)
 
-# The models read this way, with the rated voltage of their battery.
-PI30_MODELS = {"anern_evo_4200": 24, "anern_evo_6200": 48}
+# The models read this way, with the rated voltage of their battery. What an
+# owner can choose is another matter: that needs a preset.
+PI30_MODELS = {model: volts for model, (volts, _watts) in EVO_SIZES.items()}
 
 QPIGS_MIN_FIELDS = 21
 
@@ -33,6 +41,11 @@ _NUMBER = re.compile(r"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)")
 
 # Posted as zeros, as the phone does, and measured by nobody.
 _NOT_MEASURED = frozenset({"pvPower1", "pvPower2"})
+
+# The longest waits for solar input 2: for the line, and for the reply. A
+# settings write that starts meanwhile waits for both.
+_INPUT_2_TURN_S = 2.0
+_INPUT_2_REPLY_S = 8.0
 
 
 def _number(token: str) -> float | None:
@@ -51,7 +64,7 @@ def decode_qmod(payload: str) -> str | None:
 
 
 def rated_battery_volts(qpiri: str) -> float | None:
-    """24 or 48 in most cases. It tells an EVO-4200 from an EVO-6200."""
+    """12, 24 or 48 in most cases."""
     fields = qpiri.split()
     volts = _number(fields[7]) if len(fields) >= 8 else None
     return volts if volts and volts > 0 else None
@@ -102,11 +115,45 @@ class Pi30Reading:
     not_measured: frozenset[str] = _NOT_MEASURED
 
 
-class Pi30StickReader:
-    """One cycle over one connection of a stick."""
+def with_input_2(
+    fields: dict, value: anern_input_2.Value | None, missing: str | None
+) -> Pi30Reading:
+    """The reading of an inverter with two inputs. None: nobody read input 2,
+    and `missing` says why when that is known.
 
-    def __init__(self, session) -> None:
+    `pvPower2` then stays out. A posted 0 would count as a measured string, and
+    the check for a dead string would report it.
+    """
+    fields = fields | {"pvPower1": fields["pvPower"]}
+    if value is None:
+        del fields["pvPower2"]
+        if missing is not None:
+            fields[anern_input_2.MISSING_FIELD] = missing
+    else:
+        fields["pvPower"] += value.watts
+        fields["pvChargePower"] += value.watts
+        fields["pvPower2"] = value.watts
+        if value.volts > 0:
+            fields["pvVoltage2"] = value.volts
+    return Pi30Reading(fields, frozenset())
+
+
+class Pi30StickReader:
+    """One cycle over one connection of a stick.
+
+    `input_2` is there for a model with two solar inputs. `writes` gives what
+    shows the writes to the inverter, when something can write to it.
+    """
+
+    def __init__(
+        self,
+        session,
+        input_2: SolarInput2 | None = None,
+        writes: Callable[[], WritesUnderWay | None] = lambda: None,
+    ) -> None:
         self._session = session
+        self._input_2 = input_2
+        self._writes = writes
 
     async def read(self) -> Pi30Reading | None:
         """None when the inverter gave no `QPIGS` that can be read.
@@ -130,4 +177,40 @@ class Pi30StickReader:
             qmod = await self._session.pi30_command("QMOD")
         except (Pi30Refused, Pi30Garbled) as err:
             _LOGGER.debug("no mode: %s", err)
-        return Pi30Reading(decode_qpigs(payload, qmod))
+        fields = decode_qpigs(payload, qmod)
+        if self._input_2 is None:
+            return Pi30Reading(fields)
+        now = asyncio.get_running_loop().time
+        if self._input_2.is_due(now()):
+            await self._ask_input_2(self._input_2, now)
+        at = now()
+        return with_input_2(fields, self._input_2.value_at(at), self._input_2.missing_at(at))
+
+    async def _ask_input_2(self, unit: SolarInput2, now: Callable[[], float]) -> None:
+        """Once per poll, after `QMOD`. It never costs the reading.
+
+        A setter must not follow Modbus: the inverter can refuse it. So this
+        stays out of a write, and a write waits for it and then begins with
+        queries. A question that never left counts as no lost answer.
+        """
+        if self._session.framing is not CollectorFraming.BINARY:
+            unit.not_asked()
+        else:
+            writes = self._writes() or WritesUnderWay()
+            with writes.held_off() as free:
+                if not free:
+                    return
+                reply_s = min(self._session.answer_timeout_ms / 1000, _INPUT_2_REPLY_S)
+                try:
+                    reply = await self._session.forward_rtu(
+                        anern_input_2.REQUEST, reply_s, turn_s=_INPUT_2_TURN_S
+                    )
+                except Pi30NotSent as err:
+                    _LOGGER.debug("solar input 2 not asked: %s", err)
+                    return
+                except TransactionFailed as err:
+                    _LOGGER.debug("no solar input 2: %s", err)
+                    reply = None
+            unit.note(reply, now())
+        if news := unit.news():
+            _LOGGER.info("stick %s: solar input 2: %s", self._session.collector_pn, news)

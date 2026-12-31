@@ -15,17 +15,37 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .modbus_rtu import crc16
+from .pi30_identity import evo_of_fields
 from .pi30_line import CollectorFraming
+from .spi import SPI_MODEL
 
 CATALOGUE_PATH = Path(__file__).parent / "anern_evo_settings.json"
 _CATALOGUE = json.loads(CATALOGUE_PATH.read_text())
 
-ANERN_MODELS = frozenset(_CATALOGUE["models"])
+# Never written, whatever the other lists say. No real reply of these is known.
+READ_ONLY_MODELS = frozenset(_CATALOGUE["readOnlyModels"])
+# Only an ED board reads these, through its cable. No reply of a real one is
+# known, so no ratings name one, and nothing here reads one.
+CABLE_ONLY_MODELS = frozenset(_CATALOGUE["cableOnlyModels"])
+# In the catalogue, and closed here until a preset offers them. To open one,
+# take it out of this list: every other place follows from it.
+NOT_OPEN_YET: frozenset[str] = frozenset()
+# No write, rule or mode, on a stick, on a cable or behind an ED board.
+# An SPI speaks no PI30 and has nothing to write, so it is in no list but this
+# one and `STICK_ONLY_MODELS`.
+CLOSED_MODELS = READ_ONLY_MODELS | NOT_OPEN_YET | {SPI_MODEL}
+ANERN_MODELS = frozenset(_CATALOGUE["models"]) - CLOSED_MODELS
+# Their settings are read. Whether one is written is for `ANERN_MODELS` to say.
+READABLE_MODELS = (ANERN_MODELS | READ_ONLY_MODELS) - CABLE_ONLY_MODELS
+# No write without a stick of its own, where one would be taken for an Anenji or
+# for an inverter with a register spec.
+STICK_ONLY_MODELS = frozenset(_CATALOGUE["models"]) | {SPI_MODEL}
+LOCKED = "pi30_locked"
 ANERN_QMN = "VMII-NXPW5KW"
 REFUSAL_CODES = frozenset(_CATALOGUE["refusalCodes"])
 
-_VOLTS = _CATALOGUE["voltageClass"]
-_WATTS = _CATALOGUE["ratedWatts"]
+# Which of the `bounds` a model has: four models share one battery voltage.
+_RANGE_CLASS = _CATALOGUE["rangeClass"]
 _PROGRAMS = {p["key"]: p for p in _CATALOGUE["programs"]}
 _ORDER = _CATALOGUE["constraints"][0]["keys"]
 _EPS_V = _CATALOGUE["orderingEpsilonV"]
@@ -35,6 +55,7 @@ WRITABLE = frozenset(key for key, p in _PROGRAMS.items() if p["access"] in ("edi
 _MIN_FIELDS = 25
 _RATED_WATTS, _RATED_VOLTS, _BATTERY_TYPE = 7, 8, 13
 _USER_BATTERY = 2
+_BMS = _CATALOGUE["bmsControls"]
 _READ_FIELDS = {_RATED_WATTS, _RATED_VOLTS} | {
     p["read"]["field"] for p in _PROGRAMS.values() if p["read"] and "field" in p["read"]
 }
@@ -77,11 +98,13 @@ class UnitView:
         return self.fields[place - 1]
 
     def is_model(self, model_id: str | None) -> bool:
-        return (
-            model_id in ANERN_MODELS
-            and self.field(_RATED_VOLTS) == _VOLTS[model_id]
-            and self.field(_RATED_WATTS) == _WATTS[model_id]
-        )
+        """Never for a model that is not open. Also for one that is only read, so
+        a caller that writes refuses `READ_ONLY_MODELS` first."""
+        return model_id in READABLE_MODELS and evo_of_fields(self.fields) == model_id
+
+    def names_an_evo(self) -> bool:
+        """Whether the ratings are those of any Anern EVO."""
+        return evo_of_fields(self.fields) is not None
 
     def held(self, key: str) -> float | None:
         """What the inverter holds, or None when that was not read."""
@@ -114,11 +137,20 @@ class Step:
     modbus: bytes | None = None
 
 
+def _reads(choice: dict, value: float) -> bool:
+    """Whether a unit that reports `value` holds `choice`."""
+    return any(same(code, value) for code in (choice["code"], *choice.get("alsoReads", ())))
+
+
+def is_listed(key: str, value: float) -> bool:
+    return any(_reads(choice, value) for choice in _PROGRAMS[key]["choices"] or ())
+
+
 def on_screen(key: str, value: float) -> tuple[str, str]:
     """The number of a program, and how the inverter's screen shows a value."""
     program = _PROGRAMS[key]
     for choice in program["choices"] or ():
-        if same(choice["code"], value):
+        if _reads(choice, value):
             return program["program"], choice["lcd"]
     if key.endswith("Voltage"):
         return program["program"], f"{value:g} V" if value else "FUL"
@@ -131,13 +163,15 @@ def same(a: float, b: float) -> bool:
 
 def plan_write(model_id: str | None, key, value, unit: UnitView) -> Step | Refused | None:
     """The step that sets `key`, a refusal, or None when `value` is held."""
+    if model_id in READ_ONLY_MODELS:
+        return Refused(LOCKED)
     if not unit.is_model(model_id):
         return Refused("pi30_identity_changed")
     program = _PROGRAMS.get(key) if isinstance(key, str) else None
     if program is None:
-        return Refused("pi30_locked")
+        return Refused(LOCKED)
     held = unit.held(key)
-    code = _refusal(program, value, unit, model_id)
+    code = bms_refusal(model_id, key, unit) or _refusal(program, value, unit, model_id)
     if code is None and not same(value, held) and _breaks_order(key, value, unit):
         code = "pi30_order"
     if code is not None:
@@ -145,8 +179,28 @@ def plan_write(model_id: str | None, key, value, unit: UnitView) -> Step | Refus
     return None if same(value, held) else _step(program, value)
 
 
+def range_of(model_id: str | None, key: str) -> dict | None:
+    """The values that a program takes on a model. None for one without a range."""
+    return (_PROGRAMS[key]["bounds"] or {}).get(str(_RANGE_CLASS.get(model_id)))
+
+
+def bms_refusal(model_id: str, key: str, unit: UnitView) -> str | None:
+    """Why `key` can't be set now, whatever the value. With a battery on its BMS
+    the inverter takes the setter and uses the BMS, or its own percent, instead.
+
+    A value to give back is not judged by this: the hold can be older than the
+    BMS, and the read-back decides.
+    """
+    if model_id in READ_ONLY_MODELS or key not in _BMS["keys"]:
+        return None
+    on_bms = unit.field(_BATTERY_TYPE) > _BMS["batteryTypeAbove"]
+    return "pi30_bms_controls" if on_bms else None
+
+
 def refusal_of(model_id: str, key: str, value, unit: UnitView) -> str | None:
     """Why `key` can't take `value`. The order of the voltages is not judged."""
+    if model_id in READ_ONLY_MODELS:
+        return LOCKED
     return _refusal(_PROGRAMS[key], value, unit, model_id)
 
 
@@ -160,7 +214,7 @@ def _refusal(program: dict, value, unit: UnitView, model_id: str) -> str | None:
     access, read = program["access"], program["read"] or {}
     if access == "locked":
         unproven = program["lockReason"] == "noSecondSource" and "letter" in read
-        return "pi30_flag_unproven" if unproven else "pi30_locked"
+        return "pi30_flag_unproven" if unproven else LOCKED
     if access == "screenOnly":
         return "pi30_screen_only"
     if access == _USER_ONLY and unit.field(_BATTERY_TYPE) != _USER_BATTERY:
@@ -177,7 +231,7 @@ def _refusal(program: dict, value, unit: UnitView, model_id: str) -> str | None:
         if gate and not (model_id in gate["models"] and unit.framing.value in gate["framings"]):
             return "pi30_cso_unavailable"
         return None if choice.get("offered", True) else "pi30_not_offered"
-    bounds = (program["bounds"] or {}).get(str(_VOLTS[model_id]))
+    bounds = range_of(model_id, program["key"])
     return None if bounds and _within(value, bounds) else "pi30_out_of_range"
 
 

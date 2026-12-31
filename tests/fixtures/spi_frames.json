@@ -1,0 +1,255 @@
+{
+ "note": "Frames of an Anern SPI (D-3743): ASCII commands inside the EyBond header, and the bare 21-byte frames of its solar controller. The two units are recordings that others published; the hex is typed in, and no code is copied. What the bytes mean comes from the vendor's field file, so it is not independent of the project that decoded them first. No unit of 4 to 10 kW was ever recorded. `header_trap` is made up: no recording has a solar power that triggers the trap.",
+ "units": [
+  {
+   "name": "Anern SPI-12000",
+   "source": "PR 45 and 103 of github.com/groove-max/ha-eybond-local, evidence pack anern-spi12000-evidence, proxy trace of 2026-09-14",
+   "accepted": true,
+   "model": {
+    "firmware": "S2-8127-260108-V7.3B",
+    "ratedVolts": 115.0,
+    "ratedAmps": 105,
+    "ratedVoltAmps": 12075,
+    "batteryVolts": 48.0,
+    "blocks": 4
+   },
+   "replies": [
+    {
+     "command": "MD",
+     "reply": "000302ff001aff0453322d383132372d3236303130382d56372e33422020000d",
+     "expect": {}
+    },
+    {
+     "command": "F",
+     "reply": "000302ff0018ff04233131352e30203130352034382e30302036302e300d",
+     "expect": {}
+    },
+    {
+     "command": "MP",
+     "reply": "000102ff0028ff0401000603918732000a733c76870050892d416e860100a0005000962b0000060300208878040d",
+     "expect": {}
+    },
+    {
+     "command": "RH",
+     "reply": "000302ff0020ff0401000000000000000001000000000000000000000000000000000000010d",
+     "expect": {
+      "currentTrusted": true
+     }
+    },
+    {
+     "command": "Q1",
+     "reply": "000202ff0035ff04013233382e30203034203033203131352e30203030302036302e302031332e332033362e352031303031303130000a0007f90d",
+     "expect": {
+      "inputVolts": 238.0,
+      "outputVolts": 115.0,
+      "loadPercent": null,
+      "hertz": 60.0,
+      "blockVolts": 13.3,
+      "temperature": 36.5,
+      "inverterOn": true,
+      "fault": false,
+      "mainsPresent": true,
+      "mainsConnected": false,
+      "batteryLow": false,
+      "hasSolar": true,
+      "errorCode": 0
+     }
+    },
+    {
+     "command": "RB",
+     "reply": "000302ff002aff04010216510021000000fa000d012d0110014e014d01c002300101000000000000000000000000620d",
+     "expect": {
+      "volts": 53.4,
+      "soc": 81,
+      "amps": 3.3,
+      "watts": 176,
+      "cellTemperature": 25.0
+     }
+    },
+    {
+     "command": "RB",
+     "reply": "000302ff002aff04010000000000000000000000000000000000014d01c002300101000000000000000000000000430d",
+     "expect": {
+      "linkLost": true
+     }
+    },
+    {
+     "command": "solar",
+     "reply": "aabb02000438004902160143000001000102be00a5",
+     "expect": {
+      "volts": 108.0,
+      "watts": 730,
+      "batteryVolts": 53.4,
+      "temperature": 32.3,
+      "mode": 1,
+      "todayKwh": 0.1,
+      "totalKwh": 70.2,
+      "fault": 0
+     }
+    },
+    {
+     "command": "solar",
+     "reply": "aabb0200043c004802170140000001000102be00a6",
+     "expect": {
+      "volts": 108.4,
+      "watts": 720,
+      "batteryVolts": 53.5,
+      "temperature": 32.0,
+      "mode": 1,
+      "todayKwh": 0.1,
+      "totalKwh": 70.2,
+      "fault": 0
+     }
+    }
+   ]
+  },
+  {
+   "name": "the same platform under another name, without a reply to F or RB",
+   "source": "github.com/groove-max/ha-eybond-local, issue 26, proxy trace of 2026-09-08",
+   "accepted": false,
+   "model": null,
+   "replies": [
+    {
+     "command": "MD",
+     "reply": "000302ff001aff0453322d383132372d3234303531362d56372e30302020000d",
+     "expect": {}
+    },
+    {
+     "command": "MP",
+     "reply": "000102ff0028ff04010006048785050001f03c6984028c0a2d4169880100a0005000642d00000503002c883c040d",
+     "expect": {}
+    },
+    {
+     "command": "Q1",
+     "reply": "000202ff0035ff04013233352e30203034203034203131382e30203031332036302e312031322e362033382e37203130303030313000039908960d",
+     "expect": {
+      "inputVolts": 235.0,
+      "outputVolts": 118.0,
+      "loadPercent": 13,
+      "hertz": 60.1,
+      "blockVolts": 12.6,
+      "temperature": 38.7,
+      "inverterOn": true,
+      "fault": false,
+      "mainsPresent": true,
+      "mainsConnected": true,
+      "batteryLow": false,
+      "hasSolar": true,
+      "errorCode": 0
+     }
+    },
+    {
+     "command": "solar",
+     "reply": "aabb020007cd001e01fe0186000001000108d8005c",
+     "expect": {
+      "volts": 199.7,
+      "watts": 300,
+      "batteryVolts": 51.0,
+      "temperature": 39.0,
+      "mode": 1,
+      "todayKwh": 0.1,
+      "totalKwh": 226.4,
+      "fault": 0
+     }
+    },
+    {
+     "command": "solar",
+     "reply": "aabb02000862003202000137000001000108d900bb",
+     "expect": {
+      "volts": 214.6,
+      "watts": 500,
+      "batteryVolts": 51.2,
+      "temperature": 31.1,
+      "mode": 1,
+      "todayKwh": 0.1,
+      "totalKwh": 226.5,
+      "fault": 0
+     }
+    }
+   ]
+  }
+ ],
+ "solar_settings_reply": "aabb02029604023000001e01b80218000196000058",
+ "odd_replies_to_the_solar_request": [
+  {
+   "what": "a bare refusal",
+   "reply": "4e414b0d0a",
+   "error": "nak"
+  },
+  {
+   "what": "a broken piece",
+   "reply": "fffffb00a3",
+   "error": null
+  }
+ ],
+ "battery_temperature_note": "Not recorded: the RB reply of the first unit with another cell temperature and its sum. The vendor's field file gives the value as unsigned, and no unit was read below 0 °C. A value above 100 °C is therefore no measurement (null), never a number.",
+ "battery_temperature": [
+  {"what": "0.0 °C", "reply": "000302ff002aff0401021651002100000000000d012d0110014e014d01c002300101000000000000000000000000680d", "cellTemperature": 0.0},
+  {"what": "100.0 °C, the highest that is taken", "reply": "000302ff002aff04010216510021000003e8000d012d0110014e014d01c002300101000000000000000000000000530d", "cellTemperature": 100.0},
+  {"what": "100.1 °C", "reply": "000302ff002aff04010216510021000003e9000d012d0110014e014d01c002300101000000000000000000000000540d", "cellTemperature": null},
+  {"what": "-0.5 °C, if the value is signed", "reply": "000302ff002aff040102165100210000fffb000d012d0110014e014d01c002300101000000000000000000000000620d", "cellTemperature": null},
+  {"what": "-20.0 °C, if the value is signed", "reply": "000302ff002aff040102165100210000ff38000d012d0110014e014d01c0023001010000000000000000000000009f0d", "cellTemperature": null}
+ ],
+ "header_trap": [
+  {
+   "what": "10 W reads as function 1: heartbeat",
+   "volts": 118.5,
+   "watts": 10,
+   "reply": "aabb020004a100010212015e000001000a03e80011"
+  },
+  {
+   "what": "20 W reads as function 2: query of the stick",
+   "volts": 118.5,
+   "watts": 20,
+   "reply": "aabb020004a100020212015e000001000a03e80012"
+  },
+  {
+   "what": "30 W reads as function 3: setting of the stick",
+   "volts": 118.5,
+   "watts": 30,
+   "reply": "aabb020004a100030212015e000001000a03e80013"
+  },
+  {
+   "what": "40 W reads as function 4: forwarded reply",
+   "volts": 118.5,
+   "watts": 40,
+   "reply": "aabb020004a100040212015e000001000a03e80014"
+  },
+  {
+   "what": "170 W reads as function 17: real-time query",
+   "volts": 118.5,
+   "watts": 170,
+   "reply": "aabb020004a100110212015e000001000a03e80021"
+  },
+  {
+   "what": "180 W reads as function 18: register write",
+   "volts": 118.5,
+   "watts": 180,
+   "reply": "aabb020004a100120212015e000001000a03e80022"
+  },
+  {
+   "what": "190 W reads as function 19: history query",
+   "volts": 118.5,
+   "watts": 190,
+   "reply": "aabb020004a100130212015e000001000a03e80023"
+  },
+  {
+   "what": "2600 W reads as function 4: forwarded reply, at 2600 W",
+   "volts": 118.5,
+   "watts": 2600,
+   "reply": "aabb020004a101040212015e000001000a03e80015"
+  },
+  {
+   "what": "40 W at 1.5 V: the length word covers exactly this frame",
+   "volts": 1.5,
+   "watts": 40,
+   "reply": "aabb0200000f00040212015e000001000a03e8007e"
+  },
+  {
+   "what": "40 W at 1.0 V: the length word ends inside this frame",
+   "volts": 1.0,
+   "watts": 40,
+   "reply": "aabb0200000a00040212015e000001000a03e80079"
+  }
+ ]
+}

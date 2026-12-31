@@ -464,9 +464,15 @@ async def test_the_writes_of_both_executors_are_seen():
 
 async def test_a_rule_write_is_seen():
     from custom_components.svitgrid.executors.pi30_rule_executor import Pi30RuleExecutor
+    from custom_components.svitgrid.pi30_holds import Pi30HoldStore
 
     rule = Pi30RuleExecutor(
-        inverter_id="inv1", holds=None, now_ms=lambda: 0, hub=None, pn="x", model_id="m"
+        inverter_id="inv1",
+        holds=Pi30HoldStore(""),
+        now_ms=lambda: 0,
+        hub=None,
+        pn="x",
+        model_id="m",
     )
 
     async def work():

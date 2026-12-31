@@ -10,6 +10,8 @@ keeps a ``tz_name`` default of UTC, so a UTC household -- and every existing
 test -- sees byte-identical behaviour.
 """
 
+import pytest
+
 from custom_components.svitgrid.reading_store import ReadingStore
 
 KYIV = "Europe/Kyiv"  # UTC+3 in July
@@ -241,3 +243,41 @@ def test_history_range_live_today_bucket_is_the_local_day(tmp_path):
     today = [r for r in rows if r["day"] == "2026-07-15"]
     assert len(today) == 1
     assert today[0]["sample_count"] == 2
+
+
+# --------------------------------------------------------------------- #
+# the first second of a day
+# --------------------------------------------------------------------- #
+
+# Local midnight before and after Jul 15 in Kyiv, each with a reading in its
+# first second. As text, "00.3Z" is before "00Z".
+FIRST_SECONDS = {
+    "a fraction": ("2026-07-14T21:00:00.300000Z", "2026-07-15T21:00:00.300000Z"),
+    "milliseconds": ("2026-07-14T21:00:00.000Z", "2026-07-15T21:00:00.000Z"),
+    "whole": ("2026-07-14T21:00:00Z", "2026-07-15T21:00:00Z"),
+}
+
+
+@pytest.fixture(params=FIRST_SECONDS.values(), ids=FIRST_SECONDS)
+def two_midnights(request, tmp_path):
+    store = _store(tmp_path)
+    first, next_day = request.param
+    _seed(store, [_reading(first, 100.0), _reading(next_day, 900.0)])
+    return store
+
+
+@pytest.mark.parametrize("live", ["_hourly_range_live_sync", "_five_min_range_live_sync"])
+def test_a_day_chart_has_its_own_first_second(two_midnights, live):
+    rows = getattr(two_midnights, live)("inv-1", "2026-07-15", KYIV)
+    assert [(r["hour"], r["peaks"]["pvPower"]) for r in rows] == [("2026-07-14T21:00:00Z", 100.0)]
+
+
+def test_the_summary_of_a_day_has_its_own_first_second(two_midnights):
+    (row,) = two_midnights._today_summary_sync("2026-07-15", KYIV)
+    assert (row["sample_count"], row["peaks"]["pvPower"]) == (1, 100.0)
+
+
+def test_the_live_day_of_the_history_has_its_own_first_second(two_midnights):
+    days = ("2026-07-15", "2026-07-15", "2026-07-15T20:59:00Z")
+    (row,) = two_midnights._history_range_live_sync("inv-1", *days, KYIV)
+    assert (row["sample_count"], row["peaks"]["pvPower"]) == (1, 100.0)

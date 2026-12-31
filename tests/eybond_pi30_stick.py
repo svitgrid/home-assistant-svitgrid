@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from custom_components.svitgrid.eybond_at.pi30_line import frame_request
 
 from .eybond_bench import Stick
@@ -131,3 +134,65 @@ class AnernStick(Pi30Stick):
             self.flags = f"E{on}D{off}"
             return "ACK"
         return None
+
+
+SPI_PN = "E50000200000000012"
+_SPI_FRAMES = json.loads((Path(__file__).parent / "fixtures" / "spi_frames.json").read_text())
+
+
+def _recorded() -> tuple[dict[str, bytes], bytes]:
+    """The first reply of the recorded SPI-12000 to each command, without the
+    header, and its RB reply while the BMS did not answer."""
+    first: dict[str, bytes] = {}
+    no_bms = b""
+    for reply in _SPI_FRAMES["units"][0]["replies"]:
+        raw = bytes.fromhex(reply["reply"])
+        body = raw if reply["command"] == "solar" else raw[8:]
+        first.setdefault(reply["command"], body)
+        if reply["expect"].get("linkLost"):
+            no_bms = body
+    return first, no_bms
+
+
+SPI_REPLIES, SPI_NO_BMS = _recorded()
+
+
+class SpiStick(Pi30Stick):
+    """A stick with an Anern SPI, as the phone's `mock_spi_stick.dart`.
+
+    Nobody knows what a real unit does with `QPI`, so `qpi` is None for silence
+    or the bytes of a refusal. `break_next` has the commands whose next reply is
+    broken.
+    """
+
+    def __init__(self, *a, pn=SPI_PN, qpi: bytes | None = None, bms=True, **kw):
+        super().__init__(*a, pn=pn, **kw)
+        self.qpi = qpi
+        self.replies = dict(SPI_REPLIES) | ({} if bms else {"RB": SPI_NO_BMS})
+        self.break_next: set[str] = set()
+
+    def received(self, connection, data):
+        if data[:2] == b"\x5a\xa5":
+            assert len(data) == 21
+            if (reply := self._spi("solar")) is not None:
+                connection.send(reply)
+        elif data[7:8] == b"\x04" and data[-2:] == b"\x01\r":
+            assert data[2:4] == b"\x02\xff", "the device code of the SPI"
+            reply = self._spi(data[8:-2].decode())
+            if reply is not None:
+                header = data[:4] + (len(reply) + 2).to_bytes(2, "big") + b"\xff\x04"
+                connection.send(header + reply)
+        else:
+            super().received(connection, data)
+
+    def _reply(self, request: bytes) -> bytes | None:
+        self.asked.append(request[:-3].decode("latin-1"))
+        return self.qpi
+
+    def _spi(self, command: str) -> bytes | None:
+        self.asked.append(command)
+        reply = self.replies.get(command)
+        if reply is not None and command in self.break_next:
+            self.break_next.discard(command)
+            reply = reply[:-3] + bytes([reply[-3] ^ 1]) + reply[-2:]
+        return reply

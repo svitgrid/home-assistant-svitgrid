@@ -1,0 +1,8 @@
+{
+  "comment": "The first release of each host that knows the Anern EVOs of the second round (D-3743): the larger ones, the EVO-2000, the EVO-3200 and the FGI-DU4200, whose range class is not their battery voltage. A host with an older release gets such a model by an id that it does not know, reads nothing, and says nothing, so the API refuses it with the version to update to. One minimum per host covers reading, settings, rules, and events. Only a board reads the FGI-DU4200, so the other two minimums never apply to it. The EVO-4200 and the EVO-6200 keep the minimums of anern_addon_version.json and anern_rule_hosts.json. The API (ANERN_LATER_MIN_HOSTS) and the app (kAnernLaterMinHaAddon) pin these values, and a test on each side compares them. The app's builds up to 429 are releases without these models. The Anern SPI (spi) has a minimum of its own for the add-on, which happens to be the same release: the API (ANERN_SPI_MIN_ADDON_VERSION) and the app (kAnernSpiMinHaAddon) pin it. No board reads an SPI. When a release gets one of these numbers without the models, raise the number here first, and check the numbers again at each release.",
+  "models": ["anern_evo_7200", "anern_evo_8200", "anern_evo_10200", "anern_evo_2000", "anern_evo_3200", "anern_fgi_du4200", "anern_fgi_du4200_12v"],
+  "minS3": "2.217.0",
+  "minAddonVersion": "0.43.0",
+  "minAppBuild": 430,
+  "spi": { "model": "anern_spi", "minAddonVersion": "0.43.0" }
+}

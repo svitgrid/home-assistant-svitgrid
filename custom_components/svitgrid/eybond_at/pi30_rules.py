@@ -12,7 +12,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from .pi30_settings import UnitView, is_number, refusal_of, same
+from .pi30_line import qid_of
+from .pi30_settings import UnitView, bms_refusal, is_listed, is_number, refusal_of, same
 
 PROTOCOL = "pi30_vmii"
 OUTPUT, CHARGER = "outputPriority", "chargerPriority"
@@ -25,8 +26,10 @@ PROFILES = {
     "battery_first": {OUTPUT: 2, CHARGER: 2},
 }
 # Values of the owner that nobody has seen a way back to on this connection:
-# solar as the only charger, and "full" as the point to go back to battery.
+# solar as the only charger, which some units read as 3, and "full" as the
+# point to go back to battery.
 _NO_WAY_BACK = {CHARGER: "pi30_cso_unavailable", TO_BATTERY: "pi30_not_offered"}
+_NO_WAY_BACK_TO = {CHARGER: (0, 3), TO_BATTERY: (0,)}
 
 # The last ids that are over, per inverter and family.
 ENDED_KEPT = 8
@@ -171,7 +174,7 @@ class Hold:
             str(raw["cmdId"]),
             int(raw["revertAtMs"]),
             rows,
-            raw["unit"]["qid"],
+            qid_of(raw["unit"]["qid"]),
             raw.get("reached") is True,
         )
 
@@ -342,6 +345,9 @@ def plan_set(
     """`hold` is the record that this set renews, from the host or the payload."""
     family, values = command.family, command.values
     told = command.told.rows if command.told is not None else {}
+    for key in family.keys:
+        if code := bms_refusal(model_id, key, unit):
+            return SetRefused(code, key)
     for wanted in ({k: row.prior for k, row in told.items()}, values):
         for key, value in wanted.items():
             if code := refusal_of(model_id, key, value, unit):
@@ -352,8 +358,11 @@ def plan_set(
     rows = {key: _owned(key, hold, unit.held(key)) for key in family.keys}
     writes = [key for key in family.keys if not same(unit.held(key), values[key])]
     for key in writes:
-        if key in _NO_WAY_BACK and rows[key].prior == 0:
+        if rows[key].prior in _NO_WAY_BACK_TO.get(key, ()):
             return SetRefused(_NO_WAY_BACK[key], key)
+        # Nobody has seen the setter of an output mode that is not listed.
+        if key == OUTPUT and not is_listed(key, rows[key].prior):
+            return SetRefused("pi30_out_of_range", key)
     if family is THRESHOLDS:
         if hold is None:
             # Also when only one is written: a restore could not put it back.
@@ -425,8 +434,8 @@ def after_owner_write(hold: Hold, key: str, value: float, unit: UnitView) -> Hol
 @dataclass(frozen=True)
 class RestorePlan:
     steps: tuple[str, ...]
-    # Voltages that keep the value of the event: the owner's other one leaves
-    # no room for the saved one.
+    # Keys that keep the value of the event: a voltage whose saved value has no
+    # room beside the owner's other one, and a charger that was 3.
     left: tuple[str, ...]
     # Every key holds its prior value already.
     all_back: bool
@@ -451,6 +460,10 @@ def plan_restore(rows: dict[str, Row], unit: UnitView) -> RestorePlan:
         battery_first = rows[TO_BATTERY].prior > unit.held(TO_GRID)
         chosen = (TO_BATTERY, TO_GRID) if battery_first else (TO_GRID, TO_BATTERY)
     left = tuple(key for key in volts if key not in chosen)
+    # No app and no rule writes 3, so an event of an older version replaced it.
+    charger = rows.get(CHARGER)
+    if charger and charger.prior == 3 and charger.wrote(unit.held(CHARGER)):
+        left = (CHARGER, *left)
     return RestorePlan((*steps, *chosen), left, all_back)
 
 
@@ -459,7 +472,7 @@ def _is_ours(key: str, row: Row, held: float) -> bool:
         return False
     # The owner picked it in the app, and then this value on the screen. No
     # rule writes it, so the later choice stays.
-    return not (key in _NO_WAY_BACK and row.prior == 0)
+    return row.prior not in _NO_WAY_BACK_TO.get(key, ())
 
 
 def _pair(rows: dict[str, Row], ours: list[str], unit: UnitView) -> tuple[str, ...]:

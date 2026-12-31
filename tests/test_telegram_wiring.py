@@ -25,6 +25,7 @@ from custom_components.svitgrid.island_lan import (
 )
 from custom_components.svitgrid.keystore import EdgeBoxEntry, SvitgridKeystore
 from custom_components.svitgrid.telegram import views as tv
+from custom_components.svitgrid.telegram.liveness_source import island_summary_totals
 from custom_components.svitgrid.telegram.runtime import TelegramRuntime, household_key
 from custom_components.svitgrid.telegram.state import Chat
 from tests.test_edge_api import _CASE_0_PAYLOAD, _INV_1
@@ -603,6 +604,23 @@ async def test_daily_report_reads_the_sealed_day(hass, station, aioclient_mock, 
     assert _sends(aioclient_mock)[-1] == (
         "<b>Щоденний звіт</b>\nЗа вчора: 9.5 кВт·год згенеровано, 7.3 кВт·год спожито"
     )
+
+
+async def test_an_inverter_without_counters_has_a_daily_report_only(
+    hass, station, aioclient_mock, clock
+):
+    """An Anern EVO: the weekly report also says the grid, which it does not
+    measure (svitgrid D-3743)."""
+    await hass.config.async_update(time_zone="Europe/Kyiv")
+    entry = _entry()
+    await _set_up(hass, entry)
+    store = hass.data[DOMAIN][entry.entry_id]["store"]
+    reading = {"inverterId": "ha-aaa", "timestamp": "2026-10-29T08:00:00.000Z"}
+    await store.append(reading | {"pvPower": 1200, "loadPower": 300, "batteryPower": 900})
+    await store.rollup(clock.iso(), "Europe/Kyiv")
+    day = await island_summary_totals(hass, "hh1", "2026-10-29", "2026-10-29")
+    assert (day["pv"], day["load"]) == (1.2, 0.3)
+    assert await island_summary_totals(hass, "hh1", "2026-10-23", "2026-10-29") is None
 
 
 async def _strings_layout(hass, inverter_id="ha-aaa"):

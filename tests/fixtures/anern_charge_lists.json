@@ -1,0 +1,16 @@
+{
+  "comment": "Whether a QMUCHGCR reply (the grid charge currents that a unit offers) shows that a unit is not an Anern EVO-4200 (D-3743). An FGI-DU4200 can print the QPIRI of an EVO-4200: 4200 W and 24 V. No reply of a DU4200 is known. Every published 24 V EVO-4200 reply starts its list with 002, and the published reply of a 12 V unit of the DU4200's shape does not have it. \"another\" is the answer of every host for an EVO-4200. A list that is missing, refused or garbled proves nothing, so the unit stays an EVO-4200. No other model is judged by the list. \"evidence\" is \"capture\" for a published reply and \"invented\" for a reply no unit is known to give.",
+  "rows": [
+    { "name": "anern_4200", "evidence": "capture", "source": "https://github.com/daohai2102/solar-system-monitoring", "qmuchgcr": "002 010 020 030 040 050 060", "another": false },
+    { "name": "unit_of_12_volts", "evidence": "capture", "source": "https://github.com/syssi/esphome-pipsolar/issues/231", "qmuchgcr": "010 020 030 040 050 060 070 080 090 100", "another": true },
+    { "name": "two_amperes_and_100", "evidence": "invented", "qmuchgcr": "002 010 020 030 040 050 060 070 080 090 100", "another": false },
+    { "name": "two_amperes_not_first", "evidence": "invented", "qmuchgcr": "010 002 020", "another": false },
+    { "name": "one_current", "evidence": "invented", "qmuchgcr": "010", "another": true },
+    { "name": "no_reply", "evidence": "invented", "qmuchgcr": null, "another": false },
+    { "name": "empty", "evidence": "invented", "qmuchgcr": "", "another": false },
+    { "name": "refused", "evidence": "invented", "qmuchgcr": "NAK", "another": false },
+    { "name": "cut_number", "evidence": "invented", "qmuchgcr": "010 020 03", "another": false },
+    { "name": "two_spaces", "evidence": "invented", "qmuchgcr": "010  020", "another": false },
+    { "name": "letter", "evidence": "invented", "qmuchgcr": "010 02x 030", "another": false }
+  ]
+}

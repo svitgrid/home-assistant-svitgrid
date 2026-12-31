@@ -92,11 +92,11 @@ export interface PowerScaleOverrides {
 interface ModelLimits {
   ratedPowerW: number;
   nominalAcPowerW: number;        // AC output rating — PV above this is "bonus energy"
-  maxPvPowerW: number;            // ratedPower * 2 (DC input can exceed AC rating)
+  maxPvPowerW: number;            // ratedPower * 2 (DC input can exceed AC rating); an override is 1.1 x the data sheet's PV input, because a real unit reads a little above it
   maxGridPowerW: number;          // ratedPower * 1.5
   maxLoadPowerW: number;          // ratedPower * 1.5
   maxBatteryPowerW: number;       // ratedPower * 1.2
-  maxDailyEnergyKwh: number;      // ratedPower/1000 * 10 (peak sun hours) — PV only
+  maxDailyEnergyKwh: number;      // ratedPower/1000 * 10 (peak sun hours) — PV only, unless overridden
   maxDailyGridEnergyKwh: number;  // flat 500 for all models — grid import/export/load/battery
   /** `pvPower` comes from the inverter's own DC-input register, never from a
    *  sum of the per-string slots. Mirrors `pvPowerRegisterIsAggregate` on the
@@ -172,13 +172,13 @@ const MODEL_LIMITS: Record<string, ModelLimits> = {
   // §5.4). Nameplate figures, nothing measured. Mirrored by
   // `maxGridPowerWOverride` in models_catalog.dart, `_modelLimits` in
   // apps/mobile/lib/core/island/reading_validator.dart.
-  //   - maxPvPowerW 22 500: the nameplate's PV input, not rated x 2;
+  //   - maxPvPowerW 24 750: 1.1 x the nameplate's PV input of 22 500, not rated x 2;
   //   - maxGridPowerW 27 600: 3 x 40 A x 230 V, import while charging and
   //     carrying load (derived 1.5 x would clip it at 22 500);
   //   - maxBatteryPowerW 24 000: about 400 A at 60 V on the label.
   axioma_isgrid_15000: {
     ...limitsFromRated(15000),
-    maxPvPowerW: 22500,
+    maxPvPowerW: 24750,
     maxGridPowerW: 27600,
     maxBatteryPowerW: 24000,
   },
@@ -509,7 +509,7 @@ const MODEL_LIMITS: Record<string, ModelLimits> = {
   //
   // ⚠️ FROM THE MODEL NAME AND THE VENDOR LISTING, NOT A UNIT ON THE BENCH.
   // Re-check each figure on first contact.
-  //   - maxPvPowerW 6500: the listing's PV input, not rated x 2;
+  //   - maxPvPowerW 7150: 1.1 x the listing's PV input of 6500, not rated x 2;
   //   - maxGridPowerW 9200: 40 A x 230 V of AC input, the unit's pass-through
   //     limit (derived 1.5 x would be 9300, so this is the tighter figure);
   //   - the battery ceiling stays derived: 1.2 x 6200 = 7440 W covers
@@ -518,24 +518,110 @@ const MODEL_LIMITS: Record<string, ModelLimits> = {
   // `_modelLimits` in apps/mobile/lib/core/island/reading_validator.dart.
   daxtromn_agh_6_2kw_pro: {
     ...limitsFromRated(6200),
-    maxPvPowerW: 6500,
+    maxPvPowerW: 7150,
     maxGridPowerW: 9200,
   },
   // Anern EVO-4200 and EVO-6200 (D-3743): Voltronic VM II class off-grid
   // hybrids, PI30 through their Wi-Fi stick, single phase. The 4200 is LV
   // 24 V (in LV_PACK_NOMINAL_V); the 6200 is 48 V. Neither is HV.
   //
-  // ⚠️ FROM THE AN-SCI-EVO-4200/6200 DATASHEET, NOT A UNIT. maxPvPowerW is the
-  // datasheet's maximum PV input, not rated x 2. Everything else is derived.
+  // ⚠️ FROM THE AN-SCI-EVO-4200/6200 DATASHEET, NOT A UNIT. maxPvPowerW is
+  // 1.1 x the datasheet's maximum PV input (6200 W and 6500 W), not rated x 2.
+  // Everything else is derived.
   // PI30 reports no grid power, so maxGridPowerW bounds only a derived figure.
   // Mirrored by `_modelLimits` in apps/mobile/lib/core/island/reading_validator.dart.
   anern_evo_4200: {
     ...limitsFromRated(4200),
-    maxPvPowerW: 6200,
+    maxPvPowerW: 6820,
   },
   anern_evo_6200: {
     ...limitsFromRated(6200),
-    maxPvPowerW: 6500,
+    maxPvPowerW: 7150,
+  },
+  // EVO-7200, 8200 and 10200: 48 V too. The 8200's data sheet gives 8200 W of
+  // PV and its manual 2 x 5400 W. The higher one stands, x 1.1: above this limit
+  // the validator zeroes real production. The EVO-7200's data sheet gives 7500 W.
+  anern_evo_7200: {
+    ...limitsFromRated(7200),
+    maxPvPowerW: 8250,
+  },
+  anern_evo_8200: {
+    ...limitsFromRated(8200),
+    maxPvPowerW: 11880,
+  },
+  anern_evo_10200: {
+    ...limitsFromRated(10200),
+    maxPvPowerW: 11880,
+  },
+  // EVO-2000 (1600 W, 12 V) and EVO-3200 (3000 W, 24 V), both in
+  // LV_PACK_NOMINAL_V. The data sheet gives 2000 W and 3000 W of PV, x 1.1.
+  anern_evo_2000: {
+    ...limitsFromRated(1600),
+    maxPvPowerW: 2200,
+  },
+  anern_evo_3200: {
+    ...limitsFromRated(3000),
+    maxPvPowerW: 3300,
+  },
+  // FGI-DU4200 (D-3743): 4200 W on a 24 V battery and 2300 W on a 12 V one. The
+  // PV figure of its data sheet was not seen, so the default for the rating stays.
+  anern_fgi_du4200: limitsFromRated(4200),
+  // SPI-4000 to SPI-12000 (D-3743): one id, with the limits of the largest. Read
+  // only through its stick. It reports no grid power and no load.
+  anern_spi: limitsFromRated(12000),
+  anern_fgi_du4200_12v: limitsFromRated(2300),
+  // Anern FGI (D-3743): Modbus RTU, one phase. Figures from the data sheets,
+  // none from a unit. The PV figure is the total of all inputs, 9000 W and
+  // 15 000 W for the S12000, and maxPvPowerW is 1.1 x that.
+  //
+  // The sheets allow a short overload up to the surge power: 10, 12, 12 and
+  // 24 kVA. Above a ceiling the validator stores 0 W for a real reading, so:
+  // - load: the surge power, 1 kVA taken as 1 kW;
+  // - battery: the surge power / the battery-mode efficiency (0.935 at 24 V,
+  //   0.94 at 48 V);
+  // - grid: 1.5 x rated + (charge current x 29.2 V or 58.4 V x 1.1), because the
+  //   grid can feed the load and the charger together. The charge current is
+  //   160 A, and 120 A for the two 6.5 kW models. With the surge power in place
+  //   of 1.5 x rated, the S12000 would pass the 32767 W that the signed register
+  //   can hold, and no false import would ever be refused.
+  //
+  // The solar energy of a day is 10 hours at the PV figure, not at the rated
+  // output: 9 kW of panels on the 5 kW model give 54 kWh in 6 hours of full sun.
+  // The other daily counters keep the 500 kWh of every model.
+  //
+  // `anern_fgi_models.json` has the same figures. The phone mirrors the grid and
+  // the solar energy in models_catalog.dart, and all in reading_validator.dart.
+  anern_fgi_s5000: {
+    ...limitsFromRated(5000),
+    maxPvPowerW: 9900,
+    maxGridPowerW: 12640,
+    maxLoadPowerW: 10000,
+    maxBatteryPowerW: 10700,
+    maxDailyEnergyKwh: 90,
+  },
+  anern_fgi_s6500: {
+    ...limitsFromRated(6500),
+    maxPvPowerW: 9900,
+    maxGridPowerW: 17460,
+    maxLoadPowerW: 12000,
+    maxBatteryPowerW: 12770,
+    maxDailyEnergyKwh: 90,
+  },
+  anern_fgi_p6500: {
+    ...limitsFromRated(6500),
+    maxPvPowerW: 9900,
+    maxGridPowerW: 17460,
+    maxLoadPowerW: 12000,
+    maxBatteryPowerW: 12770,
+    maxDailyEnergyKwh: 90,
+  },
+  anern_fgi_s12000: {
+    ...limitsFromRated(12000),
+    maxPvPowerW: 16500,
+    maxGridPowerW: 28280,
+    maxLoadPowerW: 24000,
+    maxBatteryPowerW: 25540,
+    maxDailyEnergyKwh: 150,
   },
   // LuxPower SNA5000 WPV: single-phase off-grid hybrid on the edge board's
   // RS-485 port at 19200 baud (added 2026-09-24). 5 kW, 48 V pack. LV, so NOT
@@ -695,6 +781,13 @@ const LV_PACK_NOMINAL_V: Record<string, number> = {
   // Anern EVO-4200, a 24 V battery on the AN-SCI-EVO datasheet
   // (D-3743). No nameplate yet.
   anern_evo_4200: 24,
+  // The same for these (D-3743).
+  anern_evo_2000: 12,
+  anern_evo_3200: 24,
+  anern_fgi_du4200: 24,
+  anern_fgi_du4200_12v: 12,
+  // Anern FGI-S5000, 24 V on its data sheet (D-3743).
+  anern_fgi_s5000: 24,
 };
 
 const HV_BATTERY_MODELS = new Set([
@@ -774,7 +867,7 @@ export function isHvBatteryModel(modelId: string | undefined): boolean {
 export function computeMaxEnergyJumpKwh(ratedPowerW: number, minutesDelta: number): number {
   const effectiveMinutes = Math.max(minutesDelta, 5); // floor: 5 min minimum
   const maxJump = (ratedPowerW / 1000) * (effectiveMinutes / 60);
-  const maxDaily = (ratedPowerW / 1000) * 10; // same as maxDailyEnergyKwh
+  const maxDaily = (ratedPowerW / 1000) * 10; // same as the derived maxDailyEnergyKwh
   return Math.min(maxJump, maxDaily);
 }
 
@@ -1427,7 +1520,8 @@ export function validateReading<T extends ReadingLike>(
   }
 
   // Battery voltage: LV residential packs 0-70V, HV commercial packs 0-1000V
-  const maxBatteryVoltage = HV_BATTERY_MODELS.has(modelId) ? 1000 : 70;
+  // Some sizes of the Anern SPI take a 96 V pack: 8 blocks of up to 15.5 V.
+  const maxBatteryVoltage = HV_BATTERY_MODELS.has(modelId) ? 1000 : modelId === 'anern_spi' ? 130 : 70;
   if (data.batteryVoltage > maxBatteryVoltage) {
     warnings.push(`batteryVoltage ${data.batteryVoltage}V exceeds ${maxBatteryVoltage}V — likely register glitch`);
     sanitized.batteryVoltage = 0;

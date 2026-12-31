@@ -33,14 +33,19 @@ from .hub import (
     HubConfig,
     subnet_announce_targets,
 )
+from .pi30_identity import evo_of
 from .pi30_reader import PI30_MODELS, rated_battery_volts
 from .read_now import StickReadNow
 from .register_map import OutputMode
 from .session import TransactionFailed
+from .spi import SPI_MODEL
 
 _LOGGER = logging.getLogger(__name__)
 
 EYBOND_PROTOCOL = "eybond_at"
+
+# The models that tell no serial, so the PN of their stick stands for them.
+STICK_PN_MODELS = frozenset(PI30_MODELS) | {SPI_MODEL}
 
 # The value a PRESET carries in `protocolId`, which is a different thing from
 # the harvest-config `protocol` above: one says how the cloud describes the
@@ -108,7 +113,7 @@ def build_manual_config(user_input: dict) -> dict:
     serial = (user_input.get("inverter_serial") or "").strip()
     if serial:
         config["inverter_serial"] = serial
-    # The same for a PI30 inverter, which has no serial: its stick's PN.
+    # The same for a PI30 inverter or an SPI, which has no serial: its stick's PN.
     pn = (user_input.get("collector_pn") or "").strip()
     if pn:
         config["collector_pn"] = pn
@@ -281,7 +286,11 @@ def hub_config_from(harvest_configs: list[dict]) -> HubConfig:
 LATE_REPLIES_KEY = "svitgrid_eybond_late_replies"
 
 
-def _is_here(hub: EybondAtHub, serial: str | None, pn: str | None) -> bool:
+def _is_here(
+    hub: EybondAtHub, serial: str | None, pn: str | None, model_id: str | None = None
+) -> bool:
+    if pn and model_id == SPI_MODEL:
+        return hub.spi_session_for_pn(pn) is not None
     return (hub.session_for_pn(pn) if pn else hub.session_for(serial)) is not None
 
 
@@ -328,13 +337,15 @@ async def start_eybond_hub(
             )
         trigger = (read_now or {}).get(inverter_id)
         if trigger is not None:
-            trigger.is_here = functools.partial(_is_here, hub, serial, pn)
+            model_id = inv["harvest_config"].get("model_id")
+            trigger.is_here = functools.partial(_is_here, hub, serial, pn, model_id)
         tasks[inverter_id] = hass.async_create_background_task(
             run_eybond_harvest_loop(
                 hass=hass,
                 hub=hub,
                 inverter_serial=serial,
                 collector_pn=pn,
+                model_id=inv["harvest_config"].get("model_id"),
                 store=store,
                 cadence=cadence,
                 inverter_id=inverter_id,
@@ -404,7 +415,7 @@ class DiscoveredCollector:
 
 @dataclass(frozen=True)
 class DiscoveredStick:
-    """The Wi-Fi stick of a PI30 inverter, as a pairing form would show it.
+    """The Wi-Fi stick of a PI30 inverter or an SPI, as a pairing form shows it.
 
     The inverter itself tells no serial, so the stick's PN stands for it.
     """
@@ -414,6 +425,8 @@ class DiscoveredStick:
     # Of the battery the inverter is made for. None when it did not say.
     battery_volts: float | None = None
     lan_prefix: str | None = None
+    # The model of its inverter, when the size tells it.
+    model: str | None = None
 
     @property
     def label(self) -> str:
@@ -429,7 +442,8 @@ class DiscoveredStick:
 class Misfit:
     """A stick that is on the network and is not for the inverter being added.
 
-    `reason`: "battery" for another model, "family" for another make,
+    `reason`: "battery" for a model with another battery, "size" for one with
+    the same battery and other watts, "family" for another make,
     "no_pn" for a stick that did not tell its PN, "unknown" for one that did
     not say what it is. `stick` is what the owner can recognise it by.
     """
@@ -437,6 +451,8 @@ class Misfit:
     reason: str
     stick: str
     battery_volts: float | None = None
+    # The model of its inverter, when the size tells it.
+    model: str | None = None
 
 
 def snapshot_collectors(
@@ -469,27 +485,52 @@ def snapshot_collectors(
 def snapshot_sticks(
     hub, *, exclude: set[str] | None = None, lan_ip: str | None = None
 ) -> list[DiscoveredStick]:
-    """The same for the sticks with a PI30 inverter."""
+    """The same for the sticks with a PI30 inverter or an SPI."""
     found = [
         DiscoveredStick(
             pn=session.collector_pn,
             address=session.address,
-            battery_volts=rated_battery_volts(session.pi30_qpiri or ""),
+            battery_volts=(ratings := _ratings_of(session))[0],
             lan_prefix=lan_ip.rsplit(".", 1)[0] if lan_ip else None,
+            model=ratings[1],
         )
-        for session in hub.pi30_sessions
+        for session in hub.stick_sessions
         if session.collector_pn not in (exclude or set())
     ]
     return sorted(found, key=lambda s: s.pn)
 
 
+def _ratings_of(session) -> tuple[float | None, str | None]:
+    """The battery volts and the model behind a stick, or None for each that it
+    did not tell."""
+    if session.spi_identity is not None:
+        return session.spi_identity.battery_volts, SPI_MODEL
+    qpiri = session.pi30_qpiri or ""
+    return rated_battery_volts(qpiri), evo_of(qpiri)
+
+
+def _misfit_of(model_id: str, battery_volts: float | None, model: str | None) -> str | None:
+    """Why an inverter with these ratings is not a `model_id`, as a
+    `Misfit.reason`. What it did not tell is no reason, nor is a size that
+    nobody knows."""
+    if model_id == SPI_MODEL or model == SPI_MODEL:
+        # An SPI always names itself, and one id has all its sizes.
+        return None if model == model_id else "family"
+    if battery_volts not in (None, PI30_MODELS[model_id]):
+        return "battery"
+    return "size" if model not in (None, model_id) else None
+
+
 def _misfits(hub, since: float, model_id: str | None, exclude: set[str]) -> list[Misfit]:
     """Why nothing on `hub` fits, the most telling reason first."""
-    rated = PI30_MODELS.get(model_id or "")
     sticks = snapshot_sticks(hub, exclude=exclude)
     smg = [Misfit("family", c.serial) for c in snapshot_collectors(hub, exclude=exclude)]
-    if rated:
-        out = [Misfit("battery", s.pn, s.battery_volts) for s in sticks] + smg
+    if model_id in STICK_PN_MODELS:
+        out = [
+            Misfit(reason, s.pn, s.battery_volts, s.model)
+            for s in sticks
+            if (reason := _misfit_of(model_id, s.battery_volts, s.model))
+        ] + smg
     else:
         out = [Misfit("family", s.pn) for s in sticks]
     refused = hub.refused_since(since)
@@ -533,8 +574,9 @@ async def discover_collectors(
     installation -- does this open a temporary one.
 
     `model_id` decides what fits: a model of `PI30_MODELS` takes sticks whose
-    inverter has its battery, any other one takes SMG collectors. When nothing
-    does, `misfits_out` receives what was there instead. `seen` is what an
+    inverter has its battery and its size, the SPI takes sticks with an SPI, and
+    any other one takes SMG collectors.
+    When nothing does, `misfits_out` receives what was there instead. `seen` is what an
     earlier search of the same form listed: this one is for another. `port` is
     held while the temporary hub starts.
     """
@@ -544,20 +586,21 @@ async def discover_collectors(
     # real collector address from a NAT gateway in the picker label.
     advertised_ip = (harvest_config or {}).get("advertised_ip")
     lan_ip = lan_ip or advertised_ip or (running_hub.advertised_ip if running_hub else None)
-    rated = PI30_MODELS.get(model_id or "")
+    by_stick = model_id in STICK_PN_MODELS
 
     def fits(session) -> bool:
         """Whether `session` ends the calls: it is what the form waits for."""
         if session.route_id in exclude | seen:
             return False
-        return not rated or rated_battery_volts(session.pi30_qpiri or "") in (None, rated)
+        return not by_stick or not _misfit_of(model_id, *_ratings_of(session))
 
     async def fitting(hub):
-        if not rated:
+        if not by_stick:
             return snapshot_collectors(hub, exclude=exclude, lan_ip=lan_ip)
-        await hub.ask_ratings(exclude)
+        if model_id != SPI_MODEL:  # No rating makes an EVO an SPI.
+            await hub.ask_ratings(exclude)
         sticks = snapshot_sticks(hub, exclude=exclude, lan_ip=lan_ip)
-        return [s for s in sticks if s.battery_volts in (None, rated)]
+        return [s for s in sticks if not _misfit_of(model_id, s.battery_volts, s.model)]
 
     async def search(hub):
         since = hub.now
@@ -566,7 +609,7 @@ async def discover_collectors(
         while (
             hub.identifying
             and hub.now - since < limit_s
-            and (rated or not any(c.serial not in seen for c in await fitting(hub)))
+            and (by_stick or not any(c.serial not in seen for c in await fitting(hub)))
         ):
             await waiter(_DISCOVERY_POLL_S)
         found = await fitting(hub)
@@ -583,12 +626,12 @@ async def discover_collectors(
         targets = harvest_config and harvest_config.get("announce_target", DEFAULT_ANNOUNCE_TARGET)
         # Everything that is set up may be here, and then the hub is silent.
         with running_hub.search(
-            pi30=bool(rated), targets=targets, advertised_ip=advertised_ip, fits=fits
+            pi30=by_stick, targets=targets, advertised_ip=advertised_ip, fits=fits
         ):
             return await search(running_hub)
 
     config = link_config_from(harvest_config or {"protocol": EYBOND_PROTOCOL})
-    config.probe_pi30, config.fits = bool(rated), fits
+    config.probe_pi30, config.fits = by_stick, fits
     hub = EybondAtHub(config)
     async with port or contextlib.nullcontext():
         await hub.start()

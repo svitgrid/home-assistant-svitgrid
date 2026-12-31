@@ -51,10 +51,12 @@ from .const import (
     PAIRING_POLL_INTERVAL_S,
 )
 from .eybond_at.hub import DEFAULT_ANNOUNCE_TARGET, default_local_ip
+from .eybond_at.pi30_identity import EVO_SIZES
 from .eybond_at.pi30_reader import PI30_MODELS
 from .eybond_at.setup import (
     EYBOND_PRESET_PROTOCOL,
     EYBOND_PROTOCOL,
+    STICK_PN_MODELS,
     DiscoveredCollector,
     DiscoveredStick,
     Misfit,
@@ -98,6 +100,7 @@ _MANUAL_FIELDS = tuple(MAPPABLE_FIELDS)
 # `Misfit.reason`.
 _MISFIT_STEPS = {
     "battery": "eybond_wrong_battery",
+    "size": "eybond_wrong_size",
     "family": "eybond_wrong_stick",
     "no_pn": "eybond_no_pn",
     "unknown": "eybond_unknown",
@@ -116,10 +119,35 @@ async def _versions(hass, refusal: dict) -> dict[str, str]:
     }
 
 
+def _kilowatts(name: str, model_id: str | None) -> dict[str, str]:
+    """The size of an Anern in two placeholders: a language has its own
+    decimal separator, and the text puts it between them."""
+    _volts, watts = EVO_SIZES.get(model_id or "", (0, 0))
+    kw, tenth = divmod(watts // 100, 10)
+    return {f"{name}_kw": str(kw), f"{name}_tenth": str(tenth)}
+
+
 def _collector_presets() -> list[dict]:
     """The bundled presets read through a collector. Reads the disk."""
     presets = (load_bundled_preset(item["id"]) for item in list_bundled_presets())
     return [p for p in presets if p and p.get("protocolId") == EYBOND_PRESET_PROTOCOL]
+
+
+def _anern_model(typed: str | None) -> str | None:
+    """The Anern EVO or SPI that a typed model id names, or None. It tells no
+    serial, so it is found by its stick alone."""
+    model = (typed or "").strip().casefold()
+    return model if model in STICK_PN_MODELS else None
+
+
+def _warn_of_unchecked_size(model_id: str, stick: DiscoveredStick | None) -> None:
+    """The owner gets the stick all the same: many a good one does not tell."""
+    if stick is None or stick.model is None:
+        _LOGGER.warning(
+            "%s was chosen without a check of its size: the inverter told none that is known. "
+            "If its settings stay empty, look at the model on its label",
+            model_id,
+        )
 
 
 class EybondCollectorSteps:
@@ -148,6 +176,8 @@ class EybondCollectorSteps:
     _eybond_refused_host: str | None = None
     # What the inverter being added is called, for the texts.
     _eybond_name: str | None = None
+    # The preset of the Anern that the owner typed over another preset.
+    _eybond_typed: dict | None = None
     # Picked earlier in this flow, for another inverter of the same claim.
     _eybond_taken: tuple[str, ...] = ()
     # The number that the picked stick told, for the cloud.
@@ -183,6 +213,10 @@ class EybondCollectorSteps:
         a user distrust the rest of the form.
         """
         return None
+
+    def _eybond_choose(self, preset: dict) -> None:
+        """The owner named the model of `preset` in the picker."""
+        raise NotImplementedError
 
     def _eybond_running_hub(self):
         return None
@@ -362,13 +396,23 @@ class EybondCollectorSteps:
         # ask. Routing here unconditionally would put every healthy install
         # through a form it does not need.
         known_model = self._eybond_known_model_id()
-        # A PI30 inverter tells no serial, so its stick is picked instead.
-        field = "collector_pn" if known_model in PI30_MODELS else "inverter_serial"
+        # A PI30 inverter or an SPI tells no serial, so its stick is picked instead.
+        field = "collector_pn" if known_model in STICK_PN_MODELS else "inverter_serial"
         listed = {getattr(c, "pn", None) or c.serial for c in self._eybond_found or ()}
         if user_input is not None and (other := user_input.get("other")):
             self._eybond_seen |= listed
             self._eybond_found = None
             return await getattr(self, f"async_step_eybond_{other}")()
+        typed = None if known_model or user_input is None else user_input.get("model_id")
+        if anern := _anern_model(typed):
+            # This list has the inverters that tell a serial, so a pick from it
+            # is another inverter. Look for the stick of this one.
+            presets = await self.hass.async_add_executor_job(_collector_presets)
+            self._eybond_typed = next(p for p in presets if p.get("modelId") == anern)
+            self._eybond_choose(self._eybond_typed)
+            self._eybond_found = None
+            self._eybond_seen = frozenset()
+            return await self.async_step_eybond_collector()
         if user_input is not None:
             picked = user_input.get(field)
             if not picked:
@@ -378,6 +422,9 @@ class EybondCollectorSteps:
             else:
                 told = "collectorPn" if field == "collector_pn" else "collectorSerial"
                 self._eybond_picked = stick_number(told, picked) if picked in listed else {}
+                if known_model in PI30_MODELS:
+                    sticks = {s.pn: s for s in self._eybond_found or ()}
+                    _warn_of_unchecked_size(known_model, sticks.get(picked))
                 self._eybond_found = None
                 self._eybond_seen = frozenset()
                 self._eybond_taken = (*self._eybond_taken, picked)
@@ -414,7 +461,7 @@ class EybondCollectorSteps:
             presets = await self.hass.async_add_executor_job(_collector_presets)
             models: dict[str, str] = {}
             for preset in presets:
-                if (model := preset.get("modelId")) and model not in PI30_MODELS:
+                if (model := preset.get("modelId")) and model not in STICK_PN_MODELS:
                     models.setdefault(model, _preset_name(preset) or model)
             schema[vol.Optional("model_id")] = SelectSelector(
                 SelectSelectorConfig(
@@ -440,6 +487,9 @@ class EybondCollectorSteps:
             "inverter": self._eybond_name or self._eybond_known_model_id() or "SmartESS",
             "stick": misfit.stick if misfit else "",
             "battery": f"{volts:g}" if volts else "",
+            # What the inverter behind the stick is, and what the owner chose.
+            **_kilowatts("is", misfit.model if misfit else None),
+            **_kilowatts("not", self._eybond_known_model_id()),
         }
 
     async def _eybond_search(self) -> None:
@@ -519,6 +569,9 @@ class EybondCollectorSteps:
 
     async def async_step_eybond_wrong_battery(self, user_input=None) -> FlowResult:
         return self._eybond_nothing_fits("eybond_wrong_battery")
+
+    async def async_step_eybond_wrong_size(self, user_input=None) -> FlowResult:
+        return self._eybond_nothing_fits("eybond_wrong_size")
 
     async def async_step_eybond_wrong_stick(self, user_input=None) -> FlowResult:
         return self._eybond_nothing_fits("eybond_wrong_stick")
@@ -630,6 +683,10 @@ class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain
     def _eybond_known_model_id(self) -> str | None:
         return self._eybond_model_id
 
+    def _eybond_choose(self, preset: dict) -> None:
+        self._eybond_model_id = preset["modelId"]
+        self._eybond_name = _preset_name(preset)
+
     def _eybond_running_hub(self):
         """A hub from an already-loaded entry, if this is not the first one.
 
@@ -649,6 +706,8 @@ class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain
         self._eybond_picks[self._eybond_index] = harvest_config
         if self._eybond_index == 0:
             self._harvest_config = harvest_config
+        if harvest_config is not None and self._eybond_typed is not None:
+            self._name_in_payload(self._eybond_index, self._eybond_typed)
         if self._final_payload is not None:
             # Recommended path: pairing already finished, and the collector
             # questions came after it. Re-entering finalize skips the finalize
@@ -656,6 +715,17 @@ class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain
             # inverter of the claim, and then creates the entry.
             return await self.async_step_pair_finalize()
         return await self.async_step_pair()
+
+    def _name_in_payload(self, index: int, preset: dict) -> None:
+        """/finalize made the inverter before the owner typed what it is."""
+        if self._final_payload is None:
+            return
+        facts = {k: preset[k] for k in ("brand", "model", "pvStrings")} | {"presetId": preset["id"]}
+        described = list(self._final_payload.get("inverters") or [])
+        if described:
+            described[index] = {**described[index], **facts}
+        first = facts if index == 0 else {}
+        self._final_payload = {**self._final_payload, **first, "inverters": described}
 
     async def _next_collector(self, inverters: list[dict[str, Any]]) -> bool:
         """Turn the collector steps to the next inverter that needs one."""
@@ -678,6 +748,7 @@ class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain
             # fallback), and then the picker asks, which is honest.
             self._eybond_model_id = preset.get("modelId")
             self._eybond_name = _preset_name(preset)
+            self._eybond_typed = None
             return True
         return False
 
@@ -828,6 +899,8 @@ class SvitgridConfigFlow(EybondCollectorSteps, config_entries.ConfigFlow, domain
             ip = (user_input.get("ip") or "").strip()
             model_id = (user_input.get("model_id") or "").strip()
             logger_serial = (user_input.get("logger_serial") or "").strip()
+            if anern := _anern_model(model_id):
+                protocol, model_id = EYBOND_PROTOCOL, anern
 
             # An EyBond/SmartESS collector DIALS US, so there is no address to
             # dial and no IP to ask for. Requiring one would make the form
@@ -1787,8 +1860,7 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
             chosen = next((p for p in presets if p["id"] == user_input["preset_id"]), None)
             if chosen is None:
                 return self.async_abort(reason="inverter_not_found")
-            self._add_preset = chosen
-            self._eybond_name = _preset_name(chosen)
+            self._eybond_choose(chosen)
             return await self.async_step_eybond_collector()
         options = [{"value": p["id"], "label": _preset_name(p) or p["id"]} for p in presets]
         return self.async_show_form(
@@ -1811,6 +1883,10 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
     def _eybond_known_model_id(self) -> str | None:
         return (self._add_preset or {}).get("modelId")
 
+    def _eybond_choose(self, preset: dict) -> None:
+        self._add_preset = preset
+        self._eybond_name = _preset_name(preset)
+
     def _eybond_running_hub(self):
         state = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id) or {}
         return state.get("eybond_hub")
@@ -1826,6 +1902,14 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
         for inverter in inverters:
             if inverter["inverter_id"] == self._edit_inverter_id:
                 inverter["harvest_config"] = harvest_config
+                if (typed := self._eybond_typed) is not None:
+                    # `name` is what the owner calls it, so it stays.
+                    inverter |= {
+                        "brand": typed["brand"],
+                        "model": typed["model"],
+                        "pv_strings": typed["pvStrings"],
+                        "preset_id": typed["id"],
+                    }
         self._persist_inverters(inverters)
         return self.async_create_entry(title="", data=dict(self._entry.options))
 
@@ -1986,8 +2070,7 @@ class SvitgridOptionsFlow(EybondCollectorSteps, config_entries.OptionsFlow):
         preset = await self._collector_preset_of(target)
         if preset is not None:
             # It has no sensors to map. What can change is its collector.
-            self._add_preset = preset
-            self._eybond_name = _preset_name(preset)
+            self._eybond_choose(preset)
             return await self.async_step_eybond_collector()
         errors: dict[str, str] = {}
         if user_input is not None:

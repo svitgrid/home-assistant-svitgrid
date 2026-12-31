@@ -411,3 +411,18 @@ async def test_an_executor_that_does_not_relay_the_signature_is_called_without_s
 
     assert resp.status == 200
     assert executor.calls == [(("set_work_mode", payload), {})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("granularity", ["hourly", "5min", None])
+@pytest.mark.parametrize(
+    ("model_id", "gaps"), [("anern_spi", True), ("anern_evo_6200", None), (None, None)]
+)
+async def test_history_says_when_the_charts_must_leave_gaps(hass, granularity, model_id, gaps):
+    """An Anern SPI measures no grid power and no load (svitgrid D-3743). The
+    answer says it, because the panel may have no live reading to tell it by."""
+    inverter = {"inverter_id": "inv-9", "harvest_config": {"model_id": model_id}}
+    hass.data[DOMAIN] = {"entry": {"entry_data": {"inverters": [inverter]}}}
+    query = {"inverter_id": "inv-9"} | ({"granularity": granularity} if granularity else {})
+    resp = await SvitgridHistoryView(_FakeStore()).get(_FakeRequest(hass, query=query))
+    assert json.loads(resp.body).get("gaps") is gaps
