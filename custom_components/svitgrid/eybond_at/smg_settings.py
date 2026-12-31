@@ -440,7 +440,13 @@ def valid_window_change(setting: SmgSetting, payload: dict) -> bool:
         if base in (602, 633):
             return start != end
         return start < end and (base != 318 or target in (1, 2))
-    return mode == 0
+    if mode == 0:
+        return True
+    # The vendor's protocol gives each Com A11 hour its own word and names no
+    # condition on the mode. No source says so for
+    # protocol 2, so its mode goes off first.
+    other = end if setting.address == WINDOW_GROUPS[base][1].address else start
+    return base in (602, 633) and target != other
 
 
 # Output and charger source priority, LCD programs 01 and 16 (svitgrid D-2304).
