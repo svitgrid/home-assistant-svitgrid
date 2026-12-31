@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **A Tuya Wi-Fi power clamp can be read as a meter**, first the OWON PC321-TY
+  for one or three phases. A station that uses the Svitgrid cloud sends its
+  readings there. A station that works without the cloud keeps reading a clamp
+  that it had before, and the app shows its power, phases and energy today.
+  Tested with a simulated clamp only (svitgrid D-2592).
+
 ## 0.43.0 — 2026-12-31
 
 ### Added

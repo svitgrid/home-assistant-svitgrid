@@ -19,6 +19,10 @@ island, with no cloud. The host also keeps each socket's 5-minute readings
 (`history.py`) and today's energy, which the app reads over the LAN on an
 island (`tuya_lan.py`). A local key is never logged, and never leaves the
 host in a snapshot.
+
+A power clamp (an entry of kind `meter`, svitgrid D-2592) is read the same way
+and never switched. The host posts its raw numbers, and keeps their meaning
+(`meter.py`) for the app on an island.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ from zoneinfo import ZoneInfo
 
 from .errors import TuyaError, TuyaKeyRefusedError
 from .history import SocketHistory
+from .meter import meter_from_dps, next_meter_state, raw_numbers, stored_state
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -175,16 +180,23 @@ class _Session:
     power_at: datetime | None = None
     # Whether the last read or switch reached the socket; None before any.
     reached: bool | None = None
+    # A power clamp: its raw numbers since this connection opened, and what
+    # they mean.
+    is_meter: bool = False
+    raw: dict[str, int | float] = field(default_factory=dict)
+    meter: dict[str, Any] | None = None
 
     def reading(self, at: datetime, *, reachable: bool) -> dict[str, Any]:
         self.metered = self.metered or self.dps.power_w is not None
         r: dict[str, Any] = {
             "smartDeviceId": self.smart_device_id,
-            "on": bool(self.dps.on),
+            **({} if self.is_meter else {"on": bool(self.dps.on)}),
             "at": at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
             "reachable": reachable,
         }
-        if reachable:
+        if reachable and self.is_meter:
+            r["meterDps"] = dict(self.raw)
+        elif reachable:
             if self.dps.power_w is not None:
                 r["powerW"] = self.dps.power_w
             if self.dps.voltage_v is not None:
@@ -264,6 +276,8 @@ class TuyaHost:
         self._energy: dict[str, float] = {}
         # The counter's value when the station's local day began, per socket.
         self._day: dict[str, dict[str, Any]] = {}
+        # Each clamp's last state, for its day's energy over a restart.
+        self._meters: dict[str, dict[str, Any]] = {}
         self._history_store = history_store
         self._history = SocketHistory()
         self._tz: tzinfo = _zone(tz)
@@ -292,6 +306,11 @@ class TuyaHost:
             for k, v in (data.get("day") or {}).items()
             if isinstance(v, dict) and isinstance(v.get("date"), str) and _is_num(v.get("wh"))
         }
+        self._meters = {
+            k: state
+            for k, v in (data.get("meters") or {}).items()
+            if (state := stored_state(v)) is not None
+        }
         if self._history_store is not None:
             self._history.load(await self._history_store.async_load())
         await self._apply_entries(data.get("sockets") or [], save=False)
@@ -317,6 +336,7 @@ class TuyaHost:
                 await self._sessions.pop(sid).close_link()
                 self._keys.pop(sid, None)
                 self._day.pop(sid, None)
+                self._meters.pop(sid, None)
         self._history.forget_except(set(wanted))
         for sid, e in wanted.items():
             ip = e.get("ip") if isinstance(e.get("ip"), str) else None
@@ -324,6 +344,8 @@ class TuyaHost:
             if s is None or s.tuya_device_id != e["tuyaDeviceId"]:
                 if s is not None:
                     await s.close_link()
+                    # Another clamp has counters of its own.
+                    self._meters.pop(sid, None)
                 s = self._sessions[sid] = _Session(
                     smart_device_id=sid,
                     tuya_device_id=e["tuyaDeviceId"],
@@ -332,6 +354,7 @@ class TuyaHost:
                     name=None if s is None else s.name,
                     # A socket that measured power before the restart.
                     metered=sid in self._day,
+                    meter=self._meters.get(sid),
                 )
             elif s.ip is None and ip:
                 s.ip = ip
@@ -342,6 +365,7 @@ class TuyaHost:
                 s.name = name.strip()[:_NAME_MAX]
             if s.name is not None:
                 wanted[sid] = {**e, "name": s.name}
+            s.is_meter = e.get("kind") == "meter"
             version = e.get("protocolVersion")
             s.entry_version = version if version in _VERSIONS else None
         self._entries = list(wanted.values())
@@ -355,6 +379,9 @@ class TuyaHost:
                 "keys": self._keys,
                 "energy": {sid: s.energy.wh for sid, s in self._sessions.items()},
                 "day": dict(self._day),
+                "meters": {
+                    sid: s.meter for sid, s in self._sessions.items() if s.is_meter and s.meter
+                },
             }
         )
 
@@ -407,7 +434,7 @@ class TuyaHost:
         `TuyaCommandFailure` when the socket cannot be switched."""
         await self.load()
         s = self._sessions.get(smart_device_id)
-        if s is None:
+        if s is None or s.is_meter:
             raise TuyaCommandFailure(UNKNOWN_SOCKET)
         if s.ip is None and ip:
             s.ip = ip
@@ -435,7 +462,7 @@ class TuyaHost:
                 s.reached = False
                 return s.reading(self._now(), reachable=False)
             try:
-                self._apply(s, TuyaDps.parse(await link.status()))
+                self._apply(s, await link.status())
                 s.reached = True
                 return s.reading(self._now(), reachable=True)
             except TuyaError:
@@ -448,7 +475,21 @@ class TuyaHost:
                     return s.reading(self._now(), reachable=False)
         return None
 
-    def _apply(self, s: _Session, dps: TuyaDps) -> None:
+    def _apply_meter(self, s: _Session, raw: dict[str, Any]) -> None:
+        now = self._now()
+        s.raw.update(raw_numbers(raw))
+        s.last_seen = now
+        reading = meter_from_dps(s.raw)
+        s.meter = next_meter_state(
+            s.meter, reading, now, lambda at: self._local_date(at).isoformat()
+        )
+        self._history.add(s.smart_device_id, now, power_w=reading.get("powerW"))
+
+    def _apply(self, s: _Session, raw: dict[str, Any]) -> None:
+        if s.is_meter:
+            self._apply_meter(s, raw)
+            return
+        dps = TuyaDps.parse(raw)
         now = self._now()
         s.dps = s.dps.merge(dps)
         s.last_seen = now
@@ -495,6 +536,7 @@ class TuyaHost:
         held_version = held.get("protocolVersion")
         return {
             "id": s.smart_device_id,
+            **({"isMeter": True, "meter": s.meter} if s.is_meter else {}),
             "name": s.name,
             "tuyaDeviceId": s.tuya_device_id,
             "ip": s.ip,
@@ -608,6 +650,8 @@ class TuyaHost:
 
     def _connected(self, s: _Session, link: TuyaLink) -> TuyaLink:
         s.link = link
+        # Values from before the break must not pass for new ones.
+        s.raw = {}
         s.state = "connected"
         s.key_refused_at = None
         version = _version_label(link)
@@ -617,7 +661,7 @@ class TuyaHost:
 
         def on_push(dps: dict[str, Any]) -> None:
             before = s.dps.on
-            self._apply(s, TuyaDps.parse(dps))
+            self._apply(s, dps)
             # A press on the socket's own button reaches the cloud at once.
             if s.dps.on is not None and s.dps.on != before:
                 asyncio.get_running_loop().create_task(
