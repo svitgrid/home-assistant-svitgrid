@@ -11,6 +11,11 @@
   and 12 A from 85%. The rule goes back to the previous step when the battery
   falls 2% below its limit.
 
+### Fixed
+- **An Anern behind its Wi-Fi stick is asked again when it refuses a
+  question.** Before, one refusal while Home Assistant identified the inverter
+  ended the connection, and finding it could fail.
+
 ## 0.44.0 — 2027-01-01
 
 ### Changed

@@ -59,13 +59,18 @@ from .at_codec import PREFIX, AtResponse
 from .identity import identify
 from .line_gate import LineGate
 from .pi30_line import CollectorFraming, printable
-from .session import CollectorSession, TransactionFailed
+from .session import CollectorSession, Pi30Refused, TransactionFailed
 from .spi import SpiProtocolError, SpiQuery
 from .spi import identify as spi_identity_of
 
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_LISTEN_PORT = 8899
+
+# How often an identity command is asked before its refusal counts. `QPIRI`
+# only names the model, and the stick is ready without it.
+_IDENTITY_TRIES = {"QPI": 3, "QPIRI": 2}
+
 ANNOUNCE_UDP_PORT = 58899
 DEFAULT_ANNOUNCE_TARGET = "255.255.255.255"
 RECALLS_BEFORE_BROADCAST = 10
@@ -152,6 +157,9 @@ class HubConfig:
     txn_timeout_ms: int = 3000
     # The least time between two requests to one collector.
     request_pause_s: float = 0.1
+    # The wait before an inverter that refused an identity command is asked it
+    # again. A public Anern driver waits 0.4 s; the phone uses this value.
+    refusal_pause_s: float = 0.5
     # How long a collector that identifies holds the announce, counted from
     # its connection and from each answer.
     identify_hold_s: float = 15.0
@@ -1205,9 +1213,29 @@ class EybondAtHub:
             await session.close("PI30 identification failed")
         return True
 
+    async def _ask_past_refusals(self, session: CollectorSession, command: str) -> str:
+        """Ask one identity command, and again on the same connection after a NAK.
+
+        These inverters refuse a valid command now and then, and answer it the
+        next time (svitgrid D-3743). Reads only: a refused setting is an
+        answer, and is never sent again.
+        """
+        tries = _IDENTITY_TRIES[command]
+        for tried in range(1, tries + 1):
+            try:
+                return await session.pi30_command(command)
+            except Pi30Refused:
+                self._diag(
+                    f"{session.address}: the inverter refused {command} ({tried} of {tries})"
+                )
+                if tried == tries or not session.connected:
+                    raise
+            await asyncio.sleep(self._config.refusal_pause_s)
+        raise AssertionError("unreachable")
+
     async def _identify_pi30(self, session: CollectorSession, qmn: str | None) -> None:
         try:
-            qpi = await session.pi30_command("QPI")
+            qpi = await self._ask_past_refusals(session, "QPI")
         except TransactionFailed as err:
             if await self._identify_spi(session):
                 return
@@ -1227,7 +1255,7 @@ class EybondAtHub:
             # Which model it is. Not on AT text: there an inverter that does
             # not answer costs the connection.
             try:
-                session.pi30_qpiri = await session.pi30_command("QPIRI")
+                session.pi30_qpiri = await self._ask_past_refusals(session, "QPIRI")
             except TransactionFailed as err:
                 self._diag(f"no QPIRI from {session.address}: {err}")
         if session.collector_pn is None:
@@ -1302,7 +1330,7 @@ class EybondAtHub:
                 and session.collector_pn not in skip
             ):
                 try:
-                    session.pi30_qpiri = await session.pi30_command("QPIRI")
+                    session.pi30_qpiri = await self._ask_past_refusals(session, "QPIRI")
                 except TransactionFailed as err:
                     self._diag(f"no QPIRI from {session.address}: {err}")
 
