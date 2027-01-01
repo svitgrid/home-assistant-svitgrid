@@ -606,6 +606,8 @@ async def test_status_of_a_true_island(hass: HomeAssistant):
             "maintenance_charge",
             "history_grant",
             "rule_release_wait",
+            "rule_socket_leave",
+            "rule_charge_steps",
         ],
     }
 
@@ -1410,6 +1412,8 @@ async def test_island_status_without_edge_boxes_is_unchanged(hass: HomeAssistant
             "maintenance_charge",
             "history_grant",
             "rule_release_wait",
+            "rule_socket_leave",
+            "rule_charge_steps",
         ],
     }
 
@@ -2065,6 +2069,8 @@ async def test_island_status_without_edge_boxes_lists_ha_inverters_only(hass: Ho
             "maintenance_charge",
             "history_grant",
             "rule_release_wait",
+            "rule_socket_leave",
+            "rule_charge_steps",
         ],
         "inverters": {
             "inv-ha-1": {"host": "ha", "readSource": "native", "strings": []},

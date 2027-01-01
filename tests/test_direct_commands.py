@@ -107,6 +107,7 @@ class Rig:
         self.api.get_trusted_keys = AsyncMock(return_value=[])
         self.api.ack_command = AsyncMock(return_value=None)
         self.api.ack_charger_command = AsyncMock(return_value=200)
+        self.storing = 0
         self.ledger = None
         self.direct: DirectCommands | None = None
         self.poller: asyncio.Task | None = None
@@ -124,7 +125,11 @@ class Rig:
         return {"commands": commands, "pollIntervalMs": 0, "envelopeEnforce": True}
 
     async def _execute(self, func, *args):
-        return await asyncio.get_running_loop().run_in_executor(None, func, *args)
+        self.storing += 1
+        try:
+            return await asyncio.get_running_loop().run_in_executor(None, func, *args)
+        finally:
+            self.storing -= 1
 
     async def _allowed(self):
         return self.allowed
@@ -193,9 +198,12 @@ class Rig:
     def now() -> int:
         return int(datetime.now(UTC).timestamp() * 1000)
 
-    @staticmethod
-    async def settle():
-        await asyncio.sleep(0.06)
+    async def settle(self):
+        """Wait for 12 quiet turns in a row; a slow disk write starts the count again."""
+        quiet = 0
+        while quiet < 12:
+            await asyncio.sleep(0.005)
+            quiet = 0 if self.storing else quiet + 1
 
     def stages(self, command_id):
         return [m["stage"] for m in self.published if m["commandId"] == command_id]
@@ -455,7 +463,7 @@ async def test_a_tap_that_waited_behind_another_command_is_overtaken(rig):
 async def test_commands_run_in_the_order_they_came(rig):
     for i in range(5):
         rig.direct.receive(command_message(tap(f"t{i}", on=i % 2 == 0, order=i + 1), rig.now()))
-    await asyncio.sleep(0.3)
+    await rig.settle()
     # Each may be overtaken, but nothing runs after a newer one.
     assert rig.writes[-1] == ("sock-1", True)
     assert rig.done("t4")[0]["success"] is True

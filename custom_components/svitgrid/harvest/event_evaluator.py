@@ -949,6 +949,69 @@ def _charge_cap_action(event: dict) -> dict | None:
     return None
 
 
+# executionState key: the charge step a running rule is on, by action type.
+CHARGE_STEPS_KEY = "chargeSteps"
+
+# How far below a step's level the battery falls before the rule goes back to it.
+_STEP_BACK_SOC = 2
+
+
+def _charge_step_for(steps: list[dict], soc, held) -> int:
+    """The step for a battery level (the API's chargeStepFor, D-4318)."""
+    last = len(steps) - 1
+    start = held if isinstance(held, int) and 0 <= held <= last else None
+    if not isinstance(soc, int | float) or isinstance(soc, bool):
+        if start is not None:
+            return start
+        return min(range(len(steps)), key=lambda i: steps[i]["currentA"])
+    at = start or 0
+    while at < last and soc >= steps[at]["upToSoc"] + 1:
+        at += 1
+    while at > 0 and soc <= steps[at - 1]["upToSoc"] - _STEP_BACK_SOC:
+        at -= 1
+    return at
+
+
+def _at_charge_step(event: dict, reading: dict, exec_state: dict) -> tuple[dict, int | None]:
+    """The event with the cap's ``currentA`` of its present step, and that step.
+    The event itself and None when its cap has no steps."""
+    action = _charge_cap_action(event)
+    steps = action.get("steps") if action else None
+    if not isinstance(steps, list) or not steps:
+        return event, None
+    held = None
+    if exec_state.get("status") == "active":
+        held = (exec_state.get(CHARGE_STEPS_KEY) or {}).get(_CHARGE_CAP_ACTION)
+    try:
+        at = _charge_step_for(steps, (reading or {}).get("batterySoc"), held)
+        amps = steps[at]["currentA"]
+    except (KeyError, TypeError):
+        # Damaged steps: the rule runs at its one current.
+        return event, None
+    config = event.get("config") or {}
+    actions = [
+        {**a, "currentA": amps} if a is action else a for a in config.get("customActions") or []
+    ]
+    return {**event, "config": {**config, "customActions": actions}}, at
+
+
+def _charge_step_change(
+    event: dict, reading: dict, exec_state: dict, model_id, now_ms: float, new_state: dict, step
+) -> EvaluatorDecision | None:
+    """The cap's set for a new step, in the run that is active. The host keeps
+    the owner's value that it read at the first set."""
+    if step is None or (exec_state.get(CHARGE_STEPS_KEY) or {}).get(_CHARGE_CAP_ACTION) == step:
+        return None
+    payload = _charge_cap_set_payload(_charge_cap_action(event), model_id, reading, now_ms)
+    _record_charge_cap_deadline(new_state, payload["revertAtMs"])
+    new_state[CHARGE_STEPS_KEY] = {_CHARGE_CAP_ACTION: step}
+    return EvaluatorDecision(
+        action="update",
+        commands=[("set_battery_charge_current", payload)],
+        new_state=new_state,
+    )
+
+
 def _charge_cap_set_payload(action: dict, model_id, reading: dict, now_ms: float) -> dict:
     """The API's bccSetPayload: the rule's amps held to the model's and the
     BMS's limits, and a revert deadline 6 h out."""
@@ -2704,6 +2767,9 @@ def _eval_custom(
     # An Anenji's battery charge current is a catalogue write
     # (_evaluate_smg_rules), not Deye's Max A Charge cap.
     cap = _has_charge_cap(event) and not smg_rules
+    step = None
+    if cap:
+        event, step = _at_charge_step(event, reading, exec_state)
 
     # An event with nothing to do is dropped, as the API drops it. A rule
     # whose only setting is the notification has something to do.
@@ -2773,6 +2839,9 @@ def _eval_custom(
         commands = _activation_commands(event, exec_state)
         if cap:
             commands = _with_charge_cap_set(commands, event, reading, model_id, now_ms, new_state)
+            new_state.pop(CHARGE_STEPS_KEY, None)
+            if step is not None:
+                new_state[CHARGE_STEPS_KEY] = {_CHARGE_CAP_ACTION: step}
         return EvaluatorDecision(action="activate", commands=commands, new_state=new_state)
 
     if d_action == "deactivate":
@@ -2789,7 +2858,9 @@ def _eval_custom(
     elif decision["reason"] == "conditions_still_met" and exec_state.get("conditionLostSince"):
         new_state["conditionLostSince"] = None
     if exec_state.get("status") == "active" and cap:
-        renewal = _charge_cap_renewal(event, reading, exec_state, model_id, now_ms, new_state)
+        renewal = _charge_step_change(
+            event, reading, exec_state, model_id, now_ms, new_state, step
+        ) or _charge_cap_renewal(event, reading, exec_state, model_id, now_ms, new_state)
         if renewal is not None:
             return renewal
     return EvaluatorDecision(action="hold", commands=[], new_state=new_state)

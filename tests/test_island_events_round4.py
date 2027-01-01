@@ -502,6 +502,29 @@ def test_a_cap_activates_set_battery_charge_current_and_restores_its_prior():
     assert commands == [("restore_battery_charge_current", {"batteryChargeCurrentA": 120})]
 
 
+async def test_a_cap_follows_the_battery_level_and_keeps_the_owner_value():
+    """svitgrid D-4318: 20 A up to 84 %, 10 A from 85 %, back at 82 %."""
+    steps = [{"upToSoc": 84, "currentA": 20}, {"currentA": 10}]
+    rule = _custom([{"type": "battery_charge_current", "currentA": 20, "steps": steps}])
+    inv = _Inverter(batteryChargeCurrentA=120)
+    store = _Store([rule])
+    readings = _Readings({"batterySoc": 80})
+    for s in (0, 15):
+        await _tick(readings, store, _for(inv), TZ, _IN + timedelta(seconds=s), model_for=_MODELS)
+    written = []
+    levels = (84, 85, 83, None, 82)
+    for minute, soc in enumerate(levels, start=1):
+        readings.payload = {"batterySoc": soc}
+        await _tick(
+            readings, store, _for(inv), TZ, _IN + timedelta(minutes=minute), model_for=_MODELS
+        )
+        written.append(inv.regs["batteryChargeCurrentA"])
+    assert written == [20, 10, 10, 10, 20]
+    state = store.events["evt-1"]["executionState"]
+    assert state["status"] == "active"
+    assert state["previousBatteryChargeCurrentA"] == 120
+
+
 async def test_the_prior_from_the_ack_lands_on_the_cap():
     inv = _Inverter(batteryChargeCurrentA=120)
     store = _Store([_custom(_CAP)])
