@@ -25,6 +25,9 @@ class Pi30Stick(Stick):
         self.pn, self.binary, self.greets = pn, binary, greets
         self.asked: list[str] = []
         self.replies: dict[str, bytes | str | None] = {"QPI": "PI30", "QMN": "VMII-NXPW5KW"}
+        # How many times each command is still refused before its answer, as a
+        # real inverter did to QPI on 2027-01-01.
+        self.refusals: dict[str, int] = {}
         self.answers_heartbeats = True
 
     def greet(self, connection):
@@ -61,6 +64,9 @@ class Pi30Stick(Stick):
         if frame_request(command) != request:
             return None
         self.asked.append(command)
+        if self.refusals.get(command, 0) > 0:
+            self.refusals[command] -= 1
+            return pi30_reply("NAK")
         reply = self.answer(command)
         return pi30_reply(reply) if isinstance(reply, str) else reply
 

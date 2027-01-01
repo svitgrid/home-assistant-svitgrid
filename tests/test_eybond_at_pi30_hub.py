@@ -73,6 +73,27 @@ class TestIdentification:
         assert sent[2].endswith(HEARTBEAT)
         assert bench.sticks[0].asked == ["heartbeat", "QPI", "QMN"]
 
+    def test_a_refused_identity_is_asked_again_on_the_same_connection(self):
+        async def run(bench):
+            assert await bench.until(found(bench)) < 30
+
+        stick = Pi30Stick(greets=False)
+        stick.refusals["QPI"] = 2
+        bench = run_bench([stick], run, **OURS)
+        assert stick.asked == ["heartbeat", "QPI", "QPI", "QPI", "QMN"]
+        assert bench.sticks[0].dials == 1
+
+    def test_an_identity_refused_three_times_ends_the_connection(self):
+        async def run(bench):
+            await asyncio.sleep(15)
+            assert not found(bench)()
+
+        stick = Pi30Stick()
+        stick.refusals["QPI"] = 1000
+        run_bench([stick], run, **OURS)
+        assert stick.asked[:3] == ["QPI"] * 3
+        assert stick.asked.count("QPI") == 3 * stick.dials
+
     def test_a_stick_on_at_text_is_asked_bare(self):
         async def run(bench):
             await bench.until(found(bench))
