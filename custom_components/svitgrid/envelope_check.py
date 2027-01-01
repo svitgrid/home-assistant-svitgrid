@@ -343,6 +343,121 @@ def _read_key(payload: dict[str, Any], key: str) -> tuple[bool, bool, Any]:
     return True, True, parent[parts[1]]
 
 
+def _optional_match(
+    sed: dict[str, Any], command: str, target_id: str | None, payload: dict[str, Any]
+) -> bool:
+    """A sale may omit the whole feed-in group. A partial group is invalid."""
+    groups = sed.get("optionalBounds", {})
+    if not isinstance(groups, dict):
+        return False
+    limits = groups.get(command, {})
+    if not isinstance(limits, dict):
+        return False
+    if "byTarget" in limits:
+        by = limits["byTarget"]
+        if not isinstance(by, dict) or target_id is None:
+            return False
+        limits = by.get(target_id, {})
+        if not isinstance(limits, dict):
+            return False
+    present = 0
+    for key, limit in limits.items():
+        valid, found, value = _read_key(payload, key)
+        if not valid:
+            return False
+        if found:
+            if not _satisfies(limit, value):
+                return False
+            present += 1
+    return present in (0, len(limits))
+
+
+def _integer(value: Any) -> bool:
+    return _is_num(value) and int(value) == value
+
+
+def _packed_time(value: Any, *, end: bool = False) -> int | None:
+    if end and value == 2400:
+        return 0
+    if _integer(value) and 0 <= value <= 2359 and value % 100 < 60:
+        return int(value)
+    return None
+
+
+def _contains_time(start: int, end: int, at: int) -> bool:
+    return start <= at < end if start < end else start > end and (at >= start or at < end)
+
+
+def _within_power(watts: Any, cap: Any) -> bool:
+    return _integer(watts) and _is_num(cap) and 0 <= watts <= cap
+
+
+def _slot_match(slot: Any, payload: dict[str, Any]) -> bool:
+    """Check the exact selectors or every row overlapping this signed window."""
+    if not isinstance(slot, dict):
+        return False
+    start = _packed_time(slot.get("slotStart"))
+    end = _packed_time(slot.get("slotEnd"), end=True)
+    grid = _scalar(slot.get("gridChargeEnabled"))
+    soc = slot.get("gridChargeSoc")
+    index = slot.get("slotIndex")
+    if (
+        start is None
+        or end is None
+        or grid not in (0, 1)
+        or not _integer(index)
+        or not 0 <= index <= 5
+        or not isinstance(slot.get("disableOtherSlots"), bool)
+        or not _integer(soc)
+        or not _is_num(payload.get("gridChargeSoc"))
+        or payload["gridChargeSoc"] != soc
+        or _scalar(payload.get("gridChargeEnabled")) != grid
+        or (
+            "powerLimit" in slot
+            and not _within_power(payload.get("powerLimit"), slot["powerLimit"])
+        )
+    ):
+        return False
+    if "prevSlots" not in payload:
+        return payload.get("disableOtherSlots") is slot["disableOtherSlots"] and all(
+            _is_num(payload.get(k)) and payload[k] == slot[k]
+            for k in ("slotIndex", "slotStart", "slotEnd")
+        )
+    rows = payload["prevSlots"]
+    if (
+        not isinstance(rows, list)
+        or len(rows) != 6
+        or start == end
+        or any(k in payload for k in ("slotIndex", "slotStart", "slotEnd", "disableOtherSlots"))
+        or not all(isinstance(r, dict) for r in rows)
+    ):
+        return False
+    matched = False
+    for i, row in enumerate(rows):
+        a = _packed_time(row.get("start"))
+        b = _packed_time(row.get("end"), end=True)
+        # Equal starts mean an unused row. Check its recorded interval too,
+        # but only a row of positive duration can cover the signed window.
+        next_start = rows[(i + 1) % 6].get("start")
+        if a is None or b is None or next_start not in (a, b):
+            return False
+        if a == b or not (_contains_time(a, b, start) or _contains_time(start, end, a)):
+            continue
+        enable = row.get("enable")
+        if (
+            not _is_num(row.get("soc"))
+            or row["soc"] != soc
+            or not _integer(enable)
+            or not 0 <= enable <= 65535
+            or int(enable) & 1 != grid
+            or ("powerLimit" in slot and not _within_power(row.get("power"), slot["powerLimit"]))
+        ):
+            return False
+        if a != next_start:
+            matched = True
+    return matched
+
+
 def _value_bounds_expected(sed: dict[str, Any], command: str) -> bool:
     """Whether a missing ``valueBounds`` counts: only a rule or event envelope
     signs bounds (the board's vb_expected)."""
@@ -376,6 +491,12 @@ def _check_value_bounds(
     for key, limit in limits.items():
         valid, found, value = _read_key(p, key)
         if not valid or not found or not _satisfies(limit, value):
+            return ["value_out_of_bounds"]
+    if not _optional_match(sed, command, target_id, p):
+        return ["value_out_of_bounds"]
+    if command == "set_battery_charge" and "signedSlots" in sed:
+        slots = sed["signedSlots"]
+        if not isinstance(slots, list) or not any(_slot_match(s, p) for s in slots):
             return ["value_out_of_bounds"]
     return []
 
@@ -537,11 +658,20 @@ def _check_signed_window(
     wall = now_s + offset
     today = wall // _DAY_S
     length = _DAY_S + end_s if end_s <= start_s else end_s
-    # The window belongs to the day it starts. A command may arrive up to five
-    # minutes early, which on the last minutes of a day is the next day's start.
+    # Existing windows use the day they start. Calendar filters follow the
+    # station's current date after midnight. Early starts can belong to tomorrow.
+    days = w.get("calendarDays")
+    if "calendarDays" in w and (
+        not isinstance(days, dict) or days.get("recurrence") not in ("daily", "weekly", "custom")
+    ):
+        return ["envelope_outside_window"]
     for start_day in (today - 1, today, today + 1):
         rel = wall - start_day * _DAY_S
-        if start_s - _MARGIN_S <= rel < length and _day_allowed(w, start_day):
+        if (
+            start_s - _MARGIN_S <= rel < length
+            and _day_allowed(w, start_day)
+            and (days is None or _day_allowed(days, max(today, start_day)))
+        ):
             return []
     return ["envelope_outside_window"]
 

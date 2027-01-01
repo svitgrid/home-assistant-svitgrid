@@ -6,6 +6,7 @@
     "value_out_of_bounds",
     "envelope_outside_window"
   ],
+  "_variants": "The optionalBounds entry of a command uses the same scalar limits as valueBounds. If any named field is present, the whole group must match. A present null counts as present. For set_battery_charge, signedSlots limits the single slot or the overlapping rows in a six-row program. Match one signed choice in full. Keep the required valueBounds checks in either case. Older signatures omit the additional keys.",
   "cases": [
     {
       "name": "eq: exact value passes",
@@ -6124,6 +6125,699 @@
       "failed": [
         "value_out_of_bounds"
       ]
+    },
+    {
+      "name": "sale work mode omitted",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_solar_sell"],"valueBounds":{"set_solar_sell":{"solarSell":{"eq":1}}},"optionalBounds":{"set_solar_sell":{"workMode":{"oneOf":[1,2]}}}},
+      "command": "set_solar_sell",
+      "targetId": "inv-A",
+      "payload": {"solarSell":1},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "sale work mode load",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_solar_sell"],"valueBounds":{"set_solar_sell":{"solarSell":{"eq":1}}},"optionalBounds":{"set_solar_sell":{"workMode":{"oneOf":[1,2]}}}},
+      "command": "set_solar_sell",
+      "targetId": "inv-A",
+      "payload": {"solarSell":1,"workMode":1},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "sale work mode CT",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_solar_sell"],"valueBounds":{"set_solar_sell":{"solarSell":{"eq":1}}},"optionalBounds":{"set_solar_sell":{"workMode":{"oneOf":[1,2]}}}},
+      "command": "set_solar_sell",
+      "targetId": "inv-A",
+      "payload": {"solarSell":1,"workMode":2},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "sale work mode outside zero export",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_solar_sell"],"valueBounds":{"set_solar_sell":{"solarSell":{"eq":1}}},"optionalBounds":{"set_solar_sell":{"workMode":{"oneOf":[1,2]}}}},
+      "command": "set_solar_sell",
+      "targetId": "inv-A",
+      "payload": {"solarSell":1,"workMode":0},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "sale work mode null",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_solar_sell"],"valueBounds":{"set_solar_sell":{"solarSell":{"eq":1}}},"optionalBounds":{"set_solar_sell":{"workMode":{"oneOf":[1,2]}}}},
+      "command": "set_solar_sell",
+      "targetId": "inv-A",
+      "payload": {"solarSell":1,"workMode":null},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "sale work mode text",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_solar_sell"],"valueBounds":{"set_solar_sell":{"solarSell":{"eq":1}}},"optionalBounds":{"set_solar_sell":{"workMode":{"oneOf":[1,2]}}}},
+      "command": "set_solar_sell",
+      "targetId": "inv-A",
+      "payload": {"solarSell":1,"workMode":"1"},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "sale still checks the required field",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_solar_sell"],"valueBounds":{"set_solar_sell":{"solarSell":{"eq":1}}},"optionalBounds":{"set_solar_sell":{"workMode":{"oneOf":[1,2]}}}},
+      "command": "set_solar_sell",
+      "targetId": "inv-A",
+      "payload": {"solarSell":0,"workMode":1},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "older signature without an optional group",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_solar_sell"],"valueBounds":{"set_solar_sell":{"solarSell":{"eq":1}}}},
+      "command": "set_solar_sell",
+      "targetId": "inv-A",
+      "payload": {"solarSell":1},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "P17 sale floor",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_p17_hold"],"valueBounds":{"set_p17_hold":{"values.batteryToGridWithPv":{"oneOf":[0,1]},"values.batteryToGridNoPv":{"oneOf":[0,1]}}},"optionalBounds":{"set_p17_hold":{"values.feedIn":{"eq":1},"values.feedInLimitW":{"eq":3100}}}},
+      "command": "set_p17_hold",
+      "targetId": "inv-A",
+      "payload": {"values":{"batteryToGridWithPv":1,"batteryToGridNoPv":1}},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "P17 sale activation",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_p17_hold"],"valueBounds":{"set_p17_hold":{"values.batteryToGridWithPv":{"oneOf":[0,1]},"values.batteryToGridNoPv":{"oneOf":[0,1]}}},"optionalBounds":{"set_p17_hold":{"values.feedIn":{"eq":1},"values.feedInLimitW":{"eq":3100}}}},
+      "command": "set_p17_hold",
+      "targetId": "inv-A",
+      "payload": {"values":{"batteryToGridWithPv":1,"batteryToGridNoPv":1,"feedIn":1,"feedInLimitW":3100}},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "P17 sale only feed",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_p17_hold"],"valueBounds":{"set_p17_hold":{"values.batteryToGridWithPv":{"oneOf":[0,1]},"values.batteryToGridNoPv":{"oneOf":[0,1]}}},"optionalBounds":{"set_p17_hold":{"values.feedIn":{"eq":1},"values.feedInLimitW":{"eq":3100}}}},
+      "command": "set_p17_hold",
+      "targetId": "inv-A",
+      "payload": {"values":{"batteryToGridWithPv":1,"batteryToGridNoPv":1,"feedIn":1}},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "P17 sale only cap",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_p17_hold"],"valueBounds":{"set_p17_hold":{"values.batteryToGridWithPv":{"oneOf":[0,1]},"values.batteryToGridNoPv":{"oneOf":[0,1]}}},"optionalBounds":{"set_p17_hold":{"values.feedIn":{"eq":1},"values.feedInLimitW":{"eq":3100}}}},
+      "command": "set_p17_hold",
+      "targetId": "inv-A",
+      "payload": {"values":{"batteryToGridWithPv":1,"batteryToGridNoPv":1,"feedInLimitW":3100}},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "P17 sale cap changed",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_p17_hold"],"valueBounds":{"set_p17_hold":{"values.batteryToGridWithPv":{"oneOf":[0,1]},"values.batteryToGridNoPv":{"oneOf":[0,1]}}},"optionalBounds":{"set_p17_hold":{"values.feedIn":{"eq":1},"values.feedInLimitW":{"eq":3100}}}},
+      "command": "set_p17_hold",
+      "targetId": "inv-A",
+      "payload": {"values":{"batteryToGridWithPv":1,"batteryToGridNoPv":1,"feedIn":1,"feedInLimitW":3200}},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "P17 sale feed disabled",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_p17_hold"],"valueBounds":{"set_p17_hold":{"values.batteryToGridWithPv":{"oneOf":[0,1]},"values.batteryToGridNoPv":{"oneOf":[0,1]}}},"optionalBounds":{"set_p17_hold":{"values.feedIn":{"eq":1},"values.feedInLimitW":{"eq":3100}}}},
+      "command": "set_p17_hold",
+      "targetId": "inv-A",
+      "payload": {"values":{"batteryToGridWithPv":1,"batteryToGridNoPv":1,"feedIn":0,"feedInLimitW":3100}},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "P17 sale null member",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_p17_hold"],"valueBounds":{"set_p17_hold":{"values.batteryToGridWithPv":{"oneOf":[0,1]},"values.batteryToGridNoPv":{"oneOf":[0,1]}}},"optionalBounds":{"set_p17_hold":{"values.feedIn":{"eq":1},"values.feedInLimitW":{"eq":3100}}}},
+      "command": "set_p17_hold",
+      "targetId": "inv-A",
+      "payload": {"values":{"batteryToGridWithPv":1,"batteryToGridNoPv":1,"feedIn":null,"feedInLimitW":3100}},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "P17 restore retains its prior values",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["restore_p17_hold"],"valueBounds":{"set_p17_hold":{"values.batteryToGridWithPv":{"oneOf":[0,1]},"values.batteryToGridNoPv":{"oneOf":[0,1]}}},"optionalBounds":{"set_p17_hold":{"values.feedIn":{"eq":1},"values.feedInLimitW":{"eq":3100}}}},
+      "command": "restore_p17_hold",
+      "targetId": "inv-A",
+      "payload": {"values":{"feedIn":0,"feedInLimitW":8000}},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "one TOU slot match",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "one TOU slot different row",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"slotIndex":1,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "one TOU slot moved start",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"slotIndex":4,"slotStart":2200,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "one TOU slot moved end",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"slotIndex":4,"slotStart":2230,"slotEnd":631,"disableOtherSlots":false,"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "one TOU slot changed clearing",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":true,"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "one TOU slot no selector",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"slotIndex":null,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "selectors missing",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "older signature without slot selectors",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}}},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "TOU program overnight with high bits",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200,"prevSlots":[{"start":0,"end":300,"soc":82,"power":4200,"enable":1},{"start":300,"end":630,"soc":82,"power":4200,"enable":1},{"start":630,"end":1130,"soc":65,"power":8500,"enable":2},{"start":1130,"end":1700,"soc":65,"power":8500,"enable":2},{"start":1700,"end":2200,"soc":65,"power":8500,"enable":2},{"start":2200,"end":0,"soc":82,"power":4200,"enable":259}]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "TOU program unrelated row",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200,"prevSlots":[{"start":0,"end":300,"soc":82,"power":4200,"enable":1},{"start":300,"end":630,"soc":82,"power":4200,"enable":1},{"start":630,"end":1130,"soc":23,"power":9300,"enable":1},{"start":1130,"end":1700,"soc":65,"power":8500,"enable":2},{"start":1700,"end":2200,"soc":65,"power":8500,"enable":2},{"start":2200,"end":0,"soc":82,"power":4200,"enable":259}]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "TOU program pre-midnight power raised",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200,"prevSlots":[{"start":0,"end":300,"soc":82,"power":4200,"enable":1},{"start":300,"end":630,"soc":82,"power":4200,"enable":1},{"start":630,"end":1130,"soc":65,"power":8500,"enable":2},{"start":1130,"end":1700,"soc":65,"power":8500,"enable":2},{"start":1700,"end":2200,"soc":65,"power":8500,"enable":2},{"start":2200,"end":0,"soc":82,"power":4700,"enable":259}]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "TOU program after-midnight SOC changed",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200,"prevSlots":[{"start":0,"end":300,"soc":82,"power":4200,"enable":1},{"start":300,"end":630,"soc":99,"power":4200,"enable":1},{"start":630,"end":1130,"soc":65,"power":8500,"enable":2},{"start":1130,"end":1700,"soc":65,"power":8500,"enable":2},{"start":1700,"end":2200,"soc":65,"power":8500,"enable":2},{"start":2200,"end":0,"soc":82,"power":4200,"enable":259}]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "TOU program grid bit changed",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200,"prevSlots":[{"start":0,"end":300,"soc":82,"power":4200,"enable":258},{"start":300,"end":630,"soc":82,"power":4200,"enable":1},{"start":630,"end":1130,"soc":65,"power":8500,"enable":2},{"start":1130,"end":1700,"soc":65,"power":8500,"enable":2},{"start":1700,"end":2200,"soc":65,"power":8500,"enable":2},{"start":2200,"end":0,"soc":82,"power":4200,"enable":259}]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "TOU program unset power",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200,"prevSlots":[{"start":0,"end":300,"soc":82,"power":4200,"enable":1},{"start":300,"end":630,"soc":82,"power":null,"enable":1},{"start":630,"end":1130,"soc":65,"power":8500,"enable":2},{"start":1130,"end":1700,"soc":65,"power":8500,"enable":2},{"start":1700,"end":2200,"soc":65,"power":8500,"enable":2},{"start":2200,"end":0,"soc":82,"power":4200,"enable":259}]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "TOU program invalid clock",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200,"prevSlots":[{"start":60,"end":300,"soc":82,"power":4200,"enable":1},{"start":300,"end":630,"soc":82,"power":4200,"enable":1},{"start":630,"end":1130,"soc":65,"power":8500,"enable":2},{"start":1130,"end":1700,"soc":65,"power":8500,"enable":2},{"start":1700,"end":2200,"soc":65,"power":8500,"enable":2},{"start":2200,"end":0,"soc":82,"power":4200,"enable":259}]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "TOU program detached end",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200,"prevSlots":[{"start":0,"end":300,"soc":82,"power":4200,"enable":1},{"start":300,"end":630,"soc":82,"power":4200,"enable":1},{"start":630,"end":1130,"soc":65,"power":8500,"enable":2},{"start":1130,"end":1700,"soc":65,"power":8500,"enable":2},{"start":1700,"end":2200,"soc":65,"power":8500,"enable":2},{"start":2200,"end":100,"soc":82,"power":4200,"enable":259}]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "TOU half a program",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200,"prevSlots":[{"start":0,"end":300,"soc":82,"power":4200,"enable":1},{"start":300,"end":630,"soc":82,"power":4200,"enable":1},{"start":630,"end":1130,"soc":65,"power":8500,"enable":2}]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "TOU no overlap",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200,"prevSlots":[{"start":0,"end":0,"soc":82,"power":4200,"enable":1},{"start":0,"end":0,"soc":82,"power":4200,"enable":1},{"start":0,"end":0,"soc":65,"power":8500,"enable":2},{"start":0,"end":0,"soc":65,"power":8500,"enable":2},{"start":0,"end":0,"soc":65,"power":8500,"enable":2},{"start":0,"end":0,"soc":82,"power":4200,"enable":259}]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "TOU both branches",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4200,"prevSlots":[{"start":0,"end":300,"soc":82,"power":4200,"enable":1},{"start":300,"end":630,"soc":82,"power":4200,"enable":1},{"start":630,"end":1130,"soc":65,"power":8500,"enable":2},{"start":1130,"end":1700,"soc":65,"power":8500,"enable":2},{"start":1700,"end":2200,"soc":65,"power":8500,"enable":2},{"start":2200,"end":0,"soc":82,"power":4200,"enable":259}]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "TOU variant cannot change the base limit",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":4700,"prevSlots":[{"start":0,"end":300,"soc":82,"power":4200,"enable":1},{"start":300,"end":630,"soc":82,"power":4200,"enable":1},{"start":630,"end":1130,"soc":65,"power":8500,"enable":2},{"start":1130,"end":1700,"soc":65,"power":8500,"enable":2},{"start":1700,"end":2200,"soc":65,"power":8500,"enable":2},{"start":2200,"end":0,"soc":82,"power":4200,"enable":259}]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "TOU restore skips active slot checks",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["restore_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":82},"powerLimit":{"max":4600}}},"signedSlots":[{"slotIndex":4,"slotStart":2230,"slotEnd":630,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":4600}]},
+      "command": "restore_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"prevSlots":[]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "battery slot without a fixed power",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":1},"gridChargeSoc":{"eq":82}}},"signedSlots":[{"slotIndex":0,"slotStart":2230,"slotEnd":630,"disableOtherSlots":true,"gridChargeEnabled":true,"gridChargeSoc":82}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"slotIndex":0,"slotStart":2230,"slotEnd":630,"disableOtherSlots":true,"gridChargeEnabled":true,"gridChargeSoc":82,"powerLimit":13000},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "battery program keeps own lower powers",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":1},"gridChargeSoc":{"eq":82}}},"signedSlots":[{"slotIndex":0,"slotStart":2230,"slotEnd":630,"disableOtherSlots":true,"gridChargeEnabled":true,"gridChargeSoc":82}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":1,"gridChargeSoc":82,"powerLimit":20000,"prevSlots":[{"start":0,"end":300,"soc":82,"power":4200,"enable":1},{"start":300,"end":630,"soc":82,"power":4200,"enable":1},{"start":630,"end":1130,"soc":65,"power":8500,"enable":2},{"start":1130,"end":1700,"soc":65,"power":8500,"enable":2},{"start":1700,"end":2200,"soc":65,"power":8500,"enable":2},{"start":2200,"end":0,"soc":82,"power":4200,"enable":259}]},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "battery schedule cannot move",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":1},"gridChargeSoc":{"eq":82}}},"signedSlots":[{"slotIndex":0,"slotStart":2230,"slotEnd":630,"disableOtherSlots":true,"gridChargeEnabled":true,"gridChargeSoc":82}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"slotIndex":0,"slotStart":2230,"slotEnd":0,"disableOtherSlots":true,"gridChargeEnabled":true,"gridChargeSoc":82},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "battery maintenance keeps server phase decisions",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{}}},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":0},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "charger chosen current",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_current"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_current":{"byTarget":{"a":{},"b":{},"old":{}}}},"optionalBounds":{"evse_set_current":{"byTarget":{"a":{"currentA":{"max":12}},"b":{"currentA":{"max":24}}}}}},
+      "command": "evse_set_current",
+      "targetId": "a",
+      "payload": {"currentA":12},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "charger exceeds selection",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_current"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_current":{"byTarget":{"a":{},"b":{},"old":{}}}},"optionalBounds":{"evse_set_current":{"byTarget":{"a":{"currentA":{"max":12}},"b":{"currentA":{"max":24}}}}}},
+      "command": "evse_set_current",
+      "targetId": "a",
+      "payload": {"currentA":13},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "charger other selection",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_current"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_current":{"byTarget":{"a":{},"b":{},"old":{}}}},"optionalBounds":{"evse_set_current":{"byTarget":{"a":{"currentA":{"max":12}},"b":{"currentA":{"max":24}}}}}},
+      "command": "evse_set_current",
+      "targetId": "b",
+      "payload": {"currentA":20},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "charger no intent on a restore",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_current"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_current":{"byTarget":{"a":{},"b":{},"old":{}}}},"optionalBounds":{"evse_set_current":{"byTarget":{"a":{"currentA":{"max":12}},"b":{"currentA":{"max":24}}}}}},
+      "command": "evse_set_current",
+      "targetId": "a",
+      "payload": {},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "charger null current",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_current"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_current":{"byTarget":{"a":{},"b":{},"old":{}}}},"optionalBounds":{"evse_set_current":{"byTarget":{"a":{"currentA":{"max":12}},"b":{"currentA":{"max":24}}}}}},
+      "command": "evse_set_current",
+      "targetId": "a",
+      "payload": {"currentA":null},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "charger missing capability on legacy charger",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_current"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_current":{"byTarget":{"a":{},"b":{},"old":{}}}},"optionalBounds":{"evse_set_current":{"byTarget":{"a":{"currentA":{"max":12}},"b":{"currentA":{"max":24}}}}}},
+      "command": "evse_set_current",
+      "targetId": "old",
+      "payload": {},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "surplus relay floor",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_power"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_power":{"byTarget":{"a":{"powerLimitW":{"min":0,"max":25000}},"b":{"powerLimitW":{"min":0,"max":25000}},"old":{"powerLimitW":{"min":0,"max":25000}}}}},"optionalBounds":{"evse_set_power":{"byTarget":{"a":{"currentA":{"min":7,"max":32}},"b":{"powerLimitW":{"min":1380,"max":7400}}}}}},
+      "command": "evse_set_power",
+      "targetId": "a",
+      "payload": {"currentA":7,"powerLimitW":1611},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "surplus relay below floor",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_power"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_power":{"byTarget":{"a":{"powerLimitW":{"min":0,"max":25000}},"b":{"powerLimitW":{"min":0,"max":25000}},"old":{"powerLimitW":{"min":0,"max":25000}}}}},"optionalBounds":{"evse_set_power":{"byTarget":{"a":{"currentA":{"min":7,"max":32}},"b":{"powerLimitW":{"min":1380,"max":7400}}}}}},
+      "command": "evse_set_power",
+      "targetId": "a",
+      "payload": {"currentA":6,"powerLimitW":1380},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "surplus relay over limit",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_power"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_power":{"byTarget":{"a":{"powerLimitW":{"min":0,"max":25000}},"b":{"powerLimitW":{"min":0,"max":25000}},"old":{"powerLimitW":{"min":0,"max":25000}}}}},"optionalBounds":{"evse_set_power":{"byTarget":{"a":{"currentA":{"min":7,"max":32}},"b":{"powerLimitW":{"min":1380,"max":7400}}}}}},
+      "command": "evse_set_power",
+      "targetId": "a",
+      "payload": {"currentA":33,"powerLimitW":7400},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "surplus old API watts only",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_power"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_power":{"byTarget":{"a":{"powerLimitW":{"min":0,"max":25000}},"b":{"powerLimitW":{"min":0,"max":25000}},"old":{"powerLimitW":{"min":0,"max":25000}}}}},"optionalBounds":{"evse_set_power":{"byTarget":{"a":{"currentA":{"min":7,"max":32}},"b":{"powerLimitW":{"min":1380,"max":7400}}}}}},
+      "command": "evse_set_power",
+      "targetId": "a",
+      "payload": {"powerLimitW":4100},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "surplus known watt ceiling",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_power"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_power":{"byTarget":{"a":{"powerLimitW":{"min":0,"max":25000}},"b":{"powerLimitW":{"min":0,"max":25000}},"old":{"powerLimitW":{"min":0,"max":25000}}}}},"optionalBounds":{"evse_set_power":{"byTarget":{"a":{"currentA":{"min":7,"max":32}},"b":{"powerLimitW":{"min":1380,"max":7400}}}}}},
+      "command": "evse_set_power",
+      "targetId": "b",
+      "payload": {"powerLimitW":7400},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "surplus nameplate exceeded",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_power"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_power":{"byTarget":{"a":{"powerLimitW":{"min":0,"max":25000}},"b":{"powerLimitW":{"min":0,"max":25000}},"old":{"powerLimitW":{"min":0,"max":25000}}}}},"optionalBounds":{"evse_set_power":{"byTarget":{"a":{"currentA":{"min":7,"max":32}},"b":{"powerLimitW":{"min":1380,"max":7400}}}}}},
+      "command": "evse_set_power",
+      "targetId": "b",
+      "payload": {"powerLimitW":7401},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "surplus below hardware floor",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_power"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_power":{"byTarget":{"a":{"powerLimitW":{"min":0,"max":25000}},"b":{"powerLimitW":{"min":0,"max":25000}},"old":{"powerLimitW":{"min":0,"max":25000}}}}},"optionalBounds":{"evse_set_power":{"byTarget":{"a":{"currentA":{"min":7,"max":32}},"b":{"powerLimitW":{"min":1380,"max":7400}}}}}},
+      "command": "evse_set_power",
+      "targetId": "b",
+      "payload": {"powerLimitW":1350},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "surplus power still required",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_set_power"],"chargerIds":["a","b","old"],"valueBounds":{"evse_set_power":{"byTarget":{"a":{"powerLimitW":{"min":0,"max":25000}},"b":{"powerLimitW":{"min":0,"max":25000}},"old":{"powerLimitW":{"min":0,"max":25000}}}}},"optionalBounds":{"evse_set_power":{"byTarget":{"a":{"currentA":{"min":7,"max":32}},"b":{"powerLimitW":{"min":1380,"max":7400}}}}}},
+      "command": "evse_set_power",
+      "targetId": "a",
+      "payload": {"currentA":16},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "charger bare start",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_start"],"chargerIds":["a","b","old"],"valueBounds":{"evse_start":{"byTarget":{"a":{},"b":{},"old":{}}}},"optionalBounds":{"evse_start":{"byTarget":{"a":{"currentA":{"min":7,"max":32}},"b":{"powerLimitW":{"min":1380,"max":7400}}}}}},
+      "command": "evse_start",
+      "targetId": "a",
+      "payload": {},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "charger old API start",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_start"],"chargerIds":["a","b","old"],"valueBounds":{"evse_start":{"byTarget":{"a":{},"b":{},"old":{}}}},"optionalBounds":{"evse_start":{"byTarget":{"a":{"currentA":{"min":7,"max":32}},"b":{"powerLimitW":{"min":1380,"max":7400}}}}}},
+      "command": "evse_start",
+      "targetId": "a",
+      "payload": {"powerLimitW":3600},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "charger capped start",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_start"],"chargerIds":["a","b","old"],"valueBounds":{"evse_start":{"byTarget":{"a":{},"b":{},"old":{}}}},"optionalBounds":{"evse_start":{"byTarget":{"a":{"currentA":{"min":7,"max":32}},"b":{"powerLimitW":{"min":1380,"max":7400}}}}}},
+      "command": "evse_start",
+      "targetId": "b",
+      "payload": {"powerLimitW":7400},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "charger above selected start",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_start"],"chargerIds":["a","b","old"],"valueBounds":{"evse_start":{"byTarget":{"a":{},"b":{},"old":{}}}},"optionalBounds":{"evse_start":{"byTarget":{"a":{"currentA":{"min":7,"max":32}},"b":{"powerLimitW":{"min":1380,"max":7400}}}}}},
+      "command": "evse_start",
+      "targetId": "b",
+      "payload": {"powerLimitW":8200},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "charger relay over amps",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["evse_start"],"chargerIds":["a","b","old"],"valueBounds":{"evse_start":{"byTarget":{"a":{},"b":{},"old":{}}}},"optionalBounds":{"evse_start":{"byTarget":{"a":{"currentA":{"min":7,"max":32}},"b":{"powerLimitW":{"min":1380,"max":7400}}}}}},
+      "command": "evse_start",
+      "targetId": "a",
+      "payload": {"currentA":34},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "TOU program with duplicate starts outside the signed window",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":90},"powerLimit":{"max":3000}}},"signedSlots":[{"slotIndex":0,"slotStart":1500,"slotEnd":1700,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":90,"powerLimit":3000}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":true,"gridChargeSoc":90,"inverterId":"inverter-1","powerLimit":3000,"prevSlots":[{"enable":0,"end":700,"power":5000,"soc":20,"start":0,"voltage":4900},{"enable":0,"end":1100,"power":5000,"soc":20,"start":700,"voltage":4900},{"enable":0,"end":1500,"power":5000,"soc":20,"start":1100,"voltage":4900},{"enable":1,"end":1900,"power":3000,"soc":90,"start":1500,"voltage":4900},{"enable":0,"end":2300,"power":5000,"soc":20,"start":1900,"voltage":4900},{"enable":0,"end":0,"power":5000,"soc":20,"start":1900,"voltage":4900}],"ratedPowerW":12000},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "TOU duplicate start with raised power inside the signed window",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":90},"powerLimit":{"max":3000}}},"signedSlots":[{"slotIndex":0,"slotStart":1500,"slotEnd":1700,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":90,"powerLimit":3000}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":true,"gridChargeSoc":90,"inverterId":"inverter-1","powerLimit":3000,"prevSlots":[{"enable":0,"end":700,"power":5000,"soc":20,"start":0,"voltage":4900},{"enable":0,"end":1100,"power":5000,"soc":20,"start":700,"voltage":4900},{"enable":0,"end":1500,"power":5000,"soc":20,"start":1100,"voltage":4900},{"enable":1,"end":1900,"power":3001,"soc":90,"start":1500,"voltage":4900},{"enable":0,"end":2300,"power":5000,"soc":20,"start":1900,"voltage":4900},{"enable":0,"end":0,"power":5000,"soc":20,"start":1900,"voltage":4900}],"ratedPowerW":12000},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "TOU duplicate start with a stale end that reaches the window",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":90},"powerLimit":{"max":3000}}},"signedSlots":[{"slotIndex":0,"slotStart":1500,"slotEnd":1700,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":90,"powerLimit":3000}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":true,"gridChargeSoc":90,"inverterId":"inverter-1","powerLimit":3000,"prevSlots":[{"enable":0,"end":700,"power":5000,"soc":20,"start":0,"voltage":4900},{"enable":0,"end":1100,"power":5000,"soc":20,"start":700,"voltage":4900},{"enable":0,"end":1500,"power":5000,"soc":20,"start":1100,"voltage":4900},{"enable":1,"end":1900,"power":3000,"soc":90,"start":1500,"voltage":4900},{"enable":0,"end":1600,"power":5000,"soc":20,"start":1900,"voltage":4900},{"enable":0,"end":0,"power":5000,"soc":20,"start":1900,"voltage":4900}],"ratedPowerW":12000},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "TOU duplicate start covering a charge with both settings checked",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":90},"powerLimit":{"max":3000}}},"signedSlots":[{"slotIndex":0,"slotStart":1900,"slotEnd":2030,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":90,"powerLimit":3000}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":true,"gridChargeSoc":90,"inverterId":"inverter-1","powerLimit":3000,"prevSlots":[{"enable":0,"end":700,"power":5000,"soc":20,"start":0,"voltage":4900},{"enable":0,"end":1100,"power":5000,"soc":20,"start":700,"voltage":4900},{"enable":0,"end":1500,"power":5000,"soc":20,"start":1100,"voltage":4900},{"enable":1,"end":1900,"power":3000,"soc":90,"start":1500,"voltage":4900},{"enable":3,"end":2300,"power":2900,"soc":90,"start":1900,"voltage":4900},{"enable":3,"end":0,"power":2900,"soc":90,"start":1900,"voltage":4900}],"ratedPowerW":12000},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "TOU duplicate start that covers only the unused row",
+      "signedEventData": {"scenarioId":"sc-1","type":"scenario","authorizedCommands":["set_battery_charge"],"valueBounds":{"set_battery_charge":{"gridChargeEnabled":{"eq":true},"gridChargeSoc":{"eq":90},"powerLimit":{"max":3000}}},"signedSlots":[{"slotIndex":0,"slotStart":1900,"slotEnd":2030,"disableOtherSlots":false,"gridChargeEnabled":true,"gridChargeSoc":90,"powerLimit":3000}]},
+      "command": "set_battery_charge",
+      "targetId": "inv-A",
+      "payload": {"gridChargeEnabled":true,"gridChargeSoc":90,"inverterId":"inverter-1","powerLimit":3000,"prevSlots":[{"enable":0,"end":700,"power":5000,"soc":20,"start":0,"voltage":4900},{"enable":0,"end":1100,"power":5000,"soc":20,"start":700,"voltage":4900},{"enable":0,"end":1500,"power":5000,"soc":20,"start":1100,"voltage":4900},{"enable":1,"end":1900,"power":3000,"soc":90,"start":1500,"voltage":4900},{"enable":3,"end":2300,"power":2900,"soc":90,"start":1900,"voltage":4900},{"enable":2,"end":0,"power":2900,"soc":90,"start":1900,"voltage":4900}],"ratedPowerW":12000},
+      "nowUtc": "2026-06-10T08:00:00Z",
+      "failed": ["value_out_of_bounds"]
+    },
+    {
+      "name": "Calendar days: Saturday night on a selected day",
+      "signedEventData": {"type":"scenario","scenarioId":"sc-1","authorizedCommands":["set_work_mode"],"valueBounds":{"set_work_mode":{"workMode":{"eq":2}}},"signedWindow":{"tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","recurrence":"daily","startTime":"23:00","endTime":"07:00","calendarDays":{"recurrence":"weekly","weekdays":[6]}}},
+      "command": "set_work_mode",
+      "targetId": "inv-A",
+      "payload": {"workMode":2},
+      "nowUtc": "2026-06-13T20:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "Calendar days: Saturday alone stops at midnight",
+      "signedEventData": {"type":"scenario","scenarioId":"sc-1","authorizedCommands":["set_work_mode"],"valueBounds":{"set_work_mode":{"workMode":{"eq":2}}},"signedWindow":{"tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","recurrence":"daily","startTime":"23:00","endTime":"07:00","calendarDays":{"recurrence":"weekly","weekdays":[6]}}},
+      "command": "set_work_mode",
+      "targetId": "inv-A",
+      "payload": {"workMode":2},
+      "nowUtc": "2026-06-13T21:00:00Z",
+      "failed": ["envelope_outside_window"]
+    },
+    {
+      "name": "Calendar days: Sunday starts at local midnight",
+      "signedEventData": {"type":"scenario","scenarioId":"sc-1","authorizedCommands":["set_work_mode"],"valueBounds":{"set_work_mode":{"workMode":{"eq":2}}},"signedWindow":{"tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","recurrence":"daily","startTime":"23:00","endTime":"07:00","calendarDays":{"recurrence":"weekly","weekdays":[7]}}},
+      "command": "set_work_mode",
+      "targetId": "inv-A",
+      "payload": {"workMode":2},
+      "nowUtc": "2026-06-13T21:00:00Z",
+      "failed": []
+    },
+    {
+      "name": "Calendar days: Sunday as 7 early morning",
+      "signedEventData": {"type":"scenario","scenarioId":"sc-1","authorizedCommands":["set_work_mode"],"valueBounds":{"set_work_mode":{"workMode":{"eq":2}}},"signedWindow":{"tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","recurrence":"daily","startTime":"23:00","endTime":"07:00","calendarDays":{"recurrence":"weekly","weekdays":[7]}}},
+      "command": "set_work_mode",
+      "targetId": "inv-A",
+      "payload": {"workMode":2},
+      "nowUtc": "2026-06-13T23:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "Calendar days: Sunday as 0 early morning",
+      "signedEventData": {"type":"scenario","scenarioId":"sc-1","authorizedCommands":["set_work_mode"],"valueBounds":{"set_work_mode":{"workMode":{"eq":2}}},"signedWindow":{"tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","recurrence":"daily","startTime":"23:00","endTime":"07:00","calendarDays":{"recurrence":"custom","weekdays":[0]}}},
+      "command": "set_work_mode",
+      "targetId": "inv-A",
+      "payload": {"workMode":2},
+      "nowUtc": "2026-06-13T23:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "Calendar days: Sunday evening is still Sunday",
+      "signedEventData": {"type":"scenario","scenarioId":"sc-1","authorizedCommands":["set_work_mode"],"valueBounds":{"set_work_mode":{"workMode":{"eq":2}}},"signedWindow":{"tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","recurrence":"daily","startTime":"23:00","endTime":"07:00","calendarDays":{"recurrence":"weekly","weekdays":[7]}}},
+      "command": "set_work_mode",
+      "targetId": "inv-A",
+      "payload": {"workMode":2},
+      "nowUtc": "2026-06-14T20:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "Calendar days: Sunday morning stops at 07:00",
+      "signedEventData": {"type":"scenario","scenarioId":"sc-1","authorizedCommands":["set_work_mode"],"valueBounds":{"set_work_mode":{"workMode":{"eq":2}}},"signedWindow":{"tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","recurrence":"daily","startTime":"23:00","endTime":"07:00","calendarDays":{"recurrence":"weekly","weekdays":[7]}}},
+      "command": "set_work_mode",
+      "targetId": "inv-A",
+      "payload": {"workMode":2},
+      "nowUtc": "2026-06-14T04:00:00Z",
+      "failed": ["envelope_outside_window"]
+    },
+    {
+      "name": "Calendar days: Monday morning is outside Sunday",
+      "signedEventData": {"type":"scenario","scenarioId":"sc-1","authorizedCommands":["set_work_mode"],"valueBounds":{"set_work_mode":{"workMode":{"eq":2}}},"signedWindow":{"tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","recurrence":"daily","startTime":"23:00","endTime":"07:00","calendarDays":{"recurrence":"weekly","weekdays":[7]}}},
+      "command": "set_work_mode",
+      "targetId": "inv-A",
+      "payload": {"workMode":2},
+      "nowUtc": "2026-06-14T23:30:00Z",
+      "failed": ["envelope_outside_window"]
+    },
+    {
+      "name": "Calendar days: Monday morning is selected",
+      "signedEventData": {"type":"scenario","scenarioId":"sc-1","authorizedCommands":["set_work_mode"],"valueBounds":{"set_work_mode":{"workMode":{"eq":2}}},"signedWindow":{"tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","recurrence":"daily","startTime":"23:00","endTime":"07:00","calendarDays":{"recurrence":"custom","weekdays":[1]}}},
+      "command": "set_work_mode",
+      "targetId": "inv-A",
+      "payload": {"workMode":2},
+      "nowUtc": "2026-06-14T23:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "Calendar days: first selected date includes its morning",
+      "signedEventData": {"type":"scenario","scenarioId":"sc-1","authorizedCommands":["set_work_mode"],"valueBounds":{"set_work_mode":{"workMode":{"eq":2}}},"signedWindow":{"tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","recurrence":"daily","startTime":"23:00","endTime":"07:00","calendarDays":{"recurrence":"daily","startDate":"2026-06-14"}}},
+      "command": "set_work_mode",
+      "targetId": "inv-A",
+      "payload": {"workMode":2},
+      "nowUtc": "2026-06-13T23:30:00Z",
+      "failed": []
+    },
+    {
+      "name": "Calendar days: last date excludes next morning",
+      "signedEventData": {"type":"scenario","scenarioId":"sc-1","authorizedCommands":["set_work_mode"],"valueBounds":{"set_work_mode":{"workMode":{"eq":2}}},"signedWindow":{"tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","recurrence":"daily","startTime":"23:00","endTime":"07:00","calendarDays":{"recurrence":"daily","endDate":"2026-06-13"}}},
+      "command": "set_work_mode",
+      "targetId": "inv-A",
+      "payload": {"workMode":2},
+      "nowUtc": "2026-06-13T23:30:00Z",
+      "failed": ["envelope_outside_window"]
+    },
+    {
+      "name": "Calendar days: restores stay exempt",
+      "signedEventData": {"type":"scenario","scenarioId":"sc-1","authorizedCommands":["set_work_mode","restore_work_mode"],"valueBounds":{"set_work_mode":{"workMode":{"eq":2}}},"signedWindow":{"tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","recurrence":"daily","startTime":"23:00","endTime":"07:00","calendarDays":{"recurrence":"weekly","weekdays":[7]}}},
+      "command": "restore_work_mode",
+      "targetId": "inv-A",
+      "payload": {"workMode":2},
+      "nowUtc": "2026-06-14T23:30:00Z",
+      "failed": []
     }
   ]
 }
