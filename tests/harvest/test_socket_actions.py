@@ -122,6 +122,28 @@ def test_smart_device_release_leaves_a_socket_another_active_rule_holds():
     assert switches == [("a", True)]
 
 
+def test_a_rule_that_leaves_its_socket_sends_nothing_and_records_its_state():
+    """svitgrid D-3959: only the action with the choice leaves its sockets, and
+    another rule's earlier release does not change what it left."""
+    rule = _rule(
+        [{**_plug(["a", "b"]), "leaveAsIs": True}, _plug(["c"])],
+        status="active",
+        lastActivatedAt="2026-11-18T11:00:00+00:00",
+        socketBaselines={"a": True, "b": True, "c": True},
+    )
+    other = _rule([], event_id="r-2", socketReleases={"a": {"on": True, "atMs": _NOW_MS - 1000}})
+    roster = [_socket("a"), {**_socket("b"), "ownerSwitch": (_NOW_MS - 500, True)}, _socket("c")]
+    state = dict(rule["executionState"])
+    assert plan_release(rule, rule["executionState"], state, [other], _NOW_MS, roster) == [
+        ("c", True)
+    ]
+    assert {i: r["on"] for i, r in state["socketReleases"].items()} == {
+        "a": False,
+        "b": True,
+        "c": True,
+    }
+
+
 def test_a_pending_rule_does_not_hold_a_socket():
     rule = _rule([_plug(["a"])], status="active")
     other = _rule([_plug(["a"], active=True)], event_id="r-2", status="pending_condition")

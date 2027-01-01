@@ -168,6 +168,9 @@ CAPABILITIES = (
     # A rule's `releaseSustainMinutes` delays its end apart from its start
     # (svitgrid D-2700). The app offers a start with no wait only when listed.
     "rule_release_wait",
+    # A `smart_device` action's `leaveAsIs` keeps its sockets as the rule set
+    # them (svitgrid D-3959). The app offers the choice only when listed.
+    "rule_socket_leave",
 )
 
 ACTION_SET_CLOUD_COPY = "set_cloud_copy"

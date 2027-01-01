@@ -8,7 +8,8 @@ evaluator.ts and smart-device-except.ts):
   socket, the latest phone switch or another rule's release (D-4208), else
   the state the socket had when the rule took it (``socketBaselines``,
   D-1824), else ``restoreState``. A socket another active rule holds is left
-  as that rule set it (#1507).
+  as that rule set it (#1507). With ``leaveAsIs`` the release sends nothing and
+  records the state the sockets keep (svitgrid D-3959).
 - ``smart_device_except {keepIds}`` switches off every switch but the kept
   ones and those a «Критичні пристрої» ``stage_1`` sibling switches, records
   them in ``switchedOffIds``, and its release switches exactly those back on.
@@ -220,14 +221,18 @@ def plan_release(
         if kind == "smart_device" and isinstance(action.get("restoreState"), bool):
             if held is None:
                 held = _held_by_other_active(event, others)
+            leave = action.get("leaveAsIs") is True
             for i in _ids(action.get("deviceIds")):
                 baseline = baselines.get(i)
                 on = baseline if isinstance(baseline, bool) else action["restoreState"]
-                hand_back = _hand_back(event, exec_state, others, i, owner_switches.get(i))
+                if leave:
+                    on = action.get("activeState") is True
+                releasing = () if leave else others
+                hand_back = _hand_back(event, exec_state, releasing, i, owner_switches.get(i))
                 if hand_back is not None:
                     on = hand_back
                 releases[i] = {"on": on, "atMs": now_ms}
-                if i not in held:
+                if i not in held and not leave:
                     switches.append((i, on))
         elif kind == "smart_device_except":
             recorded = exec_state.get(SWITCHED_OFF_KEY)

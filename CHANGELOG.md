@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **A rule can leave a socket as it is when its condition ends.** Before, every
+  rule put its sockets back. In the Svitgrid app, choose "Leave it as it is"
+  for the sockets of a rule.
+
 ## 0.44.0 — 2027-01-01
 
 ### Changed
