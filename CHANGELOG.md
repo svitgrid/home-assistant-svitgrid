@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.44.0 — 2027-01-01
+
+### Changed
+- **Home Assistant checks the settings and times that you sign.** When a rule
+  includes signed limits, Home Assistant checks solar export settings, battery
+  charging periods and limits for each charger before it runs a command.
+  New schedules can use the calendar day after midnight. Existing signatures
+  keep their previous schedule and continue to work without the new fields.
+- **You can change the hours of an active second output or charging priority**
+  on Anenji inverters that use protocols 3 to 6. The start and end times must
+  differ. Protocol 2 still requires you to turn the priority off first.
+  We tested the change in simulation. Home Assistant reads the hour back
+  and reports an error if the inverter did not save it.
+
 ## 0.43.0 — 2026-12-31
 
 ### Added
