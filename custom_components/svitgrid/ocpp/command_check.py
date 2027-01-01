@@ -7,10 +7,10 @@ OCPP call as it checks a relayed Eveus request (`evse_http`, svitgrid 1111):
   validUntil}`, where the hash is over the canonical JSON of
   `{chargerId, ocpp: {chargePointId, action, payload}}`. Every check is
   enforced: the signature, this host's ID, the hash and the validity.
-- A rule, a calendar event or an older app's tap signs the intent it names
-  (`intent`: `evse_start`, `evse_stop`, `evse_set_power`) for the charger.
-  Such an envelope cannot prove the call, so only its signature is enforced;
-  the other failures ride on the ack as `envelopeCheck`.
+- A rule or calendar event signs a charger action. Check its signature and
+  any signed limits and schedule against the action on the command. Report
+  missing limits on older rules in the acknowledgement. Older taps keep
+  their existing signature check.
 
 Unlike the board, the integration also refuses while it holds no trusted key:
 it never runs a command it cannot verify, and it acks the refusal so the
@@ -19,10 +19,16 @@ command does not wait for its expiry.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from ..command_auth import verify_signed_command
-from ..envelope_check import parse_iso8601_utc
+from ..envelope_check import (
+    VALUE_BOUNDS_CHECK_ORDER,
+    parse_iso8601_utc,
+    value_bounds_failures,
+    value_bounds_refusal,
+)
 from ..signing import payload_sha256
 from .contract import COMMAND_TYPE, signed_payload
 
@@ -40,6 +46,7 @@ _ORDER = (
     "valid_until_missing",
     "envelope_no_clock",
     "envelope_expired",
+    *VALUE_BOUNDS_CHECK_ORDER,
 )
 
 # station_change_refusal_reason in the board's command_auth.c: each reason
@@ -119,6 +126,19 @@ def ocpp_command_check(
                     failed.add("charger_mismatch")
             else:
                 failed.add("charger_id_missing")
+            # The API puts currentA and powerLimitW beside the OCPP call.
+            # A restore can omit currentA even when a new request sends it.
+            failed.update(
+                value_bounds_failures(
+                    sed,
+                    command,
+                    charger_id if isinstance(charger_id, str) else None,
+                    cmd,
+                    datetime.fromtimestamp(now_s, UTC),
+                )
+            )
+            if now_s < _CLOCK_SET_EPOCH_S:
+                failed.discard("envelope_outside_window")
         until = parse_iso8601_utc(sed.get("validUntil"))
         if until is None:
             failed.add("valid_until_missing")
@@ -145,6 +165,8 @@ def ocpp_command_check(
     for group, reason in _REASONS:
         if enforced & group:
             return reason, report, False
+    if refusal := value_bounds_refusal(names):
+        return refusal, report, False
     if owner_bound and "envelope_no_clock" in enforced:
         return None, report, True
     return None, report, False

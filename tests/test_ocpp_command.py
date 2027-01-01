@@ -57,18 +57,15 @@ def _owner_signed(cmd: dict, *, device=DEVICE, until=None, key=ADMIN_PRIV, sha=N
     }
 
 
-def _intent_signed(cmd: dict, *, charger="sd_1", command="evse_start") -> dict:
-    sed = {"command": command, "chargerId": charger, "validUntil": _until()}
+def _intent_signed(cmd: dict, *, charger="sd_1", command="evse_start", rule=None) -> dict:
+    sed = {"command": command, "chargerId": charger} if rule is None else rule
+    sed = {**sed, "validUntil": _until()}
     return {
         **cmd,
         "signedEventData": sed,
         "signature": sign_payload(sed, ADMIN_PRIV),
         "signingKeyId": "admin-1",
     }
-
-
-def test_an_owner_signed_call_passes():
-    assert ocpp_command_check(_owner_signed(_cmd()), TRUSTED, DEVICE, NOW) == (None, None, False)
 
 
 @pytest.mark.parametrize(
@@ -104,9 +101,8 @@ def test_no_trusted_key_refuses():
     assert ocpp_command_check(_owner_signed(_cmd()), {}, DEVICE, NOW)[0] == "invalid_signature"
 
 
-def test_an_intent_envelope_enforces_only_its_signature():
-    """A rule or an older tap signs the intent: the call itself is unproven,
-    so a mismatch is reported and the call runs, as on the board."""
+def test_an_older_tap_still_reports_a_charger_mismatch():
+    """An older tap without signed limits keeps the existing reporting policy."""
     refusal, report, _ = ocpp_command_check(
         _intent_signed(_cmd(), charger="sd_other"), TRUSTED, DEVICE, NOW
     )
@@ -150,10 +146,79 @@ async def _process(command, *, host="default"):
 async def test_a_signed_ocpp_command_reaches_the_host():
     cmd = _owner_signed(_cmd())
     api_client, host = await _process(cmd)
-    host.handle_command.assert_awaited_once()
-    assert host.handle_command.call_args.args[0] is cmd
+    host.handle_command.assert_awaited_once_with(cmd, None)
     api_client.ack_charger_command.assert_not_called()
     api_client.ack_command.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("intent", "values", "failure"),
+    [
+        ("evse_set_current", {"currentA": 12}, None),
+        ("evse_set_current", {"currentA": 13}, "value_out_of_bounds"),
+        ("evse_set_current", {}, None),  # Restores omit the requested current.
+        ("evse_set_power", {"powerLimitW": 7401}, "value_out_of_bounds"),
+        ("evse_start", {}, None),
+        ("evse_start", {"currentA": 13}, "value_out_of_bounds"),
+    ],
+)
+async def test_the_poller_checks_signed_limits_for_each_charger(intent, values, failure):
+    field = "powerLimitW" if intent == "evse_set_power" else "currentA"
+    cap = 7400 if field == "powerLimitW" else 12
+    rule = {
+        "type": "scenario",
+        "authorizedCommands": [intent],
+        "chargerIds": ["other", "sd_1"],
+        "valueBounds": {intent: {"byTarget": {"other": {}, "sd_1": {}}}},
+        "optionalBounds": {
+            intent: {
+                "byTarget": {"other": {field: {"max": cap * 2}}, "sd_1": {field: {"max": cap}}}
+            }
+        },
+    }
+    cmd = _cmd(intent=intent, **values)
+    if intent != "evse_start":
+        cmd["ocpp"]["action"] = "SetChargingProfile"
+    api, host = await _process(_intent_signed(cmd, rule=rule))
+    if failure:
+        host.handle_command.assert_not_called()
+        body = api.ack_charger_command.call_args.args[2]
+        assert body["status"] == "failed" and body["error"] == "envelope_" + failure
+        assert body["envelopeCheck"]["command"] == intent
+        assert body["envelopeCheck"]["failed"] == [failure]
+    else:
+        host.handle_command.assert_awaited_once()
+        api.ack_charger_command.assert_not_called()
+
+
+def test_a_signed_charger_window_limits_the_start_and_allows_the_stop():
+    rule = {
+        "type": "scenario",
+        "authorizedCommands": ["evse_start", "evse_stop"],
+        "chargerIds": ["sd_1"],
+        "valueBounds": {"evse_start": {}, "evse_stop": {}},
+        "signedWindow": {
+            "recurrence": "daily",
+            "startTime": "10:00",
+            "endTime": "12:00",
+            "tz": "UTC0",
+        },
+    }
+    now = int(datetime(2026, 6, 10, 13, tzinfo=UTC).timestamp())
+    start = _intent_signed(_cmd(), rule=rule)
+    stop = _intent_signed(_cmd(intent="evse_stop"), rule=rule)
+    assert ocpp_command_check(start, TRUSTED, DEVICE, now)[0] == "envelope_outside_window"
+    assert ocpp_command_check(stop, TRUSTED, DEVICE, now) == (None, None, False)
+    legacy = _intent_signed(
+        _cmd(), rule={k: rule[k] for k in ("type", "chargerIds", "authorizedCommands")}
+    )
+    refusal, report, retry = ocpp_command_check(legacy, TRUSTED, DEVICE, now)
+    assert refusal is None and not retry and report["failed"] == ["value_bounds_missing"]
+    missing = _intent_signed(_cmd(), rule={**rule, "valueBounds": {"evse_stop": {}}})
+    assert (
+        ocpp_command_check(missing, TRUSTED, DEVICE, now)[0]
+        == "envelope_value_bounds_command_missing"
+    )
 
 
 async def test_an_unsigned_ocpp_command_is_acked_failed_not_skipped():
