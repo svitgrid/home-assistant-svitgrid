@@ -6,6 +6,10 @@
 - **A rule can leave a socket as it is when its condition ends.** Before, every
   rule put its sockets back. In the Svitgrid app, choose "Leave it as it is"
   for the sockets of a rule.
+- **On a Deye, the battery charge current of a rule can follow the battery
+  level.** Set up to six steps in the Svitgrid app, for example 17 A up to 84%
+  and 12 A from 85%. The rule goes back to the previous step when the battery
+  falls 2% below its limit.
 
 ## 0.44.0 — 2027-01-01
 

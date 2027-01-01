@@ -171,6 +171,9 @@ CAPABILITIES = (
     # A `smart_device` action's `leaveAsIs` keeps its sockets as the rule set
     # them (svitgrid D-3959). The app offers the choice only when listed.
     "rule_socket_leave",
+    # A Deye's `battery_charge_current` action follows the battery level with
+    # `steps` (svitgrid D-4318). The app offers them only when listed.
+    "rule_charge_steps",
 )
 
 ACTION_SET_CLOUD_COPY = "set_cloud_copy"
